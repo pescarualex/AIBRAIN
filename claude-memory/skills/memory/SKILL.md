@@ -24,7 +24,7 @@ topic summaries, so past context can be recalled across sessions.
 - When the user asks about something discussed earlier (a decision, a project, a bug, a
   preference), use `search` with keywords.
 - Never invent memories: if `search`/`recall` return nothing, say plainly it is not in memory.
-- Semantic search is optional and only covers indexed, current topic summaries. It requires a
+- Semantic search only covers indexed, current topic summaries. It requires a
   locally installed Ollama embedding model; do not download models automatically. Similarity
   scores are not proof: inspect the cited source with `context`.
 
@@ -36,7 +36,8 @@ search <words>      # full-text search across the whole transcript (FTS5); each 
                     # its session id and message seq, so you can jump to the exact spot
                     # optional filters: --source, --project and --since YYYY-MM-DD
 context <sid> <seq> [radius] # original messages surrounding a hit
-semantic-index <model> [batch] # optional, via local Ollama; only current topics
+semantic-sync [model] # update all current topics with local Ollama, in resumable batches
+semantic-index <model> [batch] # update a single batch
 semantic-search <model> <question> # optional semantic similarity search
 queue-status        # count unsegmented sessions and changed sessions
 stats               # how many sessions / messages / facts the database holds
@@ -75,6 +76,12 @@ Segmentation is done by **you (the model)** at `/memory-index`, not by a determi
 3. write all topics for the snapshot: `set-segments <sid> <revision>` with `[{"topic":"…","summary":"…","start_seq":0}, …]` on stdin.
    `start_seq` lets the desktop app show just that topic's slice; it is optional (a topic without
    it falls back to the whole session).
+4. After processing the requested sessions, run `semantic-sync` even if there were no pending
+   sessions: it updates all current topic embeddings with local Ollama. The default model is
+   `bge-m3`; `AIBRAIN_EMBED_MODEL` overrides it, or pass an explicit model. No model is downloaded.
+   If Ollama or the model is unavailable, report the semantic step as incomplete, keep the
+   successfully indexed sessions, and explain how to retry. Never report full success when the
+   command fails. Report any remaining pending sessions, which semantic indexing skips.
 
 Existing segments remain available but are marked as needing refresh after an edit. If the
 revision changed before saving, read `pending` and `spine` again; never overwrite a newer

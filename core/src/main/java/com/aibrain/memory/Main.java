@@ -27,6 +27,7 @@ public final class Main {
             case "exclusions" -> Privacy.list();
             case "forget-session" -> Privacy.forget(args);
             case "semantic-index" -> Semantic.index(args);
+            case "semantic-sync" -> Semantic.sync(args);
             case "semantic-search" -> Semantic.search(args);
             case "stats"        -> Search.stats();
             case "pending"      -> Search.pending(args);

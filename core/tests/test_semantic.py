@@ -16,6 +16,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         text = data['input'].lower()
+        if data['model'] == 'failing-model' and 'apa' in text:
+            self.send_response(503)
+            self.end_headers()
+            return
         values = [1.0, 0.0] if 'pisic' in text or 'cat' in text else [0.0, 1.0]
         payload = json.dumps({'embeddings':[values]}).encode()
         self.send_response(200)
@@ -41,8 +45,13 @@ class SemanticTest(unittest.TestCase):
                     c.execute("insert into sessions(id,source,ended_at) values('s','codex','2026-01-01')")
                     c.execute("insert into segments(session_id,idx,topic,summary,start_seq) values('s',0,'Pisici','miau',0)")
                     c.execute("insert into segments(session_id,idx,topic,summary,start_seq) values('s',1,'Apa','râu',1)")
-                self.assertIn('1 segments indexed',cmd('semantic-index','test-model','1'))
-                self.assertIn('1 segments indexed',cmd('semantic-index','test-model','1'))
+                failed = subprocess.run(['java','-Daibrain.ollama.port='+str(server.server_port),'-jar',str(JAR),'semantic-sync','failing-model'],env=env,text=True,capture_output=True)
+                self.assertNotEqual(failed.returncode,0)
+                self.assertIn('semantic sync incomplete',failed.stderr)
+                with sqlite3.connect(db) as c:
+                    self.assertEqual(c.execute("select count(*) from semantic_vectors where model='failing-model'").fetchone()[0],1)
+                self.assertIn('semantic sync complete: 2 segments indexed',cmd('semantic-sync','test-model','1'))
+                self.assertIn('semantic sync complete: 0 segments indexed',cmd('semantic-sync','test-model'))
                 self.assertIn('0 segments indexed',cmd('semantic-index','test-model','1'))
                 self.assertIn('Pisici',cmd('semantic-search','test-model','cat').splitlines()[0])
                 with sqlite3.connect(db) as c:

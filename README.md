@@ -110,6 +110,7 @@ include <session|project|source> <value>  remove an exclusion
 exclusions          list import exclusions
 forget-session <sid>  remove indexed copy and dependent memories; block reimport
 semantic-index <ollama-model> [batch-size]  index current topics in resumable batches
+semantic-sync [ollama-model]  update all current topics (default: bge-m3)
 semantic-search <ollama-model> <question>   find related topics
 hook                emit SessionStart additionalContext (used by the hook)
 ```
@@ -133,13 +134,16 @@ is shown as such. Memories and links are not currently extracted or refreshed au
 `forget-session` deletes indexed messages, topics, facts and memories sourced to that session,
 and links involving them. It does not erase the original Claude/Codex transcript or backups.
 
-Semantic search is opt-in. It sends topic summaries and the query to Ollama on
+The `/memory-index` workflow updates semantic search after segmenting conversations. It sends topic summaries and the query to Ollama on
 `127.0.0.1:11434`, never to a remote endpoint. Install a multilingual embedding model separately,
-for example `ollama pull bge-m3`, then run `semantic-index bge-m3 50` repeatedly until it
-reports zero indexed items. `semantic-search bge-m3 <question>` searches the generated
+for example `ollama pull bge-m3`. `semantic-sync` updates all current topics, using `bge-m3`
+by default or `AIBRAIN_EMBED_MODEL` when set. It can be rerun safely; vectors already current
+are reused. `semantic-search bge-m3 <question>` searches the generated
 vectors. Stale topics are skipped; sessions without topic summaries are not searched. Results
-are similarities, not proof, and should be checked against their source messages. Embedding
-quality and model resource usage vary; no model is downloaded automatically.
+are similarities, not proof, and should be checked against their source messages. If local
+Ollama or the model is unavailable, semantic sync reports failure without discarding saved
+sessions or previously generated vectors. Embedding quality and resource usage vary; no model
+is downloaded automatically.
 
 ## License
 

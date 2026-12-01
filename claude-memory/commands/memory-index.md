@@ -23,4 +23,17 @@ Step 2 — segment the new/changed sessions into topics:
    the session and retry; do not overwrite a newer snapshot. A single-topic session has a single
    element (`start_seq` 0). `start_seq` is optional; without it a topic falls back to the whole session.
 
-At the end, report briefly: how many new sessions/messages, and how many sessions you segmented.
+Step 3 — update semantic search, even if step 2 had no pending sessions:
+
+```
+java -jar "$CLAUDE_PLUGIN_ROOT/bin/memory.jar" semantic-sync
+```
+
+This indexes all current topics in resumable batches using local Ollama and `bge-m3` by default;
+`AIBRAIN_EMBED_MODEL` selects a different installed model. It does not download models. If Ollama
+or the model is unavailable, report the semantic step as incomplete and explain how to retry;
+the successfully indexed sessions and vectors remain saved. Also report any sessions still
+pending segmentation, which semantic indexing skips.
+
+At the end, report briefly: sessions/messages imported or updated, sessions segmented, and
+whether semantic indexing finished.

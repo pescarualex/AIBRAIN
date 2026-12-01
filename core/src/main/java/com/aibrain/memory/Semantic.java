@@ -27,6 +27,32 @@ final class Semantic {
         String model = args[1];
         if (model.isBlank()) throw new IllegalArgumentException("Model required");
         int limit = Math.min(Content.posIntArg(args,2,100),1000);
+        int indexed = indexBatch(model, limit);
+        System.out.printf("semantic: %d segments indexed (model %s; batch limit %d)%n",indexed,model,limit);
+    }
+
+    /** Complete all available batches. Individual vectors are committed as they finish. */
+    static void sync(String[] args) throws Exception {
+        String env = System.getenv("AIBRAIN_EMBED_MODEL");
+        String model = args.length > 1 ? args[1] : env == null || env.isBlank() ? "bge-m3" : env;
+        if (model.isBlank()) throw new IllegalArgumentException("Model required");
+        int batch = Math.min(Content.posIntArg(args, 2, 1000), 1000);
+        int total = 0;
+        try {
+            int count;
+            do {
+                count = indexBatch(model, batch);
+                total += count;
+            } while (count == batch);
+        } catch (Exception e) {
+            System.err.printf("semantic sync incomplete (model %s; %d segments in completed batches). " +
+                "Saved vectors are retained; retry when local Ollama and the embedding model are available.%n", model, total);
+            throw e;
+        }
+        System.out.printf("semantic sync complete: %d segments indexed (model %s)%n", total, model);
+    }
+
+    private static int indexBatch(String model, int limit) throws Exception {
         int indexed = 0;
         try (Connection c = Db.open()) {
             List<Segment> all = segments(c);
@@ -49,7 +75,7 @@ final class Semantic {
                 indexed++;
             }
         }
-        System.out.printf("semantic: %d segments indexed (model %s; batch limit %d)%n",indexed,model,limit);
+        return indexed;
     }
     static void search(String[] args) throws Exception {
         if(args.length<3) throw new IllegalArgumentException("Usage: semantic-search <ollama-model> <question>");
