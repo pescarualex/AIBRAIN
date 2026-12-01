@@ -38,7 +38,7 @@
 }
 
 .stats {
-    -fx-text-fill: -c-faint;
+    -fx-text-fill: -c-dim;
     -fx-font-size: 15.5px;
 }
 
@@ -68,7 +68,9 @@
 }
 .list-cell {
     -fx-background-color: -c-bg;
-    -fx-padding: 0;
+    -fx-text-fill: -c-fg;
+    -fx-font-size: 15px;
+    -fx-padding: 9 13;
 }
 .list-cell:filled:hover {
     -fx-background-color: -c-hover;
@@ -129,6 +131,16 @@
 .bubble-user {
     -fx-background-color: #232a39;
 }
+.bubble-match {
+    -fx-border-color: -c-accent;
+    -fx-border-width: 2;
+    -fx-border-radius: 13;
+}
+.button, .combo-box {
+    -fx-background-color: -c-sel;
+    -fx-text-fill: -c-fg;
+}
+.combo-box .list-cell { -fx-text-fill: -c-fg; }
 /* tool call / tool result — muted system note, not a chat bubble */
 .tool-note {
     -fx-text-fill: -c-faint;

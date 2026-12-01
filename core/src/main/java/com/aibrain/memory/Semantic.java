@@ -111,10 +111,13 @@ final class Semantic {
         return out;
     }
     private static double[] embed(String model,String text) throws Exception {
+        return embed(model, text, Duration.ofMinutes(2));
+    }
+    static double[] embed(String model,String text,Duration timeout) throws Exception {
         int port=Integer.getInteger("aibrain.ollama.port",11434);
         if(port<1 || port>65535) throw new IllegalArgumentException("Invalid Ollama port");
         ObjectNode body=JSON.createObjectNode(); body.put("model",model); body.put("input",text);
-        HttpRequest req=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+"/api/embed")).timeout(Duration.ofMinutes(2)).header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body))).build();
+        HttpRequest req=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+"/api/embed")).timeout(timeout).header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body))).build();
         HttpResponse<String> res=HTTP.send(req,HttpResponse.BodyHandlers.ofString());
         if(res.statusCode()!=200) throw new IllegalStateException("Local Ollama embedding request failed: HTTP "+res.statusCode()+". Install or select an embedding model.");
         JsonNode node=JSON.readTree(res.body()).path("embeddings").path(0);
@@ -123,7 +126,7 @@ final class Semantic {
         for(int i=0;i<v.length;i++) {if(!node.get(i).isNumber()) throw new IllegalStateException("Invalid embedding value");v[i]=node.get(i).asDouble();if(!Double.isFinite(v[i])) throw new IllegalStateException("Invalid embedding value");}
         return v;
     }
-    private static double cosine(double[] a,double[] b) {double dot=0,aa=0,bb=0; for(int i=0;i<a.length;i++){dot+=a[i]*b[i];aa+=a[i]*a[i];bb+=b[i]*b[i];}return aa==0||bb==0?Double.NaN:dot/Math.sqrt(aa*bb);}
-    private static String hash(String s) throws Exception {return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8)));}
+    static double cosine(double[] a,double[] b) {double dot=0,aa=0,bb=0; for(int i=0;i<a.length;i++){dot+=a[i]*b[i];aa+=a[i]*a[i];bb+=b[i]*b[i];}return aa==0||bb==0?Double.NaN:dot/Math.sqrt(aa*bb);}
+    static String hash(String s) throws Exception {return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8)));}
     private Semantic() {}
 }

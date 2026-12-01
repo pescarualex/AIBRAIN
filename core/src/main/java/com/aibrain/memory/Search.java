@@ -1,5 +1,6 @@
 package com.aibrain.memory;
 
+import com.aibrain.memory.shared.MemorySearch;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -29,60 +30,19 @@ final class Search {
                 switch(args[i-1]) { case "--source" -> source=args[i]; case "--project" -> project=args[i]; case "--since" -> since=args[i]; }
             } else terms.add(args[i]);
         }
-        String q = ftsQuery(String.join(" ", terms));
-        if (q.isEmpty()) {
-            // Input was only whitespace or punctuation the tokenizer drops: an empty
-            // FTS5 MATCH is a syntax error, so there is simply nothing to look for.
-            System.out.println("No results.");
-            return;
-        }
         try (Connection c = Db.open()) {
-            searchSegments(c, q, source, project, since);
-            if (!searchMessages(c, q, source, project, since)) {
-                String[] words = q.split(" (?=\")");
-                if (words.length > 1 && searchMessages(c, String.join(" OR ", words), source, project, since)) {
-                    System.out.println("(Partial match: at least one search term.)");
-                } else System.out.println("No message results.");
-            }
-        }
-    }
-
-    private static void searchSegments(Connection c, String q, String source, String project, String since) throws SQLException {
-        try (PreparedStatement p = c.prepareStatement("SELECT g.topic,g.summary,g.session_id,g.start_seq FROM segments_fts JOIN segments g ON g.rowid=segments_fts.rowid JOIN sessions s ON s.id=g.session_id WHERE segments_fts MATCH ? AND (?='' OR s.source=?) AND (?='' OR instr(lower(s.project),lower(?))>0) AND (?='' OR s.ended_at>=?) ORDER BY bm25(segments_fts) LIMIT 5")) {
-            p.setString(1,q);
-            setFilters(p,2,source,project,since);
-            try (ResultSet r=p.executeQuery()) { while(r.next()) System.out.printf("  [topic] %s — %s (%s seq %s)%n",r.getString(1),r.getString(2),r.getString(3),r.getString(4)); }
-        }
-    }
-
-    private static boolean searchMessages(Connection c, String q, String source, String project, String since) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement(
-                // external-content FTS: the hit's rowid is messages.id, so we know the seq
-                "SELECT m.session_id, s.ended_at, s.title, " +
-                "snippet(messages_fts,0,'»','«','…',14), m.seq " +
-                "FROM messages_fts f JOIN messages m ON m.id=f.rowid " +
-                "JOIN sessions s ON s.id=m.session_id " +
-                "WHERE messages_fts MATCH ? AND (?='' OR s.source=?) AND (?='' OR instr(lower(s.project),lower(?))>0) AND (?='' OR s.ended_at>=?) ORDER BY bm25(messages_fts), s.ended_at DESC, m.seq DESC LIMIT ?")) {
-            ps.setString(1, q);
-            setFilters(ps,2,source,project,since);
-            ps.setInt(8, 8);
-            try (ResultSet rs = ps.executeQuery()) {
-                boolean any = false;
-                while (rs.next()) {
-                    any = true;
-                    String end = shorten(rs.getString(2), 10);
-                    String title = shorten(rs.getString(3), 50);
-                    System.out.println("  [" + end + "] " + title + "  (" + rs.getString(1) +
-                                       " seq " + rs.getInt(5) + ")\n     …" + rs.getString(4) + "…");
+            var results = MemorySearch.search(c, String.join(" ", terms), 8, source, project, since);
+            if (results.isEmpty()) System.out.println("No results.");
+            for (var hit : results) {
+                String date = shorten(hit.date(), 10);
+                if (hit.kind().equals("Topic")) {
+                    System.out.printf("  [topic] %s — %s (%s seq %s)%n", hit.title(), hit.snippet(), hit.sessionId(), hit.seq());
+                } else {
+                    System.out.printf("  [%s] %s  (%s seq %s)\n     …%s…%n", date, shorten(hit.title(), 50), hit.sessionId(), hit.seq(), hit.snippet());
+                    if (hit.kind().equals("Partial match")) System.out.println("(Partial match: at least one search term.)");
                 }
-                return any;
             }
         }
-    }
-
-    private static void setFilters(PreparedStatement p,int first,String source,String project,String since) throws SQLException {
-        p.setString(first,source); p.setString(first+1,source); p.setString(first+2,project);
-        p.setString(first+3,project); p.setString(first+4,since); p.setString(first+5,since);
     }
 
     /** Read actual surrounding messages for a search result. */
@@ -258,13 +218,7 @@ final class Search {
      * tokens keeps FTS5's implicit AND, so all words must still appear.
      */
     static String ftsQuery(String raw) {
-        StringBuilder out = new StringBuilder();
-        for (String token : raw.strip().split("\\s+")) {
-            if (token.isEmpty() || token.codePoints().noneMatch(Character::isLetterOrDigit)) continue;
-            if (out.length() > 0) out.append(' ');
-            out.append('"').append(token.replace("\"", "\"\"")).append('"');
-        }
-        return out.toString();
+        return MemorySearch.query(raw);
     }
 
     private static String shorten(String s, int n) {

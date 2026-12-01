@@ -1,260 +1,133 @@
 package com.aibrain.desktop;
 
 import javafx.application.Application;
+import javafx.concurrent.Task;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.Scene;
-import javafx.scene.control.Label;
-import javafx.scene.control.ListCell;
-import javafx.scene.control.ListView;
-import javafx.scene.control.ScrollPane;
-import javafx.scene.control.SplitPane;
-import javafx.scene.control.TextField;
-import javafx.scene.layout.BorderPane;
-import javafx.scene.layout.HBox;
-import javafx.scene.layout.Priority;
-import javafx.scene.layout.StackPane;
-import javafx.scene.layout.VBox;
+import javafx.scene.control.*;
+import javafx.scene.layout.*;
 import javafx.stage.Stage;
-
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
-/**
- * AIBRAIN desktop — browse and search your Claude Code memory.
- * Reads the same local database the plugin writes ({@code ~/.aibrain/memory.db}).
- */
+/** A responsive, read-only browser for the local AIBRAIN database. */
 public class App extends Application {
+    private static final int PAGE_SIZE=100;
+    private final ExecutorService worker=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"aibrain-reader");t.setDaemon(true);return t;});
+    private final MemoryDao dao=new MemoryDao();
+    private final ListView<MemoryDao.Topic> topics=new ListView<>();
+    private final ListView<MemoryDao.Hit> hits=new ListView<>();
+    private final ListView<MemoryDao.Memory> memories=new ListView<>();
+    private final StackPane listArea=new StackPane();
+    private final VBox detail=new VBox(4);
+    private final ScrollPane scroll=new ScrollPane(detail);
+    private final TextField search=new TextField(), project=new TextField(), since=new TextField();
+    private final ComboBox<String> source=new ComboBox<>();
+    private final ComboBox<String> searchMode=new ComboBox<>();
+    private final Label stats=new Label(), status=new Label("Select a topic or search result."), pageInfo=new Label(), links=new Label();
+    private final Button previous=new Button("← Previous"), next=new Button("Next →");
+    private String session; private int rangeStart,rangeEnd,lastSeq,firstSeq; private long selectionVersion=0,queryVersion=0;
 
-    private static final int DETAIL_CAP = 300;    // messages rendered per session
-    private static final double BUBBLE_FRACTION = 0.74;
-
-    private final MemoryDao dao = new MemoryDao();
-
-    private final ListView<MemoryDao.Topic> topicList = new ListView<>();
-    private final ListView<MemoryDao.Hit> hitList = new ListView<>();
-    private final StackPane listArea = new StackPane();
-    private final VBox detailBox = new VBox(4);
-    private final ScrollPane detailScroll = new ScrollPane(detailBox);
-    private final TextField searchField = new TextField();
-    private final Label statsLabel = new Label();
-
-    @Override
-    public void start(Stage stage) {
-        // ---- top bar ----
-        Label wordmark = new Label("AIBRAIN");
-        wordmark.getStyleClass().add("wordmark");
-        statsLabel.getStyleClass().add("stats");
-        searchField.setPromptText("Search your memory…   (Enter)");
-        searchField.setOnAction(e -> onSearch());
-        HBox.setHgrow(searchField, Priority.ALWAYS);
-        HBox top = new HBox(16, wordmark, statsLabel, searchField);
-        top.getStyleClass().add("topbar");
-        top.setPadding(new Insets(11, 14, 11, 16));
-
-        // ---- recent-topics list ----
-        topicList.setCellFactory(lv -> new TopicCell(lv));
-        topicList.setPlaceholder(placeholder("No topics yet. Run /memory-index in Claude Code."));
-        topicList.getSelectionModel().selectedItemProperty().addListener((o, a, t) -> {
-            if (t != null) showTopic(t);
+    @Override public void start(Stage stage) {
+        Label brand=new Label("AIBRAIN");brand.getStyleClass().add("wordmark");stats.getStyleClass().add("stats");
+        search.setPromptText("Search memory…"); project.setPromptText("Project filter");project.setPrefWidth(150);since.setPromptText("Since: YYYY-MM-DD");since.setPrefWidth(205);
+        source.getItems().addAll("All sources","Claude Code","Claude AI","Codex");source.getSelectionModel().selectFirst();
+        searchMode.getItems().addAll("Words","Meaning (local)");searchMode.getSelectionModel().selectFirst();
+        Button find=new Button("Search"),refresh=new Button("Refresh"),memoryButton=new Button("Memories"),topicsButton=new Button("Topics");
+        find.setOnAction(e->onSearch());search.setOnAction(e->onSearch());project.setOnAction(e->onSearch());since.setOnAction(e->onSearch());
+        source.setOnAction(e->{if(!search.getText().isBlank())onSearch();});
+        refresh.setOnAction(e->refresh());
+        topicsButton.setOnAction(e->{search.clear();listArea.getChildren().setAll(topics);status.setText("Showing topics.");});
+        memoryButton.setOnAction(e->showMemories());
+        HBox.setHgrow(search,Priority.ALWAYS);
+        HBox titleBar=new HBox(10,brand,stats,topicsButton,memoryButton,refresh);titleBar.setAlignment(Pos.CENTER_LEFT);
+        HBox searchBar=new HBox(10,search,find);searchBar.setAlignment(Pos.CENTER_LEFT);
+        HBox filterBar=new HBox(10,searchMode,source,project,since);filterBar.setAlignment(Pos.CENTER_LEFT);
+        VBox top=new VBox(8,titleBar,searchBar,filterBar);top.getStyleClass().add("topbar");top.setPadding(new Insets(11,14,11,16));
+        topics.setCellFactory(lv->new ListCell<>() { @Override protected void updateItem(MemoryDao.Topic t,boolean empty){super.updateItem(t,empty);if(empty||t==null){setText(null);return;}setText(t.date()+"  ·  "+shortProject(t.project())+"  ·  "+sourceLabel(t.source())+(t.stale()?"  ·  needs refresh":"")+"\n"+t.label()+(t.sub()==null?"":"\n"+t.sub()));setWrapText(true);} });
+        hits.setCellFactory(lv->new ListCell<>() { @Override protected void updateItem(MemoryDao.Hit h,boolean empty){super.updateItem(h,empty);if(empty||h==null){setText(null);return;}setText(h.date()+"  ·  "+h.kind()+"\n"+h.title()+"\n"+h.snippet());setWrapText(true);} });
+        memories.setCellFactory(lv->new ListCell<>() { @Override protected void updateItem(MemoryDao.Memory m,boolean empty){super.updateItem(m,empty);if(empty||m==null){setText(null);return;}setText(m.kind()+" · "+m.state()+" · "+m.attribution()+" · "+(m.verified()?"source verified":"source changed or missing")+"\n"+m.content());setWrapText(true);} });
+        topics.setPlaceholder(new Label("No topics yet. Run memory indexing."));hits.setPlaceholder(new Label("No matches."));
+        topics.getSelectionModel().selectedItemProperty().addListener((o,a,t)->{if(t!=null)open(t.sessionId(),t.startSeq(),t.endSeq(),t.startSeq()<0?0:t.startSeq(),-1);});
+        hits.getSelectionModel().selectedItemProperty().addListener((o,a,h)->{if(h!=null)open(h.sessionId(),0,-1,Math.max(0,h.seq()-30),h.seq());});
+        memories.setPlaceholder(new Label("No structured memories yet."));
+        memories.getSelectionModel().selectedItemProperty().addListener((o,a,m)->{if(m!=null){
+            if(m.verified()) open(m.sessionId(),0,-1,Math.max(0,m.seq()-30),m.seq());
+            else {session=null;selectionVersion++;detail.getChildren().clear();previous.setDisable(true);next.setDisable(true);pageInfo.setText("");status.setText("Source changed or missing; the old position cannot be trusted.");}
+            long selected=selectionVersion;run(()->dao.links(m.id()),items->{if(selected==selectionVersion){links.setText(items.isEmpty()?"No relationships.":String.join("\n",items));}});
+        }});
+        listArea.getChildren().add(topics);
+        detail.getStyleClass().add("detail");detail.setFillWidth(true);detail.setPadding(new Insets(14,16,20,16));scroll.getStyleClass().add("detail-scroll");scroll.setFitToWidth(true);
+        previous.setDisable(true);next.setDisable(true);previous.setOnAction(e->loadPage(firstSeq,true,-1));next.setOnAction(e->loadPage(lastSeq+1,false,-1));
+        pageInfo.getStyleClass().add("stats");
+        HBox nav=new HBox(10,previous,next,pageInfo);nav.setPadding(new Insets(8));nav.setAlignment(Pos.CENTER_LEFT);
+        links.setWrapText(true);links.getStyleClass().add("stats");links.setPadding(new Insets(4,8,4,8));
+        VBox right=new VBox(links,scroll,nav);VBox.setVgrow(scroll,Priority.ALWAYS);
+        SplitPane split=new SplitPane(listArea,right);split.setDividerPositions(0.40);
+        status.getStyleClass().add("stats");status.setPadding(new Insets(5,12,5,12));
+        BorderPane root=new BorderPane();root.setTop(top);root.setCenter(split);root.setBottom(status);
+        Scene scene=new Scene(root,1600,1000);var css=getClass().getResource("style.css");if(css!=null)scene.getStylesheets().add(css.toExternalForm());
+        stage.setTitle("AIBRAIN — Memory");stage.setMinWidth(780);stage.setMinHeight(500);
+        for(String res:new String[]{"icon-256.png","icon-64.png"}){var in=getClass().getResourceAsStream(res);if(in!=null)stage.getIcons().add(new javafx.scene.image.Image(in));}
+        stage.setScene(scene);stage.show();refresh();
+    }
+    private String selectedSource(){return switch(source.getValue()){case "Claude Code"->"claude_code";case "Claude AI"->"claude_ai";case "Codex"->"codex";default->"";};}
+    private static String sourceLabel(String s){return s==null?"":s.replace('_',' ');}
+    private void refresh(){
+        long request=++queryVersion;
+        run(()->new Snapshot(dao.stats(),dao.recentTopics()),result->{if(request!=queryVersion)return;var s=result.stats();stats.setText(s.sessions()+" sessions · "+s.messages()+" messages · "+s.facts()+" facts · "+s.pending()+" pending · "+s.embeddings()+" vectors");topics.getItems().setAll(result.topics());if(search.getText().isBlank()){listArea.getChildren().setAll(topics);status.setText("Memory refreshed.");}else onSearch();});
+    }
+    private record Snapshot(MemoryDao.Stats stats,List<MemoryDao.Topic> topics) {}
+    private void showMemories(){long request=++queryVersion;status.setText("Loading structured memories…");run(()->dao.memories(),items->{if(request!=queryVersion)return;memories.getItems().setAll(items);listArea.getChildren().setAll(memories);status.setText(items.size()+" structured memories.");});}
+    private void onSearch(){
+        String q=search.getText().trim();long request=++queryVersion;
+        if(q.isEmpty()){listArea.getChildren().setAll(topics);status.setText("Showing topics.");return;}
+        String src=selectedSource(),proj=project.getText().trim(),after=since.getText().trim();boolean semantic="Meaning (local)".equals(searchMode.getValue());
+        if(!after.isEmpty())try{java.time.LocalDate.parse(after);}catch(java.time.format.DateTimeParseException e){status.setText("Enter a valid date in YYYY-MM-DD format.");return;}
+        String env=System.getenv("AIBRAIN_EMBED_MODEL");String model=env==null||env.isBlank()?"bge-m3":env;
+        status.setText(semantic?"Searching locally with "+model+"…":"Searching…");
+        run(()->semantic?new SemanticSearch(dao).search(q,model,src,proj,after,60):dao.search(q,60,src,proj,after),result->{if(request!=queryVersion)return;hits.getItems().setAll(result);listArea.getChildren().setAll(hits);status.setText(result.size()+" results"+(semantic?" · semantic similarity, verify the source":"")+".");});
+    }
+    private void open(String id,int start,int end,int anchor,int highlight){links.setText("");session=id;rangeStart=Math.max(0,start);rangeEnd=end;selectionVersion++;loadPage(anchor,false,highlight);}
+    private void loadPage(int anchor,boolean before,int highlight){
+        if(session==null)return;long request=++selectionVersion;String sid=session;int start=rangeStart,end=rangeEnd;
+        previous.setDisable(true);next.setDisable(true);status.setText("Loading messages…");
+        run(()->dao.page(sid,start,end,anchor,before,PAGE_SIZE+1),items->{
+            if(request!=selectionVersion)return;
+            boolean extra=items.size()>PAGE_SIZE;
+            List<MemoryDao.Message> shown=extra?(before?items.subList(1,items.size()):items.subList(0,PAGE_SIZE)):items;
+            render(shown,highlight);
+            if(shown.isEmpty()){pageInfo.setText("No messages in this range.");previous.setDisable(true);next.setDisable(true);return;}
+            firstSeq=shown.get(0).seq();lastSeq=shown.get(shown.size()-1).seq();
+            previous.setDisable(firstSeq<=start);next.setDisable(before?false:!extra);
+            pageInfo.setText("Messages "+firstSeq+"–"+lastSeq);status.setText("Session: "+sid);
         });
-
-        // ---- search-results list ----
-        hitList.setCellFactory(lv -> new HitCell(lv));
-        hitList.setPlaceholder(placeholder("No matches."));
-        hitList.getSelectionModel().selectedItemProperty().addListener((o, a, h) -> {
-            if (h != null) showSession(h.sessionId());
-        });
-
-        listArea.getChildren().add(topicList);
-
-        // ---- detail pane: chat-style bubbles ----
-        detailBox.getStyleClass().add("detail");
-        detailBox.setFillWidth(true);
-        detailBox.setPadding(new Insets(14, 16, 20, 16));
-        detailScroll.getStyleClass().add("detail-scroll");
-        detailScroll.setFitToWidth(true);
-
-        SplitPane split = new SplitPane(listArea, detailScroll);
-        split.setDividerPositions(0.40);
-
-        BorderPane root = new BorderPane();
-        root.setTop(top);
-        root.setCenter(split);
-
-        Scene scene = new Scene(root, 1600, 1000);
-        var css = getClass().getResource("style.css");
-        if (css != null) scene.getStylesheets().add(css.toExternalForm());
-
-        stage.setTitle("AIBRAIN — Memory");
-        stage.setMinWidth(780);
-        stage.setMinHeight(500);
-        // Window icon: what the dock / taskbar shows while the app runs (so it does
-        // not depend on the desktop file or the shell's icon cache). Several sizes
-        // let the window manager pick the crispest one.
-        for (String res : new String[]{"icon-256.png", "icon-64.png"}) {
-            var in = getClass().getResourceAsStream(res);
-            if (in != null) stage.getIcons().add(new javafx.scene.image.Image(in));
+    }
+    private void render(List<MemoryDao.Message> msgs,int highlight){
+        detail.getChildren().clear();Node target=null;
+        for(MemoryDao.Message m:msgs){String txt=m.text()==null?"":m.text();boolean tool=txt.startsWith("[tool-result]")||txt.startsWith("[tool:");boolean user="user".equalsIgnoreCase(m.role());
+            Label bubble=new Label(txt);bubble.setWrapText(true);bubble.getStyleClass().add(tool?"tool-note":"bubble");if(!tool)bubble.getStyleClass().add(user?"bubble-user":"bubble-assistant");if(m.seq()==highlight)bubble.getStyleClass().add("bubble-match");
+            bubble.maxWidthProperty().bind(scroll.widthProperty().multiply(tool?0.92:0.74));HBox row=new HBox(bubble);row.setAlignment(user&&!tool?Pos.CENTER_RIGHT:Pos.CENTER_LEFT);detail.getChildren().add(row);if(m.seq()==highlight)target=row;
         }
-        stage.setScene(scene);
-        stage.show();
-
-        refresh();
-    }
-
-    private void refresh() {
-        MemoryDao.Stats s = dao.stats();
-        statsLabel.setText(s.sessions() + " sessions  ·  " + s.messages() + " messages  ·  "
-                           + s.facts() + " facts  ·  " + String.format("%.1f MB", s.mb()));
-        topicList.getItems().setAll(dao.recentTopics());
-    }
-
-    private void onSearch() {
-        String q = searchField.getText().trim();
-        if (q.isEmpty()) {
-            listArea.getChildren().setAll(topicList);
-            return;
-        }
-        hitList.getItems().setAll(dao.search(q, 60));
-        listArea.getChildren().setAll(hitList);
-    }
-
-    /** Show one topic: only its slice of the session (or the whole session if unbounded). */
-    private void showTopic(MemoryDao.Topic t) {
-        List<MemoryDao.Message> msgs = t.startSeq() < 0
-            ? dao.sessionMessages(t.sessionId())
-            : dao.messagesInRange(t.sessionId(), t.startSeq(), t.endSeq());
-        renderMessages(msgs);
-    }
-
-    /** Show a whole session (used for search hits). */
-    private void showSession(String sessionId) {
-        renderMessages(dao.sessionMessages(sessionId));
-    }
-
-    /** Render messages as a chat: user bubbles on the right, assistant on the left. */
-    private void renderMessages(List<MemoryDao.Message> msgs) {
-        detailBox.getChildren().clear();
-        int shown = Math.min(DETAIL_CAP, msgs.size());
-        for (int i = 0; i < shown; i++) {
-            MemoryDao.Message m = msgs.get(i);
-            String text = m.text() == null ? "" : m.text();
-
-            // Tool calls and tool results are not something a person typed: the API
-            // records a tool result on a "user"-role turn, so show them as muted
-            // system notes instead of chat bubbles.
-            boolean tool = text.startsWith("[tool-result]") || text.startsWith("[tool:");
-            if (tool) {
-                Label note = new Label(text);
-                note.setWrapText(true);
-                note.getStyleClass().add("tool-note");
-                note.maxWidthProperty().bind(detailScroll.widthProperty().multiply(0.92));
-                HBox row = new HBox(note);
-                row.setAlignment(Pos.CENTER_LEFT);
-                detailBox.getChildren().add(row);
-                continue;
-            }
-
-            boolean user = "user".equalsIgnoreCase(m.role());
-            Label bubble = new Label(text);
-            bubble.setWrapText(true);
-            bubble.getStyleClass().addAll("bubble", user ? "bubble-user" : "bubble-assistant");
-            bubble.maxWidthProperty().bind(detailScroll.widthProperty().multiply(BUBBLE_FRACTION));
-
-            HBox row = new HBox(bubble);
-            row.setAlignment(user ? Pos.CENTER_RIGHT : Pos.CENTER_LEFT);
-            detailBox.getChildren().add(row);
-        }
-        if (msgs.size() > shown) {
-            Label more = new Label("…  " + (msgs.size() - shown) + " more messages in this session");
-            more.getStyleClass().add("bubble-more");
-            HBox row = new HBox(more);
-            row.setAlignment(Pos.CENTER);
-            detailBox.getChildren().add(row);
-        }
-        detailScroll.setVvalue(0);
-    }
-
-    private Label placeholder(String text) {
-        Label l = new Label(text);
-        l.getStyleClass().add("placeholder");
-        return l;
-    }
-
-    /** Shorten a project key like "-home-alex-Documents-dev-InkVault" to "InkVault". */
-    static String shortProject(String project) {
-        if (project == null || project.isBlank()) return "";
-        if (!project.contains("-")) return project;           // e.g. "claude.ai"
-        String[] parts = project.split("-");
-        for (int i = parts.length - 1; i >= 0; i--) {
-            if (!parts[i].isBlank()) return parts[i];
-        }
-        return project;
-    }
-
-    // ---- custom list cells ----
-
-    /** Two-line topic row: eyebrow (date · project), title, summary. */
-    private static final class TopicCell extends ListCell<MemoryDao.Topic> {
-        private final Label meta = new Label();
-        private final Label title = new Label();
-        private final Label sub = new Label();
-        private final VBox box = new VBox(2, meta, title, sub);
-
-        TopicCell(ListView<MemoryDao.Topic> lv) {
-            meta.getStyleClass().add("topic-meta");
-            title.getStyleClass().add("topic-title");
-            sub.getStyleClass().add("topic-sub");
-            box.getStyleClass().add("row-box");
-            title.setMaxWidth(Double.MAX_VALUE);
-            sub.setMaxWidth(Double.MAX_VALUE);
-            meta.setMaxWidth(Double.MAX_VALUE);
-            setText(null);
-            prefWidthProperty().bind(lv.widthProperty().subtract(20));
-        }
-
-        @Override protected void updateItem(MemoryDao.Topic t, boolean empty) {
-            super.updateItem(t, empty);
-            if (empty || t == null) { setGraphic(null); return; }
-            String proj = shortProject(t.project());
-            meta.setText(t.date() + (proj.isBlank() ? "" : "   ·   " + proj));
-            title.setText(t.label() == null ? "" : t.label());
-            boolean hasSub = t.sub() != null && !t.sub().isBlank();
-            sub.setText(hasSub ? t.sub() : "");
-            sub.setManaged(hasSub);
-            sub.setVisible(hasSub);
-            setGraphic(box);
+        scroll.setVvalue(0);
+        if(target!=null){
+            Node selected=target;long version=selectionVersion;
+            javafx.animation.PauseTransition afterLayout=new javafx.animation.PauseTransition(javafx.util.Duration.millis(120));
+            afterLayout.setOnFinished(e->{
+                if(version!=selectionVersion || selected.getParent()!=detail)return;
+                detail.applyCss();detail.layout();
+                double available=detail.getBoundsInLocal().getHeight()-scroll.getViewportBounds().getHeight();
+                if(available>0)scroll.setVvalue(Math.max(0,Math.min(1,selected.getBoundsInParent().getMinY()/available)));
+            });
+            afterLayout.play();
         }
     }
-
-    /** Two-line search hit: eyebrow (date), title, snippet. */
-    private static final class HitCell extends ListCell<MemoryDao.Hit> {
-        private final Label meta = new Label();
-        private final Label title = new Label();
-        private final Label snip = new Label();
-        private final VBox box = new VBox(2, meta, title, snip);
-
-        HitCell(ListView<MemoryDao.Hit> lv) {
-            meta.getStyleClass().add("topic-meta");
-            title.getStyleClass().add("topic-title");
-            snip.getStyleClass().add("topic-sub");
-            box.getStyleClass().add("row-box");
-            title.setMaxWidth(Double.MAX_VALUE);
-            snip.setMaxWidth(Double.MAX_VALUE);
-            setText(null);
-            prefWidthProperty().bind(lv.widthProperty().subtract(20));
-        }
-
-        @Override protected void updateItem(MemoryDao.Hit h, boolean empty) {
-            super.updateItem(h, empty);
-            if (empty || h == null) { setGraphic(null); return; }
-            meta.setText(h.date());
-            title.setText(h.title() == null ? "" : h.title());
-            snip.setText(h.snippet() == null ? "" : h.snippet());
-            setGraphic(box);
-        }
-    }
-
-    public static void main(String[] args) {
-        launch(args);
-    }
+    @FunctionalInterface private interface Checked<T>{T get() throws Exception;}
+    private <T> void run(Checked<T> action,java.util.function.Consumer<T> success){Task<T> task=new Task<>(){@Override protected T call()throws Exception{return action.get();}};task.setOnSucceeded(e->success.accept(task.getValue()));task.setOnFailed(e->{Throwable x=task.getException();status.setText("Could not read memory: "+(x==null?"unknown error":x.getMessage()));});worker.submit(task);}
+    static String shortProject(String project){if(project==null||project.isBlank())return "";String[] parts=project.split("-");for(int i=parts.length-1;i>=0;i--)if(!parts[i].isBlank())return parts[i];return project;}
+    @Override public void stop(){worker.shutdownNow();}
+    public static void main(String[] args){launch(args);}
 }

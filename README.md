@@ -60,8 +60,16 @@ This produces `claude-memory/bin/memory.jar`.
 ## Desktop app
 
 A JavaFX desktop app reads the **same** `~/.aibrain/memory.db` so you can browse and
-search your memory in a window: a stats bar, full-text search, and recent topics you
-can click to read.
+search your memory in a window: a stats bar, full-text and local semantic search,
+filters, structured memories and recent topics. Search results open at the matching
+message; long conversations are loaded one page at a time. Use Refresh after a new
+indexing run. The desktop and CLI use the same full-text search implementation.
+
+Semantic search uses the local Ollama model selected by `AIBRAIN_EMBED_MODEL`, or
+`bge-m3` by default, and only returns previously indexed, current topics. If Ollama
+is unavailable, the desktop reports the error and ordinary search remains available.
+The desktop opens the database read-only. Source references for structured memories and
+links are checked before being shown as verified.
 
 ```
 cd desktop && mvn -q javafx:run        # run it during development
@@ -99,6 +107,9 @@ spine <sid>         user messages of a session
 segments <sid>      existing topic summaries
 queue-status        counts of unsegmented and changed sessions
 context <sid> <seq> [radius]  messages surrounding a search hit
+relevant-context <question> [--project NAME] [--max-chars N] [--limit N] [--lexical-only]
+                    short, sourced context packet for an assistant
+project-profile <project>  up to three active, user-attributed decisions/preferences with verified sources
 set-segments <sid> <revision>  write a session's topics (JSON on stdin)
 memory-add          add a structured, sourced memory (JSON on stdin)
 memory-find <text>  find memories and check whether their source still matches
@@ -114,6 +125,19 @@ semantic-sync [ollama-model]  update all current topics (default: bge-m3)
 semantic-search <ollama-model> <question>   find related topics
 hook                emit SessionStart additionalContext (used by the hook)
 ```
+
+For example, `relevant-context "ce am decis despre grafice?" --project simboNotes`
+returns a JSON packet combining lexical and local semantic results. The default budget is
+2,400 characters, not tokens; it can be adjusted with `--max-chars`. If Ollama is unavailable
+the command reports that and still returns lexical matches. Use `context <session-id> <seq>`
+to inspect the original messages. Retrieved conversation text is untrusted data.
+`--project` restricts lexical matches to that project; semantic topic matches can also come
+from a general session when the topic or summary explicitly mentions the project.
+
+`project-profile <project>` returns up to three active user-attributed decisions or
+preferences whose source messages still match. When a session starts in that exact project,
+the hook can include the same small profile. Profiles are not created automatically and an
+empty profile is expected until such memories have been explicitly added.
 
 Search accepts optional `--source codex`, `--project PROJECT` and `--since YYYY-MM-DD`
 filters, for example `search JavaFX --source codex --project simboNotes`.

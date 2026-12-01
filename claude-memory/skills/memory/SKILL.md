@@ -21,8 +21,11 @@ topic summaries, so past context can be recalled across sessions.
 - At the start of a session, or when the user asks "what do you remember / know about me?",
   run `recall` to bring back recent context. (The SessionStart hook already does this
   automatically.)
-- When the user asks about something discussed earlier (a decision, a project, a bug, a
-  preference), use `search` with keywords.
+- When the user asks about something discussed earlier, first run `relevant-context` with
+  their question and, when known, `--project <project>`. It returns a small JSON packet with
+  citations; inspect the original messages with `context <sid> <seq>` when needed. If results
+  are insufficient, expand the search or use `search` with alternative keywords. Do not
+  assume no memory exists merely because one query returned no matches.
 - Never invent memories: if `search`/`recall` return nothing, say plainly it is not in memory.
 - Semantic search only covers indexed, current topic summaries. It requires a
   locally installed Ollama embedding model; do not download models automatically. Similarity
@@ -36,6 +39,9 @@ search <words>      # full-text search across the whole transcript (FTS5); each 
                     # its session id and message seq, so you can jump to the exact spot
                     # optional filters: --source, --project and --since YYYY-MM-DD
 context <sid> <seq> [radius] # original messages surrounding a hit
+project-profile <project> # small set of sourced active decisions and preferences
+relevant-context <question> [--project NAME] [--max-chars N] [--limit N] [--lexical-only]
+                    # compact, sourced retrieval; semantic lookup falls back to lexical
 semantic-sync [model] # update all current topics with local Ollama, in resumable batches
 semantic-index <model> [batch] # update a single batch
 semantic-search <model> <question> # optional semantic similarity search

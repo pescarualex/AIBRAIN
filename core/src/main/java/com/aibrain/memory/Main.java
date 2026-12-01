@@ -15,7 +15,12 @@ public final class Main {
             case "recall"       -> Recall.recall(args);
             case "hook"         -> Recall.hook();
             case "search"       -> Search.search(args);
-            case "context"      -> Search.context(args);
+            case "context"      -> {
+                if (args.length >= 3 && args[2].matches("\\d+")) Search.context(args);
+                else RelevantContext.run(args);
+            }
+            case "relevant-context" -> RelevantContext.run(args);
+            case "project-profile" -> ProjectProfile.run(args);
             case "queue-status" -> Search.queueStatus();
             case "memory-add" -> Memories.add();
             case "memory-find" -> Memories.find(args);
