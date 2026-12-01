@@ -58,10 +58,10 @@ final class Recall {
     private static List<String[]> segmentsOf(Connection c, String sid) throws SQLException {
         List<String[]> out = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(
-                "SELECT topic,summary FROM segments WHERE session_id=? ORDER BY idx DESC")) {
+                "SELECT topic,summary,EXISTS(SELECT 1 FROM index_queue q WHERE q.session_id=segments.session_id) FROM segments WHERE session_id=? ORDER BY idx DESC")) {
             ps.setString(1, sid);
             try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) out.add(new String[]{rs.getString(1), rs.getString(2)});
+                while (rs.next()) out.add(new String[]{rs.getString(1), rs.getString(2) + (rs.getInt(3) != 0 ? " [needs refresh]" : "")});
             }
         }
         return out;

@@ -40,6 +40,29 @@ final class Db {
           session_id TEXT, idx INTEGER, topic TEXT, summary TEXT, start_seq INTEGER, created_at TEXT,
           PRIMARY KEY(session_id, idx))""",
         "CREATE INDEX IF NOT EXISTS idx_seg_session ON segments(session_id)",
+        """
+        CREATE TABLE IF NOT EXISTS index_queue(
+          session_id TEXT PRIMARY KEY, dirty_from INTEGER NOT NULL,
+          revision INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL)""",
+        "CREATE TABLE IF NOT EXISTS index_versions(session_id TEXT PRIMARY KEY, revision INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS import_exclusions(kind TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind,value))",
+        """
+        CREATE TABLE IF NOT EXISTS semantic_vectors(
+          session_id TEXT NOT NULL, segment_idx INTEGER NOT NULL, model TEXT NOT NULL,
+          text_hash TEXT NOT NULL, vector TEXT NOT NULL,
+          PRIMARY KEY(session_id,segment_idx,model))""",
+        """
+        CREATE TABLE IF NOT EXISTS memories(
+          id INTEGER PRIMARY KEY, kind TEXT NOT NULL, content TEXT NOT NULL,
+          source_session TEXT NOT NULL, source_seq INTEGER NOT NULL, source_hash TEXT NOT NULL,
+          attribution TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'active',
+          created_at TEXT NOT NULL, superseded_by INTEGER)""",
+        """
+        CREATE TABLE IF NOT EXISTS memory_links(
+          from_id INTEGER NOT NULL, relation TEXT NOT NULL, to_id INTEGER NOT NULL,
+          source_session TEXT NOT NULL, source_seq INTEGER NOT NULL, source_hash TEXT NOT NULL,
+          PRIMARY KEY(from_id,relation,to_id))""",
+        "CREATE INDEX IF NOT EXISTS idx_memories_source ON memories(source_session,source_seq)",
         "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)",
     };
 
@@ -89,7 +112,20 @@ final class Db {
             }
         }
         migrateFts(c);
+        ensureSegmentFts(c);
         return c;
+    }
+
+    private static void ensureSegmentFts(Connection c) throws SQLException {
+        boolean exists;
+        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT 1 FROM sqlite_master WHERE name='segments_fts'")) { exists = rs.next(); }
+        try (Statement st = c.createStatement()) {
+            st.execute("CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts USING fts5(topic,summary,content='segments',content_rowid='rowid')");
+            st.execute("CREATE TRIGGER IF NOT EXISTS segments_ai AFTER INSERT ON segments BEGIN INSERT INTO segments_fts(rowid,topic,summary) VALUES(new.rowid,new.topic,new.summary); END");
+            st.execute("CREATE TRIGGER IF NOT EXISTS segments_ad AFTER DELETE ON segments BEGIN INSERT INTO segments_fts(segments_fts,rowid,topic,summary) VALUES('delete',old.rowid,old.topic,old.summary); END");
+            st.execute("CREATE TRIGGER IF NOT EXISTS segments_au AFTER UPDATE ON segments BEGIN INSERT INTO segments_fts(segments_fts,rowid,topic,summary) VALUES('delete',old.rowid,old.topic,old.summary); INSERT INTO segments_fts(rowid,topic,summary) VALUES(new.rowid,new.topic,new.summary); END");
+            if (!exists) st.execute("INSERT INTO segments_fts(segments_fts) VALUES('rebuild')");
+        }
     }
 
     /**

@@ -15,9 +15,23 @@ public final class Main {
             case "recall"       -> Recall.recall(args);
             case "hook"         -> Recall.hook();
             case "search"       -> Search.search(args);
+            case "context"      -> Search.context(args);
+            case "queue-status" -> Search.queueStatus();
+            case "memory-add" -> Memories.add();
+            case "memory-find" -> Memories.find(args);
+            case "memory-link" -> Memories.link();
+            case "memory-links" -> Memories.links(args);
+            case "memory-state" -> Memories.update(args);
+            case "exclude" -> Privacy.exclude(args, true);
+            case "include" -> Privacy.exclude(args, false);
+            case "exclusions" -> Privacy.list();
+            case "forget-session" -> Privacy.forget(args);
+            case "semantic-index" -> Semantic.index(args);
+            case "semantic-search" -> Semantic.search(args);
             case "stats"        -> Search.stats();
             case "pending"      -> Search.pending(args);
             case "spine"        -> Search.spine(args);
+            case "segments"     -> Search.segments(args);
             case "set-segments" -> Search.setSegments(args);
             default -> System.err.println("Unknown subcommand: " + cmd);
         }

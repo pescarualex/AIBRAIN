@@ -106,6 +106,7 @@ final class Ingest {
             // A live writer may leave a partial JSON line. Retry later without replacing existing data.
             if (incomplete || child || id == null || id.isBlank() || title == null) continue;
             String sid = "codex:" + id;
+            if (excluded(c, sid, "codex", Recall.projectKey(cwd))) continue;
             if (alreadyCurrent(c, sid, signature, mtime)) continue;
             // Do not mark a moving snapshot as current.
             if (mtime != Files.getLastModifiedTime(file).toMillis() || Files.size(file) != Long.parseLong(signature.substring(signature.indexOf(':') + 1))) continue;
@@ -166,6 +167,7 @@ final class Ingest {
             if (msgs.isEmpty()) continue;
 
             String project = f.getParent() != null ? f.getParent().getFileName().toString() : "";
+            if (excluded(c, sid, "claude_code", project)) continue;
             String title = firstUser != null ? firstUser : "(Claude Code session)";
             replaceSession(c, sid, "claude_code", project, title, started, ended,
                            f.toString(), sig, msgs);
@@ -208,9 +210,47 @@ final class Ingest {
     static void replaceSession(Connection c, String id, String source, String project,
                                String title, String started, String ended,
                                String srcPath, String sig, List<Msg> msgs) throws SQLException {
+        int dirtyFrom = 0;
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT role,ts,text FROM messages WHERE session_id=? ORDER BY seq")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next() && dirtyFrom < msgs.size()) {
+                    Msg next = msgs.get(dirtyFrom);
+                    if (!java.util.Objects.equals(rs.getString(1), next.role()) ||
+                        !java.util.Objects.equals(rs.getString(2), next.ts()) ||
+                        !java.util.Objects.equals(rs.getString(3), next.text())) break;
+                    dirtyFrom++;
+                }
+            }
+        }
+        int previousCount = 0;
+        String oldSummary = null;
+        try (PreparedStatement ps = c.prepareStatement("SELECT summary FROM sessions WHERE id=?")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) { if (rs.next()) oldSummary = rs.getString(1); }
+        }
+        try (PreparedStatement ps = c.prepareStatement("SELECT count(*) FROM messages WHERE session_id=?")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) { if (rs.next()) previousCount = rs.getInt(1); }
+        }
+        if (dirtyFrom < previousCount || dirtyFrom < msgs.size()) {
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO index_versions(session_id,revision) VALUES(?,1) ON CONFLICT(session_id) DO UPDATE SET revision=revision+1")) {
+                ps.setString(1,id); ps.executeUpdate();
+            }
+            try (PreparedStatement ps = c.prepareStatement(
+                    "INSERT INTO index_queue(session_id,dirty_from,revision,updated_at) VALUES(?, ?, (SELECT revision FROM index_versions WHERE session_id=?), ?) " +
+                    "ON CONFLICT(session_id) DO UPDATE SET dirty_from=min(index_queue.dirty_from,excluded.dirty_from), " +
+                    "revision=excluded.revision,updated_at=excluded.updated_at")) {
+                ps.setString(1, id);
+                ps.setInt(2, dirtyFrom);
+                ps.setString(3, id);
+                ps.setString(4, Content.now());
+                ps.executeUpdate();
+            }
+        }
         // messages_fts follows through the messages_ad trigger
         deleteBySession(c, "DELETE FROM messages WHERE session_id=?", id);
-        deleteBySession(c, "DELETE FROM segments WHERE session_id=?", id);
         deleteBySession(c, "DELETE FROM sessions WHERE id=?", id);
 
         try (PreparedStatement ps = c.prepareStatement(
@@ -223,7 +263,7 @@ final class Ingest {
             ps.setString(5, started);
             ps.setString(6, ended);
             ps.setInt(7, msgs.size());
-            ps.setString(8, null);
+            ps.setString(8, oldSummary);
             ps.setString(9, srcPath);
             ps.setString(10, sig);
             ps.setString(11, Content.now());
@@ -248,6 +288,13 @@ final class Ingest {
     }
 
     private static final int BATCH = 500;
+
+    private static boolean excluded(Connection c, String session, String source, String project) throws SQLException {
+        try (PreparedStatement p=c.prepareStatement("SELECT 1 FROM import_exclusions WHERE (kind='session' AND value=?) OR (kind='source' AND value=?) OR (kind='project' AND value=?) LIMIT 1")) {
+            p.setString(1,session); p.setString(2,source); p.setString(3,project);
+            try(ResultSet r=p.executeQuery()) { return r.next(); }
+        }
+    }
 
     private static void deleteBySession(Connection c, String sql, String id) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement(sql)) {

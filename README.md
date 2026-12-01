@@ -80,7 +80,9 @@ on macOS, `.exe` on Windows — into `desktop/target/dist/`.
 ## Data location
 
 The database lives at `~/.aibrain/memory.db` (override with the `AIBRAIN_DB`
-environment variable). It is never uploaded anywhere.
+environment variable). AIBRAIN stores it locally; selected messages or summaries can be
+sent to the assistant provider when the assistant uses them as context. The source
+transcripts and database backups are separate from the indexed copy.
 
 ## Core subcommands
 
@@ -94,9 +96,50 @@ ingest              incrementally index Claude Code and Codex sessions
 ingest-codex        incrementally index only Codex sessions
 pending [N]         sessions not yet segmented
 spine <sid>         user messages of a session
-set-segments <sid>  write a session's topics (JSON on stdin)
+segments <sid>      existing topic summaries
+queue-status        counts of unsegmented and changed sessions
+context <sid> <seq> [radius]  messages surrounding a search hit
+set-segments <sid> <revision>  write a session's topics (JSON on stdin)
+memory-add          add a structured, sourced memory (JSON on stdin)
+memory-find <text>  find memories and check whether their source still matches
+memory-link         link memories with a sourced relation (JSON on stdin)
+memory-links <id>   list relationships and check their source
+memory-state <id> <active|uncertain|superseded> [replacement-id]
+exclude <session|project|source> <value>  stop future imports; keep existing data
+include <session|project|source> <value>  remove an exclusion
+exclusions          list import exclusions
+forget-session <sid>  remove indexed copy and dependent memories; block reimport
+semantic-index <ollama-model> [batch-size]  index current topics in resumable batches
+semantic-search <ollama-model> <question>   find related topics
 hook                emit SessionStart additionalContext (used by the hook)
 ```
+
+Search accepts optional `--source codex`, `--project PROJECT` and `--since YYYY-MM-DD`
+filters, for example `search JavaFX --source codex --project simboNotes`.
+
+`pending` includes sessions whose older topics remain visible but need refresh. Its last
+two TSV fields are the first changed sequence and the revision. Read the session and save
+the entire topic list with that revision; a concurrent change rejects the write.
+
+Structured memories are explicitly added, never inferred automatically. For example:
+
+```
+echo '{"kind":"decision","content":"Use JavaFX","source_session":"SESSION_ID","source_seq":0,"attribution":"user"}' | java -jar claude-memory/bin/memory.jar memory-add
+echo '{"from_id":1,"relation":"related_to","to_id":2,"source_session":"SESSION_ID","source_seq":0}' | java -jar claude-memory/bin/memory.jar memory-link
+```
+
+Source references are checked against the current message text; a changed or missing source
+is shown as such. Memories and links are not currently extracted or refreshed automatically.
+`forget-session` deletes indexed messages, topics, facts and memories sourced to that session,
+and links involving them. It does not erase the original Claude/Codex transcript or backups.
+
+Semantic search is opt-in. It sends topic summaries and the query to Ollama on
+`127.0.0.1:11434`, never to a remote endpoint. Install a multilingual embedding model separately,
+for example `ollama pull bge-m3`, then run `semantic-index bge-m3 50` repeatedly until it
+reports zero indexed items. `semantic-search bge-m3 <question>` searches the generated
+vectors. Stale topics are skipped; sessions without topic summaries are not searched. Results
+are similarities, not proof, and should be checked against their source messages. Embedding
+quality and model resource usage vary; no model is downloaded automatically.
 
 ## License
 
