@@ -1,5 +1,5 @@
 ---
-description: Index new Claude Code sessions into memory and segment them into topics
+description: Index Claude Code and Codex sessions into memory and segment them into topics
 allowed-tools: Bash(java:*)
 ---
 Step 1 — incremental indexing (runs automatically):

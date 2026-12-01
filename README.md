@@ -24,7 +24,10 @@ Under the hood a small Java core (`memory.jar`) indexes the Claude Code transcri
 /plugin install claude-memory@aibrain
 ```
 
-The plugin requires a Java 17+ runtime on your `PATH`.
+The plugin requires a Java 17+ runtime on your `PATH`. The core can also import local
+Codex transcripts from `~/.codex/sessions/`; these are labeled `codex` and share the
+same database. Only user messages and final assistant answers are imported. Subagent
+sessions, internal instructions, reasoning and tool outputs are excluded.
 
 ## Layout
 
@@ -87,7 +90,8 @@ java -jar claude-memory/bin/memory.jar <subcommand>
 recall [N]          last N topics (default 5), most recent first
 search <words>      full-text search across the transcript (FTS5)
 stats               session / message / fact counts
-ingest              incrementally index new/changed Claude Code sessions
+ingest              incrementally index Claude Code and Codex sessions
+ingest-codex        incrementally index only Codex sessions
 pending [N]         sessions not yet segmented
 spine <sid>         user messages of a session
 set-segments <sid>  write a session's topics (JSON on stdin)

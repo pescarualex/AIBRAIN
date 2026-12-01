@@ -32,7 +32,8 @@ recall [N]          # last N topics (default 5), most recent first
 search <words>      # full-text search across the whole transcript (FTS5); each hit shows
                     # its session id and message seq, so you can jump to the exact spot
 stats               # how many sessions / messages / facts the database holds
-ingest              # incrementally index new/changed Claude Code sessions
+ingest              # incrementally index new/changed Claude Code and Codex sessions
+ingest-codex        # index only Codex sessions
 pending [N]         # sessions not yet segmented (recent first) — TSV
 spine <sid>         # only the user messages of a session (cheap to read)
 set-segments <sid>  # write the session's topics; reads JSON from stdin

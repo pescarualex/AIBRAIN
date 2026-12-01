@@ -23,6 +23,8 @@ final class Ingest {
     private static final ObjectMapper M = new ObjectMapper();
     private static final Path PROJECTS =
         Path.of(System.getProperty("user.home"), ".claude", "projects");
+    private static final Path CODEX_SESSIONS =
+        Path.of(System.getProperty("user.home"), ".codex", "sessions");
 
     record Msg(String role, String ts, String text) {}
 
@@ -30,10 +32,89 @@ final class Ingest {
         try (Connection c = Db.open()) {
             c.setAutoCommit(false);
             int[] r = ingestClaudeCode(c);
+            int[] codex = ingestCodex(c, CODEX_SESSIONS);
             c.commit();
             System.out.printf("claudecode: +%d sessions, +%d messages%n", r[0], r[1]);
+            System.out.printf("codex: +%d sessions, +%d messages%n", codex[0], codex[1]);
             Search.statsOn(c);
         }
+    }
+
+    static void runCodex() throws Exception {
+        try (Connection c = Db.open()) {
+            c.setAutoCommit(false);
+            int[] r = ingestCodex(c, CODEX_SESSIONS);
+            c.commit();
+            System.out.printf("codex: +%d sessions, +%d messages%n", r[0], r[1]);
+            Search.statsOn(c);
+        }
+    }
+
+    /** Import only user messages and final assistant answers, never instructions or tool output. */
+    static int[] ingestCodex(Connection c, Path root) throws Exception {
+        if (!Files.isDirectory(root)) return new int[]{0, 0};
+        List<Path> files;
+        try (Stream<Path> paths = Files.walk(root)) {
+            files = paths.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".jsonl"))
+                .sorted().toList();
+        }
+        int sessions = 0, messages = 0;
+        for (Path file : files) {
+            long mtime = Files.getLastModifiedTime(file).toMillis();
+            String signature = mtime + ":" + Files.size(file);
+            String id = null, cwd = null, title = null, started = null, ended = null;
+            boolean incomplete = false, child = false;
+            List<Msg> msgs = new ArrayList<>();
+            try (BufferedReader reader = Files.newBufferedReader(file)) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (line.isBlank()) continue;
+                    JsonNode record;
+                    try { record = M.readTree(line); } catch (Exception e) { incomplete = true; break; }
+                    JsonNode p = record.path("payload");
+                    String type = record.path("type").asText();
+                    if (type.equals("session_meta")) {
+                        if (id != null) continue;
+                        id = p.path("id").asText(p.path("session_id").asText(""));
+                        cwd = p.path("cwd").asText("");
+                        child = !p.path("parent_thread_id").isMissingNode() && !p.path("parent_thread_id").isNull();
+                        if (child) break;
+                    } else if (type.equals("response_item") && p.path("type").asText().equals("message")) {
+                        String role = p.path("role").asText();
+                        if (!role.equals("user") && !role.equals("assistant")) continue;
+                        String phase = p.path("phase").asText("");
+                        if (role.equals("assistant") && !phase.isEmpty() && !phase.equals("final_answer")) continue;
+                        StringBuilder text = new StringBuilder();
+                        for (JsonNode block : p.path("content")) {
+                            String bt = block.path("type").asText();
+                            if (!bt.equals("input_text") && !bt.equals("output_text") && !bt.equals("text")) continue;
+                            if (text.length() > 0) text.append('\n');
+                            text.append(block.path("text").asText(""));
+                        }
+                        String txt = Content.clip(text.toString());
+                        if (txt.isBlank() || (role.equals("user") && (Content.isNoise(txt)
+                                || txt.startsWith("<environment_context>")))) continue;
+                        String ts = record.path("timestamp").asText(null);
+                        if (started == null) started = ts;
+                        if (ts != null) ended = ts;
+                        if (role.equals("user") && title == null)
+                            title = txt.substring(0, Math.min(160, txt.length())).replace('\n', ' ');
+                        msgs.add(new Msg(role, ts, txt));
+                    }
+                }
+            }
+            // A live writer may leave a partial JSON line. Retry later without replacing existing data.
+            if (incomplete || child || id == null || id.isBlank() || title == null) continue;
+            String sid = "codex:" + id;
+            if (alreadyCurrent(c, sid, signature, mtime)) continue;
+            // Do not mark a moving snapshot as current.
+            if (mtime != Files.getLastModifiedTime(file).toMillis() || Files.size(file) != Long.parseLong(signature.substring(signature.indexOf(':') + 1))) continue;
+            replaceSession(c, sid, "codex", Recall.projectKey(cwd), title, started, ended,
+                file.toString(), signature, msgs);
+            sessions++;
+            messages += msgs.size();
+        }
+        return new int[]{sessions, messages};
     }
 
     static int[] ingestClaudeCode(Connection c) throws Exception {

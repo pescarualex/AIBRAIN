@@ -11,6 +11,7 @@ public final class Main {
         String cmd = args.length > 0 ? args[0] : "ingest";
         switch (cmd) {
             case "ingest"       -> Ingest.run(args);
+            case "ingest-codex" -> Ingest.runCodex();
             case "recall"       -> Recall.recall(args);
             case "hook"         -> Recall.hook();
             case "search"       -> Search.search(args);
