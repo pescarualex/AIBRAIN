@@ -165,7 +165,10 @@ How it works:
   therefore adds each session it creates to the existing `import_exclusions`
   (`exclude session <id>`, `codex:<id>` for Codex). For Claude this happens before the CLI starts. For
   Codex it happens as soon as `thread.started` arrives. The chat's own copy of the conversation is in the
-  `chat_*` tables.
+  `chat_*` tables, and `ingest` imports that instead (source `aibrain_chat`): one session per stretch
+  between `/new` markers (`chat:<thread>:<first seq>`), with the user's messages (`@claude …`) and
+  the agents' answers (`[claude] …`, `[codex] …`) once each, without injected history or memory.
+  Failed turns are skipped. `exclude session|source|project` works as for the other sources.
 - Schema: additive and repeatable (`chat_threads`, `chat_messages`, `chat_agent_state`, one index, and
   `meta.chat_schema_version`). Core tables are not changed. `aibrain-chat --migrate` applies it explicitly.
   The chat module compiles the core sources (as the desktop does with `shared/`) and reaches them

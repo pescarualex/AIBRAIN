@@ -349,10 +349,41 @@ class ChatTest(unittest.TestCase):
             imported = {r[0] for r in c.execute("SELECT DISTINCT session_id FROM messages WHERE text LIKE '%<aibrain-chat>%'")}
         self.assertEqual(imported, {claude_sid, "codex:" + codex_sid})
 
-        # With the exclusions written by the chat, nothing from the chat is imported.
+        # With the exclusions written by the chat, the native transcripts stay out; only the
+        # thread itself is imported, once, without the injected history or memory.
         self.ingest(self.db)
-        self.assertEqual(self.sql("SELECT count(*) FROM sessions"), [(0,)])
+        self.assertEqual(self.sql("SELECT source, count(*) FROM sessions GROUP BY source"), [("aibrain_chat", 1)])
         self.assertEqual(self.sql("SELECT count(*) FROM messages WHERE text LIKE '%<aibrain-chat>%'"), [(0,)])
+
+    def test_ingest_imports_the_thread_per_new_session(self):
+        self.chat("@claude propune o soluție pentru cache", "@codex verifică soluția lui Claude")
+        self.chat("@both ceva", MOCK_FAIL_CODEX="1")       # the failed Codex answer is not imported
+        self.chat("/new", "@claude continuăm după /new")
+        out = self.ingest(self.db)
+        self.assertIn("aibrain-chat: +2 sessions, +8 messages", out)
+        rows = self.sql("SELECT s.id, s.source, s.project, s.title, m.seq, m.role, m.text FROM sessions s "
+                        "JOIN messages m ON m.session_id=s.id ORDER BY s.id, m.seq")
+        first = [r for r in rows if r[0] == rows[0][0]]
+        self.assertEqual([r[5] for r in first], ["user", "assistant", "user", "assistant", "user", "assistant"])
+        self.assertEqual(first[0][6], "@claude propune o soluție pentru cache")
+        self.assertTrue(first[1][6].startswith("[claude] claude răspunde la"))
+        self.assertTrue(first[3][6].startswith("[codex] "))
+        self.assertEqual(first[4][6], "@both ceva")
+        self.assertEqual({r[1] for r in rows}, {"aibrain_chat"})
+        self.assertEqual({r[2] for r in rows}, {project_key(self.proj)})
+        self.assertEqual(first[0][3], "propune o soluție pentru cache")
+        second = [r for r in rows if r[0] != rows[0][0]]
+        self.assertEqual([r[6][:9] for r in second], ["@claude c", "[claude] "])
+        # Nothing new: nothing re-imported. A new turn updates only the last stretch.
+        self.assertIn("aibrain-chat: +0 sessions, +0 messages", self.ingest(self.db))
+        self.chat("@codex și încă unul")
+        self.assertIn("aibrain-chat: +1 sessions, +4 messages", self.ingest(self.db))
+        queued = {r[0] for r in self.sql("SELECT session_id FROM index_queue")}
+        self.assertIn(second[0][0], queued)
+        # The usual exclusion works for a chat stretch too.
+        subprocess.run(["java", "-jar", str(MEMORY_JAR), "exclude", "session", second[0][0]],
+                       env=dict(self.env, AIBRAIN_DB=str(self.db)), check=True, capture_output=True)
+        self.assertEqual(self.sql("SELECT count(*) FROM sessions WHERE id=?", second[0][0]), [(1,)])
 
     def ingest(self, db):
         r = subprocess.run(["java", f"-Duser.home={self.home}", "-jar", str(MEMORY_JAR), "ingest"],

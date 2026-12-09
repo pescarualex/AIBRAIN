@@ -33,9 +33,11 @@ final class Ingest {
             c.setAutoCommit(false);
             int[] r = ingestClaudeCode(c);
             int[] codex = ingestCodex(c, CODEX_SESSIONS);
+            int[] chat = ingestChat(c);
             c.commit();
             System.out.printf("claudecode: +%d sessions, +%d messages%n", r[0], r[1]);
             System.out.printf("codex: +%d sessions, +%d messages%n", codex[0], codex[1]);
+            System.out.printf("aibrain-chat: +%d sessions, +%d messages%n", chat[0], chat[1]);
             Search.statsOn(c);
         }
     }
@@ -114,6 +116,78 @@ final class Ingest {
                 file.toString(), signature, msgs);
             sessions++;
             messages += msgs.size();
+        }
+        return new int[]{sessions, messages};
+    }
+
+    static final String CHAT_SOURCE = "aibrain_chat";
+
+    /**
+     * The project chat threads (tables chat_*, written by aibrain-chat / the desktop Chat tab).
+     * The CLIs' own transcripts of those turns stay excluded: each one repeats the thread history
+     * and the injected memory. Here only the thread itself is imported: the user's messages and the
+     * agents' final answers, once each. A thread becomes one session per stretch between "/new"
+     * markers, so a long thread is not re-indexed whole after every turn. Failed turns and markers
+     * are skipped.
+     */
+    static int[] ingestChat(Connection c) throws SQLException {
+        try (PreparedStatement p = c.prepareStatement(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_messages'");
+             ResultSet r = p.executeQuery()) {
+            if (!r.next()) return new int[]{0, 0};   // no chat in this database
+        }
+        record Row(int seq, String author, String recipients, String status, String text, String ts) {}
+        record Thread(long id, String project, String root) {}
+        List<Thread> threads = new ArrayList<>();
+        try (PreparedStatement p = c.prepareStatement("SELECT id,project,root FROM chat_threads ORDER BY id");
+             ResultSet r = p.executeQuery()) {
+            while (r.next()) threads.add(new Thread(r.getLong(1), r.getString(2), r.getString(3)));
+        }
+        int sessions = 0, messages = 0;
+        for (Thread t : threads) {
+            List<List<Row>> stretches = new ArrayList<>();
+            List<Row> current = new ArrayList<>();
+            stretches.add(current);
+            try (PreparedStatement p = c.prepareStatement(
+                    "SELECT seq,author,recipients,status,text,created_at FROM chat_messages WHERE thread_id=? ORDER BY seq")) {
+                p.setLong(1, t.id());
+                try (ResultSet r = p.executeQuery()) {
+                    while (r.next()) {
+                        Row row = new Row(r.getInt(1), r.getString(2), r.getString(3), r.getString(4), r.getString(5), r.getString(6));
+                        if (row.author().equals("system")) {   // "/new": the next stretch starts
+                            current = new ArrayList<>();
+                            stretches.add(current);
+                        } else {
+                            current.add(row);
+                        }
+                    }
+                }
+            }
+            for (List<Row> rows : stretches) {
+                List<Msg> msgs = new ArrayList<>();
+                String title = null;
+                for (Row row : rows) {
+                    if (!"ok".equals(row.status())) continue;
+                    boolean user = row.author().equals("user");
+                    // Who spoke to whom stays in the text: the thread has three participants.
+                    String head = user ? "@" + (row.recipients().contains(",") ? "both" : row.recipients()) + " "
+                                       : "[" + row.author() + "] ";
+                    String text = Content.clip(head + row.text());
+                    if (user && title == null)
+                        title = row.text().substring(0, Math.min(160, row.text().length())).replace('\n', ' ');
+                    msgs.add(new Msg(user ? "user" : "assistant", row.ts(), text));
+                }
+                if (msgs.isEmpty() || rows.isEmpty()) continue;
+                // Stable per stretch: the thread and the seq it starts at.
+                String sid = "chat:" + t.id() + ":" + rows.get(0).seq();
+                String sig = rows.size() + ":" + rows.get(rows.size() - 1).seq();
+                if (excluded(c, sid, CHAT_SOURCE, t.project())) continue;
+                if (alreadyCurrent(c, sid, sig, -1)) continue;
+                replaceSession(c, sid, CHAT_SOURCE, t.project(), title == null ? "(AIBRAIN chat)" : title,
+                    msgs.get(0).ts(), msgs.get(msgs.size() - 1).ts(), "chat:" + t.root(), sig, msgs);
+                sessions++;
+                messages += msgs.size();
+            }
         }
         return new int[]{sessions, messages};
     }

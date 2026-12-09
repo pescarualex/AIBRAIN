@@ -38,7 +38,7 @@ public class App extends Application {
     @Override public void start(Stage stage) {
         Label brand=new Label("AIBRAIN");brand.getStyleClass().add("wordmark");stats.getStyleClass().add("stats");
         search.setPromptText("Search memory…"); project.setPromptText("Project filter");project.setPrefWidth(150);since.setPromptText("Since: YYYY-MM-DD");since.setPrefWidth(205);
-        source.getItems().addAll("All sources","Claude Code","Claude AI","Codex");source.getSelectionModel().selectFirst();
+        source.getItems().addAll("All sources","Claude Code","Claude AI","Codex","AIBRAIN Chat");source.getSelectionModel().selectFirst();
         searchMode.getItems().addAll("Words","Meaning (local)");searchMode.getSelectionModel().selectFirst();
         Button find=new Button("Search"),refresh=new Button("Refresh"),memoryButton=new Button("Memories"),topicsButton=new Button("Topics");
         find.setOnAction(e->onSearch());search.setOnAction(e->onSearch());project.setOnAction(e->onSearch());since.setOnAction(e->onSearch());
@@ -91,7 +91,7 @@ public class App extends Application {
         for(String res:new String[]{"icon-256.png","icon-64.png"}){var in=getClass().getResourceAsStream(res);if(in!=null)stage.getIcons().add(new javafx.scene.image.Image(in));}
         stage.setScene(scene);stage.show();refresh();
     }
-    private String selectedSource(){return switch(source.getValue()){case "Claude Code"->"claude_code";case "Claude AI"->"claude_ai";case "Codex"->"codex";default->"";};}
+    private String selectedSource(){return switch(source.getValue()){case "Claude Code"->"claude_code";case "Claude AI"->"claude_ai";case "Codex"->"codex";case "AIBRAIN Chat"->"aibrain_chat";default->"";};}
     private static String sourceLabel(String s){return s==null?"":s.replace('_',' ');}
     private void refresh(){
         long request=++queryVersion;

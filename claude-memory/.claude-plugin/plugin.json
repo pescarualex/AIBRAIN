@@ -1,6 +1,6 @@
 {
   "name": "claude-memory",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Local-first persistent memory for Claude Code and Codex sessions. Your data stays on your machine.",
   "author": {
     "name": "Alex"
