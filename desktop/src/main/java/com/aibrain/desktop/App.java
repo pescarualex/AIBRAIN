@@ -86,7 +86,7 @@ public class App extends Application {
         });
         // Open no larger than ~90% of the screen, so every window edge is reachable for resizing.
         var vb=javafx.stage.Screen.getPrimary().getVisualBounds();
-        Scene scene=new Scene(root,Math.min(1600,Math.floor(vb.getWidth()*0.9)),Math.min(1000,Math.floor(vb.getHeight()*0.88)));var css=getClass().getResource("style.css");if(css!=null)scene.getStylesheets().add(css.toExternalForm());
+        Scene scene=new Scene(WindowResize.wrap(stage,root),Math.min(1600,Math.floor(vb.getWidth()*0.9)),Math.min(1000,Math.floor(vb.getHeight()*0.88)));var css=getClass().getResource("style.css");if(css!=null)scene.getStylesheets().add(css.toExternalForm());
         stage.setTitle("AIBRAIN");stage.setMinWidth(780);stage.setMinHeight(500);
         for(String res:new String[]{"icon-256.png","icon-64.png"}){var in=getClass().getResourceAsStream(res);if(in!=null)stage.getIcons().add(new javafx.scene.image.Image(in));}
         stage.setScene(scene);stage.show();refresh();
