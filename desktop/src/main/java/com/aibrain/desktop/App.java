@@ -13,7 +13,10 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** A responsive, read-only browser for the local AIBRAIN database. */
+/**
+ * AIBRAIN desktop: the Memory tab is a responsive, read-only browser for the local database;
+ * the Chat tab is the Claude Code + Codex project chat (the same threads as `dual-cli`).
+ */
 public class App extends Application {
     private static final int PAGE_SIZE=100;
     private final ExecutorService worker=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"aibrain-reader");t.setDaemon(true);return t;});
@@ -29,6 +32,7 @@ public class App extends Application {
     private final ComboBox<String> searchMode=new ComboBox<>();
     private final Label stats=new Label(), status=new Label("Select a topic or search result."), pageInfo=new Label(), links=new Label();
     private final Button previous=new Button("← Previous"), next=new Button("Next →");
+    private ChatPane chat;
     private String session; private int rangeStart,rangeEnd,lastSeq,firstSeq; private long selectionVersion=0,queryVersion=0;
 
     @Override public void start(Stage stage) {
@@ -68,9 +72,20 @@ public class App extends Application {
         VBox right=new VBox(links,scroll,nav);VBox.setVgrow(scroll,Priority.ALWAYS);
         SplitPane split=new SplitPane(listArea,right);split.setDividerPositions(0.40);
         status.getStyleClass().add("stats");status.setPadding(new Insets(5,12,5,12));
-        BorderPane root=new BorderPane();root.setTop(top);root.setCenter(split);root.setBottom(status);
+        BorderPane memoryView=new BorderPane();memoryView.setTop(top);memoryView.setCenter(split);memoryView.setBottom(status);
+        // The Chat tab is built when first opened: it opens the database for writing and loads WebKit.
+        Tab memoryTab=new Tab("Memorie",memoryView),chatTab=new Tab("Chat");
+        memoryTab.setClosable(false);chatTab.setClosable(false);
+        chatTab.selectedProperty().addListener((o,a,on)->{if(on&&chat==null){chat=new ChatPane(getHostServices());chatTab.setContent(chat);}});
+        TabPane root=new TabPane(memoryTab,chatTab);root.getStyleClass().add("main-tabs");
+        stage.setOnCloseRequest(e->{
+            if(chat==null||!chat.isBusy())return;
+            Alert ask=new Alert(Alert.AlertType.CONFIRMATION,"Un agent încă lucrează în Chat. Dacă închizi aplicația, răspunsul lui se pierde.",ButtonType.CANCEL,ButtonType.OK);
+            ask.setHeaderText("Închizi AIBRAIN?");ask.initOwner(stage);
+            if(ask.showAndWait().orElse(ButtonType.CANCEL)!=ButtonType.OK)e.consume();
+        });
         Scene scene=new Scene(root,1600,1000);var css=getClass().getResource("style.css");if(css!=null)scene.getStylesheets().add(css.toExternalForm());
-        stage.setTitle("AIBRAIN — Memory");stage.setMinWidth(780);stage.setMinHeight(500);
+        stage.setTitle("AIBRAIN");stage.setMinWidth(780);stage.setMinHeight(500);
         for(String res:new String[]{"icon-256.png","icon-64.png"}){var in=getClass().getResourceAsStream(res);if(in!=null)stage.getIcons().add(new javafx.scene.image.Image(in));}
         stage.setScene(scene);stage.show();refresh();
     }
@@ -128,6 +143,6 @@ public class App extends Application {
     @FunctionalInterface private interface Checked<T>{T get() throws Exception;}
     private <T> void run(Checked<T> action,java.util.function.Consumer<T> success){Task<T> task=new Task<>(){@Override protected T call()throws Exception{return action.get();}};task.setOnSucceeded(e->success.accept(task.getValue()));task.setOnFailed(e->{Throwable x=task.getException();status.setText("Could not read memory: "+(x==null?"unknown error":x.getMessage()));});worker.submit(task);}
     static String shortProject(String project){if(project==null||project.isBlank())return "";String[] parts=project.split("-");for(int i=parts.length-1;i>=0;i--)if(!parts[i].isBlank())return parts[i];return project;}
-    @Override public void stop(){worker.shutdownNow();}
+    @Override public void stop(){worker.shutdownNow();if(chat!=null)chat.close();}
     public static void main(String[] args){launch(args);}
 }

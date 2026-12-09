@@ -191,3 +191,70 @@
     -fx-background-color: transparent;
     -fx-padding: 0;
 }
+
+/* ---- main tabs: Memorie / Chat ---- */
+.main-tabs > .tab-header-area > .headers-region > .tab {
+    -fx-background-color: transparent;
+    -fx-padding: 6 18;
+}
+.main-tabs > .tab-header-area > .tab-header-background {
+    -fx-background-color: -c-topbar;
+    -fx-border-color: -c-border;
+    -fx-border-width: 0 0 1 0;
+}
+.main-tabs .tab .tab-label {
+    -fx-text-fill: -c-dim;
+    -fx-font-size: 16px;
+}
+.main-tabs .tab:selected .tab-label {
+    -fx-text-fill: -c-fg;
+    -fx-font-weight: bold;
+}
+.main-tabs .tab:selected {
+    -fx-border-color: -c-accent;
+    -fx-border-width: 0 0 2 0;
+}
+.main-tabs .tab:focused .focus-indicator { -fx-border-color: transparent; }
+
+/* ---- chat tab ---- */
+.chat-pane { -fx-background-color: -c-bg; }
+.composer {
+    -fx-background-color: -c-topbar;
+    -fx-border-color: -c-border;
+    -fx-border-width: 1 0 0 0;
+}
+.composer .label { -fx-text-fill: -c-dim; -fx-font-size: 15px; }
+.chat-pane .text-area {
+    -fx-font-size: 16px;
+    -fx-text-fill: -c-fg;
+    -fx-prompt-text-fill: #5c6270;
+    -fx-background-color: -c-border;
+    -fx-background-radius: 7;
+}
+.chat-pane .text-area .content {
+    -fx-background-color: #0c0e12;
+    -fx-background-radius: 7;
+    -fx-padding: 6 8;
+}
+.chat-pane .text-area:focused { -fx-background-color: -c-accent; }
+.target {
+    -fx-background-color: #1a1e27;
+    -fx-text-fill: -c-dim;
+    -fx-border-color: -c-border;
+    -fx-border-radius: 6;
+    -fx-background-radius: 6;
+    -fx-font-size: 14.5px;
+    -fx-padding: 4 14;
+}
+.target-claude:selected { -fx-background-color: #5c1018; -fx-text-fill: white; -fx-border-color: #8a2530; }
+.target-codex:selected  { -fx-background-color: #0f2a5c; -fx-text-fill: white; -fx-border-color: #2a4a8a; }
+.target-both:selected   { -fx-background-color: linear-gradient(to right, #5c1018, #0f2a5c); -fx-text-fill: white; }
+.send {
+    -fx-background-color: -c-accent;
+    -fx-text-fill: #14110a;
+    -fx-font-weight: bold;
+    -fx-font-size: 15px;
+    -fx-padding: 9 22;
+    -fx-background-radius: 7;
+}
+.send:disabled { -fx-opacity: .45; }

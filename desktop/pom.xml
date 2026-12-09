@@ -77,6 +77,30 @@
             <version>${javafx.version}</version>
             <classifier>${javafx.platform}</classifier>
         </dependency>
+        <!-- Chat tab: WebView (WebKit) renders the thread; media is a dependency of web. -->
+        <dependency>
+            <groupId>org.openjfx</groupId>
+            <artifactId>javafx-media</artifactId>
+            <version>${javafx.version}</version>
+            <classifier>${javafx.platform}</classifier>
+        </dependency>
+        <dependency>
+            <groupId>org.openjfx</groupId>
+            <artifactId>javafx-web</artifactId>
+            <version>${javafx.version}</version>
+            <classifier>${javafx.platform}</classifier>
+        </dependency>
+        <!-- Markdown in agent answers (with GitHub tables), rendered to escaped HTML. -->
+        <dependency>
+            <groupId>org.commonmark</groupId>
+            <artifactId>commonmark</artifactId>
+            <version>0.22.0</version>
+        </dependency>
+        <dependency>
+            <groupId>org.commonmark</groupId>
+            <artifactId>commonmark-ext-gfm-tables</artifactId>
+            <version>0.22.0</version>
+        </dependency>
         <!-- SQLite driver with FTS5, shared DB with the plugin core -->
         <dependency>
             <groupId>org.xerial</groupId>
@@ -107,10 +131,17 @@
                 <version>3.6.1</version>
                 <executions>
                     <execution>
-                        <id>shared-memory-search</id>
+                        <!--
+                          The core (memory search, schema, AIBRAIN_DB) and the chat engine, compiled
+                          into this app: the Memory tab uses shared/MemorySearch, the Chat tab ChatEngine.
+                        -->
+                        <id>core-and-chat-sources</id>
                         <phase>generate-sources</phase>
                         <goals><goal>add-source</goal></goals>
-                        <configuration><sources><source>${project.basedir}/../core/src/main/java/com/aibrain/memory/shared</source></sources></configuration>
+                        <configuration><sources>
+                            <source>${project.basedir}/../core/src/main/java</source>
+                            <source>${project.basedir}/../chat/src/main/java</source>
+                        </sources></configuration>
                     </execution>
                 </executions>
             </plugin>

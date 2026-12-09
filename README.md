@@ -76,6 +76,14 @@ is unavailable, the desktop reports the error and ordinary search remains availa
 The desktop opens the database read-only. Source references for structured memories and
 links are checked before being shown as verified.
 
+The **Chat** tab is the same project chat as `dual-cli` (same threads, same `ChatEngine`), in a
+window: pick a recent project or open another one, choose Claude, Codex or both (or start the
+message with `@claude`, `@codex` or `@both`), Enter sends and Shift+Enter adds a line. Answers
+render as Markdown (tables, code blocks with a copy button) in a WebView; raw HTML in answers is
+escaped and links open in the browser. "Sesiune nouă" is `/new`. The tab opens the database for
+writing (the Memory tab stays read-only) and finds `claude`/`codex` also outside the menu's PATH
+(nvm, `~/.local/bin`); `AIBRAIN_CHAT_CLAUDE_BIN` / `AIBRAIN_CHAT_CODEX_BIN` override them.
+
 ```
 cd desktop && mvn -q javafx:run        # run it during development
 ```
