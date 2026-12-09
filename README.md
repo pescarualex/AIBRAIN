@@ -77,8 +77,10 @@ The desktop opens the database read-only. Source references for structured memor
 links are checked before being shown as verified.
 
 The **Chat** tab is the same project chat as `dual-cli` (same threads, same `ChatEngine`), in a
-window: pick a recent project or open another one, choose Claude, Codex or both (or start the
-message with `@claude`, `@codex` or `@both`), Enter sends and Shift+Enter adds a line. Answers
+window: pick a recent project or open another one and start each message with `@claude`,
+`@codex` or `@both`, as in the terminal. Tab completes a started name, switches the recipient of a
+written message, or adds `@claude` to a message without one; a tag under the box shows who will
+get it. Enter sends and Shift+Enter adds a line. Answers
 render as Markdown (tables, code blocks with a copy button) in a WebView; raw HTML in answers is
 escaped and links open in the browser. "Sesiune nouă" is `/new`. The tab opens the database for
 writing (the Memory tab stays read-only) and finds `claude`/`codex` also outside the menu's PATH

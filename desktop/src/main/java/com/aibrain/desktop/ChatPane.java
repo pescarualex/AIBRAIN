@@ -4,8 +4,6 @@ import com.aibrain.chat.ChatEngine;
 import com.aibrain.chat.ChatEngine.Entry;
 import com.aibrain.chat.ChatEngine.Route;
 import com.aibrain.chat.ChatEngine.ThreadInfo;
-import javafx.animation.KeyFrame;
-import javafx.animation.Timeline;
 import javafx.application.HostServices;
 import javafx.application.Platform;
 import javafx.concurrent.Worker;
@@ -15,16 +13,20 @@ import javafx.scene.control.*;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
 import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
+import javafx.scene.paint.Color;
+import javafx.scene.shape.Circle;
+import javafx.scene.shape.SVGPath;
+import javafx.scene.text.FontSmoothingType;
 import javafx.scene.web.WebEngine;
 import javafx.scene.web.WebView;
 import javafx.stage.DirectoryChooser;
 import javafx.stage.Window;
-import javafx.util.Duration;
 import netscape.javascript.JSObject;
 
 import java.io.File;
@@ -34,6 +36,8 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The Chat tab: the same project threads as the terminal `dual-cli`, through {@link ChatEngine}.
@@ -53,25 +57,28 @@ final class ChatPane extends BorderPane {
     private final Button openProject = new Button("Deschide proiect…");
     private final Button newSession = new Button("Sesiune nouă");
     private final Label status = new Label();
-    private final Label working = new Label();
+    private final Label claudeChip = chip("#E0656F"), codexChip = chip("#5B8EF0");
     private final TextArea input = new TextArea();
-    private final ToggleGroup target = new ToggleGroup();
-    private final ToggleButton toClaude = new ToggleButton("Claude"), toCodex = new ToggleButton("Codex"),
-        toBoth = new ToggleButton("Ambii");
-    private final Button send = new Button("Trimite");
+    private final Label route = new Label();
+    private final Label hint = new Label();
+    private final Button send = new Button();
     private final Bridge bridge = new Bridge();   // strong reference: WebView keeps only a weak one
     private final List<Runnable> afterLoad = new ArrayList<>();
     private boolean pageReady;
     private ChatEngine engine;
     private boolean busy;
-    private Timeline clock;
+    private String warning;
+
+    static final List<String> TARGETS = List.of("claude", "codex", "both");
+    private static final String HINT = "Începe cu @claude, @codex sau @both · Tab completează";
 
     ChatPane(HostServices host) {
         this.host = host;
         getStyleClass().add("chat-pane");
 
         projects.setPromptText("Alege un proiect");
-        projects.setPrefWidth(420);
+        projects.setPrefWidth(300);
+        projects.setMinWidth(160);
         projects.setButtonCell(projectCell());
         projects.setCellFactory(lv -> projectCell());
         projects.setOnAction(e -> {
@@ -82,16 +89,19 @@ final class ChatPane extends BorderPane {
         newSession.setOnAction(e -> newSessions());
         newSession.setTooltip(new Tooltip("Claude și Codex pornesc sesiuni noi la următorul mesaj, "
             + "cu ultimele schimburi și memoria AIBRAIN a proiectului. Firul rămâne."));
-        status.getStyleClass().add("stats");
+        status.getStyleClass().add("composer-hint");
+        status.setMinWidth(0);
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
-        HBox bar = new HBox(10, projects, openProject, newSession, spacer, status);
+        HBox bar = new HBox(10, projects, openProject, status, spacer, claudeChip, codexChip, newSession);
         bar.setAlignment(Pos.CENTER_LEFT);
-        bar.getStyleClass().add("topbar");
-        bar.setPadding(new Insets(10, 14, 10, 16));
+        bar.getStyleClass().add("chat-bar");
+        bar.setPadding(new Insets(12, 24, 12, 24));
         setTop(bar);
 
         web.setContextMenuEnabled(true);
+        web.setFontSmoothingType(FontSmoothingType.LCD);   // gray smoothing looks blurry on 1x screens
+        web.setMinSize(0, 0);
         page.loadContent(ChatHtml.PAGE);
         page.getLoadWorker().stateProperty().addListener((o, a, s) -> {
             if (s == Worker.State.SUCCEEDED) {
@@ -103,40 +113,55 @@ final class ChatPane extends BorderPane {
         });
         setCenter(web);
 
-        for (ToggleButton b : List.of(toClaude, toCodex, toBoth)) {
-            b.setToggleGroup(target);
-            b.getStyleClass().add("target");
-        }
-        toClaude.getStyleClass().add("target-claude");
-        toCodex.getStyleClass().add("target-codex");
-        toBoth.getStyleClass().add("target-both");
-        toClaude.setSelected(true);
-        // Keep one target selected at all times.
-        target.selectedToggleProperty().addListener((o, a, b) -> { if (b == null) a.setSelected(true); });
-
-        input.setPromptText("Scrie mesajul… Enter trimite, Shift+Enter rând nou. "
-            + "Poți începe și cu @claude, @codex sau @both.");
+        input.setPromptText("@claude, @codex sau @both, apoi mesajul…");
         input.setWrapText(true);
-        input.setPrefRowCount(3);
-        input.setOnKeyPressed(k -> {
+        input.setPrefRowCount(2);
+        input.setMinHeight(0);
+        input.addEventFilter(KeyEvent.KEY_PRESSED, k -> {
             if (k.getCode() == KeyCode.ENTER && !k.isShiftDown()) {
                 k.consume();
                 submit();
+            } else if (k.getCode() == KeyCode.TAB && !k.isControlDown()) {
+                String done = complete(input.getText(), !k.isShiftDown());
+                if (done != null) {
+                    input.setText(done);
+                    input.positionCaret(done.length());
+                }
+                k.consume();   // never a tab character or a focus jump from the message box
             }
         });
-        send.setDefaultButton(false);
+        input.textProperty().addListener((o, a, t) -> { warning = null; showRoute(t); });
+        send.setGraphic(arrow());
+        send.setTooltip(new Tooltip("Trimite (Enter)"));
         send.getStyleClass().add("send");
         send.setOnAction(e -> submit());
-        working.getStyleClass().add("stats");
-        HBox targets = new HBox(6, new Label("Către:"), toClaude, toCodex, toBoth, working);
-        targets.setAlignment(Pos.CENTER_LEFT);
         HBox.setHgrow(input, Priority.ALWAYS);
-        HBox row = new HBox(10, input, send);
-        row.setAlignment(Pos.BOTTOM_RIGHT);
-        VBox bottom = new VBox(8, targets, row);
+        HBox box = new HBox(10, input, send);
+        box.setAlignment(Pos.BOTTOM_RIGHT);
+        box.getStyleClass().add("composer-box");
+        input.focusedProperty().addListener((o, a, f) -> {
+            if (f) box.getStyleClass().add("focused"); else box.getStyleClass().remove("focused");
+        });
+        route.getStyleClass().add("route");
+        hint.getStyleClass().add("composer-hint");
+        hint.setMinWidth(0);
+        Label keys = new Label("Enter trimite · Shift+Enter rând nou");
+        keys.getStyleClass().add("composer-hint");
+        keys.setMinWidth(Region.USE_PREF_SIZE);
+        Region gap = new Region();
+        HBox.setHgrow(gap, Priority.ALWAYS);
+        HBox hints = new HBox(8, route, hint, gap, keys);
+        hints.setAlignment(Pos.CENTER_LEFT);
+        hints.setPadding(new Insets(0, 4, 0, 4));
+        VBox column = new VBox(8, box, hints);
+        column.setMaxWidth(900);
+        HBox bottom = new HBox(column);
+        HBox.setHgrow(column, Priority.ALWAYS);
+        bottom.setAlignment(Pos.CENTER);
         bottom.getStyleClass().add("composer");
-        bottom.setPadding(new Insets(10, 14, 12, 16));
+        bottom.setPadding(new Insets(8, 24, 18, 24));
         setBottom(bottom);
+        showRoute("");
 
         setEnabled(false);
         loadProjects(true);
@@ -154,10 +179,81 @@ final class ChatPane extends BorderPane {
         return new ListCell<>() {
             @Override protected void updateItem(ThreadInfo t, boolean empty) {
                 super.updateItem(t, empty);
-                setText(empty || t == null ? null
-                    : Path.of(t.root()).getFileName() + "  ·  " + t.messages() + " mesaje  ·  " + t.root());
+                setText(empty || t == null ? null : Path.of(t.root()).getFileName() + "  ·  " + t.messages() + " mesaje");
+                setTooltip(empty || t == null ? null : new Tooltip(t.root()));
             }
         };
+    }
+
+    private static Label chip(String color) {
+        Label l = new Label();
+        l.getStyleClass().add("agent-chip");
+        l.setGraphic(new Circle(4, Color.web(color)));
+        l.setMinWidth(Region.USE_PREF_SIZE);
+        return l;
+    }
+
+    private static SVGPath arrow() {
+        SVGPath p = new SVGPath();
+        p.setContent("M5 12h14M13 6l6 6-6 6");
+        p.getStyleClass().add("icon");
+        return p;
+    }
+
+    private static final Pattern PARTIAL = Pattern.compile("^@(\\w*)$");
+    private static final Pattern PREFIX =
+        Pattern.compile("^@(claude|codex|both)\\b[ \\t]?(.*)$", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+
+    /** The recipient a message starts with ("claude", "codex", "both"), or null. */
+    static String target(String text) {
+        Matcher m = PREFIX.matcher(text);
+        return m.matches() ? m.group(1).toLowerCase() : null;
+    }
+
+    /**
+     * Tab in the message box: completes a started "@cl" to "@claude ", switches an existing
+     * recipient to the next one (Shift+Tab: the previous), and puts "@claude " in front of a
+     * message written without one. Null when there is nothing to complete.
+     */
+    static String complete(String text, boolean forward) {
+        Matcher part = PARTIAL.matcher(text);
+        if (part.matches()) {
+            String p = part.group(1).toLowerCase();
+            for (String t : TARGETS) if (t.startsWith(p)) return "@" + t + " ";
+            return null;
+        }
+        Matcher full = PREFIX.matcher(text);
+        if (full.matches()) {
+            int i = TARGETS.indexOf(full.group(1).toLowerCase());
+            String next = TARGETS.get((i + (forward ? 1 : TARGETS.size() - 1)) % TARGETS.size());
+            return "@" + next + " " + full.group(2);
+        }
+        if (text.startsWith("@")) return null;
+        return "@" + (forward ? "claude" : "both") + " " + text;
+    }
+
+    /** The live "→ Claude" tag and the hint under the message box. */
+    private void showRoute(String text) {
+        String t = target(text.stripLeading());
+        route.getStyleClass().removeAll("route-claude", "route-codex", "route-both");
+        route.setVisible(t != null);
+        route.setManaged(t != null);
+        if (t != null) {
+            route.setText(t.equals("both") ? "→ Claude + Codex, în paralel" : "→ " + ChatHtml.name(t));
+            route.getStyleClass().add("route-" + t);
+        }
+        hint.getStyleClass().remove("warn");
+        if (warning != null) {
+            hint.setText(warning);
+            hint.getStyleClass().add("warn");
+        } else {
+            hint.setText(t == null ? HINT : "");
+        }
+    }
+
+    private void warn(String text) {
+        warning = text;
+        showRoute(input.getText());
     }
 
     /** Called from the JavaScript in the page. */
@@ -227,7 +323,7 @@ final class ChatPane extends BorderPane {
             for (Entry e : o.entries()) html.append(ChatHtml.entry(e));
             if (o.entries().isEmpty())
                 html.append("<div class=\"empty\" id=\"empty\">Fir nou pentru ").append(ChatHtml.escape(o.engine().root().toString()))
-                    .append(". Alege destinatarul și scrie primul mesaj.</div>");
+                    .append(".<br>Scrie @claude, @codex sau @both și primul mesaj.</div>");
             script("clearLog(" + ChatHtml.js(html.toString()) + ");window.scrollTo(0,document.body.scrollHeight)");
             setEnabled(true);
             refreshStatus();
@@ -244,19 +340,15 @@ final class ChatPane extends BorderPane {
         if (busy || engine == null) return;
         String raw = input.getText().strip();
         if (raw.isEmpty()) return;
-        Route route = raw.startsWith("@") ? ChatEngine.parse(raw) : null;
-        if (raw.startsWith("@") && route == null) {
-            status.setText("După @claude, @codex sau @both trebuie să urmeze mesajul.");
+        Route r = ChatEngine.parse(raw);
+        if (r == null) {
+            warn(target(raw) != null ? "După destinatar scrie și mesajul."
+                : "Începe mesajul cu @claude, @codex sau @both. Tab îl adaugă.");
             return;
-        }
-        if (route == null) {
-            Toggle t = target.getSelectedToggle();
-            route = Route.to(t == toBoth ? "both" : t == toCodex ? "codex" : "claude", raw);
         }
         input.clear();
         ChatEngine e = engine;
-        Route r = route;
-        setBusy(true, r.recipients());
+        setBusy(true);
         script("removeId('empty')");
         turns.submit(() -> {
             try {
@@ -280,7 +372,7 @@ final class ChatPane extends BorderPane {
                     + "</div>", true));
             } finally {
                 Platform.runLater(() -> {
-                    setBusy(false, List.of());
+                    setBusy(false);
                     refreshStatus();
                     loadProjects(false);
                 });
@@ -301,34 +393,20 @@ final class ChatPane extends BorderPane {
         ChatEngine e = engine;
         if (e == null) return;
         background(e::status, list -> {
-            List<String> parts = new ArrayList<>();
+            status.setText("");
             for (ChatEngine.AgentStatus s : list) {
+                Label chip = s.agent().equals("claude") ? claudeChip : codexChip;
                 String name = ChatHtml.name(s.agent());
-                parts.add(s.sessionId() != null ? name + ": sesiune activă"
-                    : s.deliveredSeq() > 0 ? name + ": sesiune nouă la următorul mesaj" : name + ": fără sesiune");
+                chip.setText(s.sessionId() != null ? name + " · sesiune activă"
+                    : s.deliveredSeq() > 0 ? name + " · sesiune nouă la următorul mesaj" : name + " · fără sesiune");
+                chip.setTooltip(new Tooltip(s.describe()));
             }
-            status.setText(String.join("  ·  ", parts));
-            status.setTooltip(new Tooltip(String.join("\n", list.stream().map(ChatEngine.AgentStatus::describe).toList())));
         });
     }
 
-    private void setBusy(boolean on, List<String> agents) {
+    private void setBusy(boolean on) {
         busy = on;
         setEnabled(!on);
-        if (clock != null) clock.stop();
-        if (!on) {
-            working.setText("");
-            return;
-        }
-        long start = System.currentTimeMillis();
-        String who = String.join(" și ", agents.stream().map(ChatHtml::name).toList());
-        clock = new Timeline(new KeyFrame(Duration.seconds(1), ev -> {
-            long s = (System.currentTimeMillis() - start) / 1000;
-            working.setText(who + " lucrează… " + s / 60 + ":" + String.format("%02d", s % 60));
-        }));
-        clock.setCycleCount(Timeline.INDEFINITE);
-        working.setText(who + " lucrează… 0:00");
-        clock.play();
     }
 
     private void setEnabled(boolean on) {

@@ -19,7 +19,7 @@
     -c-assistant: #74b0c4;
 
     -fx-background-color: -c-bg;
-    -fx-font-family: "Inter", "Cantarell", "Segoe UI", "Helvetica Neue", sans-serif;
+    -fx-font-family: "Adwaita Sans", "Noto Sans", "Inter", "Segoe UI", "Cantarell", sans-serif;
 }
 
 /* ---- top bar ---- */
@@ -217,44 +217,72 @@
 .main-tabs .tab:focused .focus-indicator { -fx-border-color: transparent; }
 
 /* ---- chat tab ---- */
-.chat-pane { -fx-background-color: -c-bg; }
-.composer {
-    -fx-background-color: -c-topbar;
+.chat-pane { -fx-background-color: #0F1115; }
+.chat-bar {
+    -fx-background-color: #0F1115;
     -fx-border-color: -c-border;
-    -fx-border-width: 1 0 0 0;
+    -fx-border-width: 0 0 1 0;
 }
-.composer .label { -fx-text-fill: -c-dim; -fx-font-size: 15px; }
+.chat-bar .button, .chat-bar .combo-box {
+    -fx-background-color: #171A21;
+    -fx-border-color: #2A2F3B;
+    -fx-border-radius: 10;
+    -fx-background-radius: 10;
+    -fx-text-fill: #E8EAF0;
+    -fx-font-size: 15px;
+    -fx-padding: 7 14;
+}
+.chat-bar .combo-box { -fx-padding: 2 4; }
+.chat-bar .combo-box .list-cell { -fx-text-fill: #E8EAF0; -fx-font-size: 15px; -fx-background-color: transparent; }
+.chat-bar .button:hover, .chat-bar .combo-box:hover { -fx-border-color: #3A4050; }
+.agent-chip {
+    -fx-background-color: #1A1D25;
+    -fx-background-radius: 999;
+    -fx-padding: 5 12;
+    -fx-text-fill: #C9CDD6;
+    -fx-font-size: 14px;
+    -fx-graphic-text-gap: 8;
+}
+.composer { -fx-background-color: #0F1115; }
+.composer-box {
+    -fx-background-color: #171A21;
+    -fx-border-color: #2A2F3B;
+    -fx-border-radius: 14;
+    -fx-background-radius: 14;
+    -fx-padding: 8 8 8 14;
+}
+.composer-box.focused { -fx-border-color: -c-accent; }
 .chat-pane .text-area {
-    -fx-font-size: 16px;
-    -fx-text-fill: -c-fg;
-    -fx-prompt-text-fill: #5c6270;
-    -fx-background-color: -c-border;
+    -fx-font-size: 17px;
+    -fx-text-fill: #E8EAF0;
+    -fx-prompt-text-fill: #7D8494;
+    -fx-background-color: transparent;
+    -fx-highlight-fill: #3A4A6A;
+    -fx-highlight-text-fill: #FFFFFF;
+    -fx-faint-focus-color: transparent;
+    -fx-focus-color: transparent;
+}
+.chat-pane .text-area .content { -fx-background-color: transparent; -fx-padding: 4 0; }
+.chat-pane .text-area .scroll-pane, .chat-pane .text-area .scroll-pane .viewport { -fx-background-color: transparent; }
+.composer-hint { -fx-text-fill: #8F96A6; -fx-font-size: 13.5px; }
+.composer-hint.warn { -fx-text-fill: #F0A35C; }
+.route {
     -fx-background-radius: 7;
+    -fx-padding: 2 9;
+    -fx-font-size: 13.5px;
+    -fx-font-weight: bold;
+    -fx-text-fill: white;
 }
-.chat-pane .text-area .content {
-    -fx-background-color: #0c0e12;
-    -fx-background-radius: 7;
-    -fx-padding: 6 8;
-}
-.chat-pane .text-area:focused { -fx-background-color: -c-accent; }
-.target {
-    -fx-background-color: #1a1e27;
-    -fx-text-fill: -c-dim;
-    -fx-border-color: -c-border;
-    -fx-border-radius: 6;
-    -fx-background-radius: 6;
-    -fx-font-size: 14.5px;
-    -fx-padding: 4 14;
-}
-.target-claude:selected { -fx-background-color: #5c1018; -fx-text-fill: white; -fx-border-color: #8a2530; }
-.target-codex:selected  { -fx-background-color: #0f2a5c; -fx-text-fill: white; -fx-border-color: #2a4a8a; }
-.target-both:selected   { -fx-background-color: linear-gradient(to right, #5c1018, #0f2a5c); -fx-text-fill: white; }
+.route-claude { -fx-background-color: #B8343F; }
+.route-codex  { -fx-background-color: #2C5BC4; }
+.route-both   { -fx-background-color: #8A6A2A; }
 .send {
     -fx-background-color: -c-accent;
-    -fx-text-fill: #14110a;
-    -fx-font-weight: bold;
-    -fx-font-size: 15px;
-    -fx-padding: 9 22;
-    -fx-background-radius: 7;
+    -fx-background-radius: 10;
+    -fx-min-width: 44px; -fx-min-height: 44px;
+    -fx-pref-width: 44px; -fx-pref-height: 44px;
+    -fx-padding: 0;
+    -fx-cursor: hand;
 }
+.send .icon { -fx-stroke: #16120A; -fx-stroke-width: 2.2; -fx-fill: transparent; }
 .send:disabled { -fx-opacity: .45; }

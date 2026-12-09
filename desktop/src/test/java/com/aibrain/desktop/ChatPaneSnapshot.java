@@ -5,7 +5,6 @@ import javafx.application.Platform;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.TextArea;
-import javafx.scene.control.ToggleButton;
 import javafx.scene.image.WritableImage;
 import javafx.stage.Stage;
 
@@ -14,8 +13,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Manual visual check, not a unit test: shows the Chat tab for a few seconds, sends one
- * message with the button chosen by -Dsnap.target (claude|codex|both), waits for the answers
- * and saves a PNG to -Dsnap.out. Run it with AIBRAIN_DB and the AIBRAIN_CHAT_*_BIN mocks set.
+ * message typed as "@target message" (-Dsnap.target: claude|codex|both), waits for the answers
+ * and saves a PNG to -Dsnap.out; -Dsnap.draft leaves a draft in the message box. Run it with AIBRAIN_DB and the AIBRAIN_CHAT_*_BIN mocks set.
  */
 public class ChatPaneSnapshot extends Application {
 
@@ -37,12 +36,12 @@ public class ChatPaneSnapshot extends Application {
         String message = System.getProperty("snap.message", "");
         if (i == 4 && !message.isEmpty()) {
             String target = System.getProperty("snap.target", "both");
-            for (var n : scene.getRoot().lookupAll(".target"))
-                if (((ToggleButton) n).getText().equalsIgnoreCase(target.equals("both") ? "Ambii" : target))
-                    ((ToggleButton) n).setSelected(true);
-            ((TextArea) scene.getRoot().lookup(".text-area")).setText(message);
+            ((TextArea) scene.getRoot().lookup(".text-area")).setText("@" + target + " " + message);
             ((Button) scene.getRoot().lookup(".send")).fire();
         }
+        // Leave a half-typed draft in the box, to show the live recipient tag in the snapshot.
+        String draft = System.getProperty("snap.draft");
+        if (i == 7 && draft != null) ((TextArea) scene.getRoot().lookup(".text-area")).setText(draft.replace('_', ' '));
         // Wait for the answers, then a short settle for layout.
         if (i >= 8 && !pane.isBusy() || i > 120) {
             if (i < 200 && System.getProperty("snap.done") == null) {

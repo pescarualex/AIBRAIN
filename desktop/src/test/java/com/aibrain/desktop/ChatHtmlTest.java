@@ -17,17 +17,17 @@ class ChatHtmlTest {
         assertFalse(html.contains("<script>"), html);
         assertFalse(html.contains("<img"), html);
         assertFalse(html.contains("href=\"javascript:"), html);
-        assertTrue(html.contains("class=\"head claude\">#5 Claude · răspuns la #4"), html);
+        assertTrue(html.contains("<span class=\"name\">Claude</span><span class=\"meta\">#5 · răspuns la #4"), html);
     }
 
     @Test
     void userTextIsPlainAndFailuresAreMarked() {
         String user = ChatHtml.entry(new Entry(3, "user", "claude,codex", null, true, "**nu** <b>bold</b>", null));
-        assertTrue(user.contains("tu → Claude + Codex"), user);
+        assertTrue(user.contains("<span class=\"to both\">@both</span>"), user);
         assertTrue(user.contains("**nu** &lt;b&gt;bold&lt;/b&gt;"), user);
 
         String failed = ChatHtml.entry(new Entry(7, "codex", "user", 6, false, "exit 1: <boom>", "sesiune nouă"));
-        assertTrue(failed.contains("class=\"head codex\">#7 Codex · EȘUAT la #6 · sesiune nouă"), failed);
+        assertTrue(failed.contains("<span class=\"name\">Codex</span><span class=\"meta\">#7 · EȘUAT la #6 · sesiune nouă"), failed);
         assertTrue(failed.contains("<div class=\"error\">Eroare: exit 1: &lt;boom&gt;</div>"), failed);
 
         String marker = ChatHtml.entry(new Entry(8, "system", "", null, true, "— sesiune nouă —", null));
