@@ -26,7 +26,7 @@ import java.util.function.Consumer;
  * come from the CLI's structured output.
  *
  * <ul>
- *   <li>Claude Code: {@code claude -p --output-format json [--session-id U | --resume U]},
+ *   <li>Claude Code: {@code claude -p --output-format stream-json --verbose [--session-id U | --resume U]},
  *       prompt on stdin; the JSON result carries {@code result}, {@code is_error}, {@code session_id}.</li>
  *   <li>Codex: {@code codex exec [resume ID] --json -o FILE -}, prompt on stdin; JSONL events
  *       carry {@code thread.started.thread_id}, the agent messages and failures, FILE the last message.</li>
@@ -133,7 +133,7 @@ final class Agents {
 
         public Result run(String sessionId, String prompt, Path cwd, Consumer<String> onSession) throws Exception {
             List<String> cmd = new ArrayList<>(List.of(bin("AIBRAIN_CHAT_CLAUDE_BIN", "claude"),
-                "-p", "--output-format", "json"));
+                "-p", "--output-format", "stream-json", "--verbose"));
             String sid = sessionId;
             if (sid == null) {
                 // Choose the id up front: it is excluded from import before the transcript exists.
@@ -144,7 +144,17 @@ final class Agents {
             }
             cmd.add(sid);
             onSession.accept(sid);
-            Proc p = Proc.run(cmd, cwd, prompt, line -> {});
+            // stream-json (not json): only the stream carries rate_limit_event, the plan limits.
+            JsonNode[] rate = {null};
+            Proc p = Proc.run(cmd, cwd, prompt, line -> {
+                if (!line.contains("\"rate_limit_event\"")) return;
+                try {
+                    JsonNode n = JSON.readTree(line);
+                    if ("rate_limit_event".equals(n.path("type").asText())) rate[0] = n.path("rate_limit_info");
+                } catch (Exception ignore) {
+                    // not JSON
+                }
+            });
             String out = p.stdout().strip();
             String all = out + "\n" + p.stderr();
             if (sessionId != null && all.contains("No conversation found with session ID")) {
@@ -154,7 +164,7 @@ final class Agents {
             for (String line : out.split("\n")) {
                 try {
                     JsonNode n = JSON.readTree(line);
-                    if (n != null && n.isObject() && (n.has("result") || "result".equals(n.path("type").asText()))) result = n;
+                    if (n != null && n.isObject() && ("result".equals(n.path("type").asText()) || (!n.has("type") && n.has("result")))) result = n;
                 } catch (Exception ignore) {
                     // not JSON: a warning line
                 }
@@ -172,12 +182,12 @@ final class Agents {
                 return new Result(false, returned, null, text.isBlank()
                     ? "Claude a terminat fără răspuns (" + result.path("subtype").asText("?") + ")" : text, false);
             }
-            return new Result(true, returned, text.strip(), null, false, claudeUsage(result));
+            return new Result(true, returned, text.strip(), null, false, claudeUsage(result, rate[0]));
         }
     }
 
     /** Usage from Claude's JSON result: modelUsage (model, context window, cost) and usage.iterations. */
-    static Usage claudeUsage(JsonNode result) {
+    static Usage claudeUsage(JsonNode result, JsonNode rateLimit) {
         try {
             String model = null;
             long window = 0, out = 0;
@@ -204,10 +214,37 @@ final class Agents {
                 + u.path("cache_creation_input_tokens").asLong(0);
             out = u.path("output_tokens").asLong(0);
             if (model == null && ctx == 0) return null;
-            return new Usage(model, ctx, window, in, out, cost, null, false);
+            return new Usage(model, ctx, window, in, out, cost, claudeLimits(rateLimit), false);
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /**
+     * Plan limits from Claude's rate_limit_event: {@code unifiedWindows.five_hour} and
+     * {@code seven_day}, utilization 0..1 and resetsAt in epoch seconds.
+     */
+    static Limits claudeLimits(JsonNode info) {
+        if (info == null || !info.isObject()) return null;
+        JsonNode w = info.path("unifiedWindows");
+        Window five = claudeWindow(w.path("five_hour"), 300);
+        Window week = claudeWindow(w.path("seven_day"), 10080);
+        if (five == null && week == null) {
+            // Older shape: one window named by rateLimitType.
+            String type = info.path("rateLimitType").asText("");
+            if (info.has("utilization")) {
+                Window one = new Window(info.path("utilization").asDouble() * 100,
+                    type.equals("seven_day") ? 10080 : 300, info.path("resetsAt").asLong(0));
+                return type.equals("seven_day") ? new Limits(null, one, null) : new Limits(one, null, null);
+            }
+            return null;
+        }
+        return new Limits(five, week, null);
+    }
+
+    private static Window claudeWindow(JsonNode w, int minutes) {
+        if (!w.isObject() || !w.has("utilization")) return null;
+        return new Window(w.path("utilization").asDouble() * 100, minutes, w.path("resetsAt").asLong(0));
     }
 
     /** Codex keeps usage in its session file (rollout), not in `exec --json`: last token_count and model. */

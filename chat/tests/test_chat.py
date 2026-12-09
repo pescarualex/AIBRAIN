@@ -281,6 +281,7 @@ class ChatTest(unittest.TestCase):
         out = self.chat("@claude unu", "@claude doi", "@codex trei", "/status")
         self.assertRegex(out, r"Claude · claude-mock-5 · context [\d,]+k / 1M \(\d+%\) · sesiune: 2 tururi")
         self.assertIn("≈\u00a0$0.10", out)
+        self.assertRegex(out, r"Claude · .* · limite plan: 5 ore 42% \(resetare [^)]+\), săptămânal 23%")
         self.assertRegex(out, r"Codex · gpt-mock · context 30,3k / 400k \(8%\) · sesiune: 1 tur · 30k in / 300 out")
         self.assertIn("limite plan: 5 ore 12%", out)
         self.assertIn("săptămânal 80%", out)

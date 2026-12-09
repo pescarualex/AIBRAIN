@@ -83,6 +83,14 @@ if agent == "claude":
                                                   "cache_creation_input_tokens": 0, "output_tokens": 40}]}
     model_usage = {"claude-haiku-mock": {"outputTokens": 5, "contextWindow": 200000, "costUSD": 0.001},
                    "claude-mock-5": {"outputTokens": 40, "contextWindow": 1000000, "costUSD": 0.05}}
+    # stream-json --verbose, as Claude Code writes it: init, the message, the plan limits, the result.
+    print(json.dumps({"type": "system", "subtype": "init", "session_id": sid}))
+    print(json.dumps({"type": "assistant", "session_id": sid,
+                      "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}))
+    print(json.dumps({"type": "rate_limit_event", "session_id": sid, "rate_limit_info": {
+        "status": "allowed", "rateLimitType": "five_hour", "resetsAt": 1796840400,
+        "unifiedWindows": {"five_hour": {"utilization": 0.42, "resetsAt": 1796840400, "status": "allowed"},
+                           "seven_day": {"utilization": 0.23, "resetsAt": 1797022800, "status": "allowed"}}}}))
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": text, "session_id": sid,
                       "usage": usage, "modelUsage": model_usage, "total_cost_usd": 0.051}))
     log(session=sid, result="ok")

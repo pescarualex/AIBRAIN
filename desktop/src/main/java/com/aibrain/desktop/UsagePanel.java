@@ -115,11 +115,11 @@ final class UsagePanel extends ScrollPane {
                     w.usedPercent() / 100, "plan", r.isEmpty() ? null : "resetare " + r));
             }
             card.getChildren().add(lim);
-        } else if (agent.equals("claude")) {
-            Label l = new Label("Limite plan: nedisponibile");
+        } else {
+            Label l = new Label("Limite plan: neraportate la ultimul tur");
             l.getStyleClass().add("usage-dim");
-            l.setTooltip(new Tooltip("Claude Code nu raportează limitele abonamentului (5 ore, săptămânal)\n"
-                + "în modul neinteractiv folosit de chat; le vezi cu /usage în Claude Code."));
+            l.setTooltip(new Tooltip("CLI-ul nu a trimis limitele abonamentului (5 ore, săptămânal) la ultimul tur;\n"
+                + "apar după următorul răspuns care le include."));
             card.getChildren().add(l);
         }
         return card;
