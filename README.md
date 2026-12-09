@@ -43,6 +43,11 @@ AIBRAIN/
 ├── core/                             # Java source for memory.jar
 │   ├── pom.xml
 │   └── src/main/java/com/aibrain/memory/
+├── chat/                             # terminal chat: user + Claude Code + Codex
+│   ├── pom.xml
+│   ├── aibrain-chat                  # launcher script
+│   ├── src/main/java/com/aibrain/chat/
+│   └── tests/                        # mock CLIs + integration tests
 └── desktop/                          # JavaFX app to browse/search the same DB
     ├── pom.xml
     ├── package.sh                    # builds a native, double-clickable bundle
@@ -84,6 +89,64 @@ cd desktop && ./package.sh
 
 `jpackage` builds a package for the OS it runs on — `.rpm`/`.deb` on Linux, `.dmg`
 on macOS, `.exe` on Windows — into `desktop/target/dist/`.
+
+## Terminal chat (Claude Code + Codex)
+
+A line-based chat in which you choose which agent answers each message. There is one
+thread per project (the enclosing git repository), stored in the same database, so you can
+close the terminal and continue later.
+
+```
+cd chat && mvn -q package                  # once: builds chat/target/aibrain-chat.jar
+cd ~/Documents/dev/simboNotes && ~/Documents/dev/AIBRAIN/chat/aibrain-chat
+```
+
+```
+@claude <message>   only Claude Code answers
+@codex <message>    only Codex answers
+@both <message>     both answer in parallel, from the same history
+/history [N]  /status  /help  /quit      (a line ending in \ continues on the next line)
+```
+
+Every message and final answer is posted to the thread, so `@codex verifică soluția lui Claude`
+gives Codex Claude's earlier answer even if Codex was not called then.
+
+How it works:
+
+- The installed CLIs run non-interactively in the project directory, with their normal permission
+  settings (no permission or sandbox flags): `claude -p --output-format json` with
+  `--session-id`/`--resume`, and `codex exec [resume ID] --json -o FILE -`. The prompt goes on stdin.
+  The final answer and the session id come from that structured output.
+- `chat_agent_state` keeps each agent's session id and `delivered_seq`, the last thread message that
+  session has received. A turn sends only the newer messages from the other participants. The position
+  advances only after a successful turn. If the CLI rejects the stored id (`No conversation found…` /
+  `no rollout found…`), the turn is retried once in a new session. A new session gets at most the last
+  30 messages or 16,000 characters. When older messages exist, it also gets matching older thread
+  excerpts and a lexical `relevant-context` packet for the project.
+- With `@both`, both prompts are built before either agent starts, from the messages before yours. If one
+  agent fails, the other's answer is kept, the failure is shown and stored as `status='error'`, and
+  that agent's position does not advance. Failures are never sent as history.
+- Native transcripts: the CLIs save their sessions in `~/.claude/projects` and `~/.codex/sessions`. These
+  include the injected history, and a normal `ingest` would import them. This is reproduced by
+  `test_ingest_skips_chat_transcripts` and was also checked on real transcripts. The chat
+  therefore adds each session it creates to the existing `import_exclusions`
+  (`exclude session <id>`, `codex:<id>` for Codex). For Claude this happens before the CLI starts. For
+  Codex it happens as soon as `thread.started` arrives. The chat's own copy of the conversation is in the
+  `chat_*` tables.
+- Schema: additive and repeatable (`chat_threads`, `chat_messages`, `chat_agent_state`, one index, and
+  `meta.chat_schema_version`). Core tables are not changed. `aibrain-chat --migrate` applies it explicitly.
+  The chat module compiles the core sources (as the desktop does with `shared/`) and reaches them
+  through `ChatBridge`, so it uses the same `AIBRAIN_DB`, schema and project keys, while `memory.jar` stays
+  unchanged.
+- Optional environment: `AIBRAIN_CHAT_CLAUDE_BIN`, `AIBRAIN_CHAT_CODEX_BIN` (other executables, used by the
+  tests), `AIBRAIN_CHAT_TIMEOUT_SEC` (per-turn limit; none by default), `AIBRAIN_CHAT_RELEVANT=off`.
+
+Tests (after `mvn package` in `chat/`):
+
+```
+python3 chat/tests/test_chat.py           # routing, history, restart, failures, ingest, with mock CLIs
+python3 chat/tests/test_real_db_copy.py   # migration x2 on a COPY of ~/.aibrain/memory.db; commands + hook unchanged
+```
 
 ## Data location
 

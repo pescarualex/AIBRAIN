@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+# Start the AIBRAIN terminal chat for the project in the current directory.
+# Build once: (cd "$(dirname "$0")" && mvn -q package)
+here="$(dirname "$(readlink -f "$0")")"
+exec java -jar "$here/target/aibrain-chat.jar" "$@"

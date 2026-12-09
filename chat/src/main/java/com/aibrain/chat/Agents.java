@@ -1,0 +1,261 @@
+package com.aibrain.chat;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+
+/**
+ * Non-interactive runs of the installed CLIs, with their normal permission settings
+ * (no permission or sandbox flags are passed). The final answer and the session id
+ * come from the CLI's structured output.
+ *
+ * <ul>
+ *   <li>Claude Code: {@code claude -p --output-format json [--session-id U | --resume U]},
+ *       prompt on stdin; the JSON result carries {@code result}, {@code is_error}, {@code session_id}.</li>
+ *   <li>Codex: {@code codex exec [resume ID] --json -o FILE -}, prompt on stdin; JSONL events
+ *       carry {@code thread.started.thread_id}, the agent messages and failures, FILE the last message.</li>
+ * </ul>
+ */
+final class Agents {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    /** Processes still running, so Ctrl-C does not leave agents working in the background. */
+    static final Set<Process> LIVE = ConcurrentHashMap.newKeySet();
+
+    static {
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> LIVE.forEach(Process::destroy)));
+    }
+
+    /**
+     * Outcome of one CLI run. {@code sessionMissing} means the CLI rejected the resumed
+     * session id before doing any work, so retrying with a fresh session is safe.
+     */
+    record Result(boolean ok, String sessionId, String text, String error, boolean sessionMissing) {}
+
+    interface Agent {
+        String name();
+        String display();
+        /**
+         * Run one turn. {@code sessionId == null} starts a new session. {@code onSession}
+         * is called as soon as the session id is known (before the CLI writes its
+         * transcript where possible), so it can be excluded from import early.
+         */
+        Result run(String sessionId, String prompt, Path cwd, Consumer<String> onSession) throws Exception;
+    }
+
+    static Agent byName(String name) {
+        return switch (name) {
+            case "claude" -> new Claude();
+            case "codex" -> new Codex();
+            default -> throw new IllegalArgumentException(name);
+        };
+    }
+
+    static String bin(String env, String fallback) {
+        String v = System.getenv(env);
+        return v == null || v.isBlank() ? fallback : v;
+    }
+
+    static final class Claude implements Agent {
+        public String name() { return "claude"; }
+        public String display() { return "Claude"; }
+
+        public Result run(String sessionId, String prompt, Path cwd, Consumer<String> onSession) throws Exception {
+            List<String> cmd = new ArrayList<>(List.of(bin("AIBRAIN_CHAT_CLAUDE_BIN", "claude"),
+                "-p", "--output-format", "json"));
+            String sid = sessionId;
+            if (sid == null) {
+                // Choose the id up front: it is excluded from import before the transcript exists.
+                sid = UUID.randomUUID().toString();
+                cmd.add("--session-id");
+            } else {
+                cmd.add("--resume");
+            }
+            cmd.add(sid);
+            onSession.accept(sid);
+            Proc p = Proc.run(cmd, cwd, prompt, line -> {});
+            String out = p.stdout().strip();
+            String all = out + "\n" + p.stderr();
+            if (sessionId != null && all.contains("No conversation found with session ID")) {
+                return new Result(false, sessionId, null, firstLine(all), true);
+            }
+            JsonNode result = null;
+            for (String line : out.split("\n")) {
+                try {
+                    JsonNode n = JSON.readTree(line);
+                    if (n != null && n.isObject() && (n.has("result") || "result".equals(n.path("type").asText()))) result = n;
+                } catch (Exception ignore) {
+                    // not JSON: a warning line
+                }
+            }
+            if (result == null) {
+                return new Result(false, sid, null, "Claude nu a returnat un rezultat JSON (exit " + p.exit() + "): "
+                    + tail(all), false);
+            }
+            String returned = result.path("session_id").asText(sid);
+            if (!returned.equals(sid)) onSession.accept(returned);
+            String text = result.path("result").asText("");
+            boolean error = result.path("is_error").asBoolean(false)
+                || !result.path("subtype").asText("success").equals("success");
+            if (error || text.isBlank()) {
+                return new Result(false, returned, null, text.isBlank()
+                    ? "Claude a terminat fără răspuns (" + result.path("subtype").asText("?") + ")" : text, false);
+            }
+            return new Result(true, returned, text.strip(), null, false);
+        }
+    }
+
+    static final class Codex implements Agent {
+        public String name() { return "codex"; }
+        public String display() { return "Codex"; }
+
+        public Result run(String sessionId, String prompt, Path cwd, Consumer<String> onSession) throws Exception {
+            Path last = Files.createTempFile("aibrain-chat-codex", ".txt");
+            try {
+                List<String> cmd = new ArrayList<>(List.of(bin("AIBRAIN_CHAT_CODEX_BIN", "codex"), "exec"));
+                if (sessionId != null) cmd.add("resume");
+                cmd.addAll(List.of("--json", "-o", last.toString()));
+                if (sessionId != null) cmd.add(sessionId);
+                cmd.add("-");
+                String[] thread = {sessionId};
+                String[] lastMessage = {null};
+                List<String> errors = new ArrayList<>();
+                Proc p = Proc.run(cmd, cwd, prompt, line -> {
+                    JsonNode n;
+                    try { n = JSON.readTree(line); } catch (Exception e) { return; }
+                    if (n == null) return;
+                    switch (n.path("type").asText()) {
+                        case "thread.started" -> {
+                            String id = n.path("thread_id").asText(null);
+                            if (id != null && !id.isBlank()) {
+                                thread[0] = id;
+                                onSession.accept(id);
+                            }
+                        }
+                        case "item.completed" -> {
+                            JsonNode item = n.path("item");
+                            if ("agent_message".equals(item.path("type").asText()))
+                                lastMessage[0] = item.path("text").asText("");
+                        }
+                        case "turn.failed" -> errors.add(n.path("error").path("message").asText(n.toString()));
+                        case "error" -> errors.add(n.path("message").asText(n.toString()));
+                        default -> {}
+                    }
+                });
+                String all = p.stdout() + "\n" + p.stderr();
+                if (sessionId != null && all.contains("no rollout found")) {
+                    return new Result(false, sessionId, null, firstLine(grep(all, "no rollout found")), true);
+                }
+                String text = Files.exists(last) ? Files.readString(last, StandardCharsets.UTF_8) : "";
+                if (text.isBlank() && lastMessage[0] != null) text = lastMessage[0];
+                if (p.exit() != 0 || !errors.isEmpty() || text.isBlank()) {
+                    String why = !errors.isEmpty() ? String.join("; ", errors)
+                        : "exit " + p.exit() + ": " + tail(grep(all, "rror"));
+                    return new Result(false, thread[0], null, why, false);
+                }
+                return new Result(true, thread[0], text.strip(), null, false);
+            } finally {
+                Files.deleteIfExists(last);
+            }
+        }
+    }
+
+    /** A finished process: exit code, full stdout and the tail of stderr. */
+    record Proc(int exit, String stdout, String stderr) {
+        static Proc run(List<String> cmd, Path cwd, String stdin, Consumer<String> onLine) throws Exception {
+            ProcessBuilder pb = new ProcessBuilder(cmd).directory(cwd.toFile());
+            Process proc = pb.start();
+            LIVE.add(proc);
+            try {
+                StringBuilder err = new StringBuilder();
+                Thread errReader = new Thread(() -> {
+                    try (BufferedReader r = new BufferedReader(new InputStreamReader(proc.getErrorStream(), StandardCharsets.UTF_8))) {
+                        String l;
+                        while ((l = r.readLine()) != null) {
+                            synchronized (err) {
+                                err.append(l).append('\n');
+                                if (err.length() > 20000) err.delete(0, err.length() - 20000);
+                            }
+                        }
+                    } catch (Exception ignore) {
+                        // process ended
+                    }
+                });
+                errReader.setDaemon(true);
+                errReader.start();
+                Thread writer = new Thread(() -> {
+                    try (OutputStream os = proc.getOutputStream()) {
+                        os.write(stdin.getBytes(StandardCharsets.UTF_8));
+                    } catch (Exception ignore) {
+                        // the CLI closed stdin early; its exit status tells what happened
+                    }
+                });
+                writer.setDaemon(true);
+                writer.start();
+                StringBuilder out = new StringBuilder();
+                try (BufferedReader r = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
+                    String l;
+                    while ((l = r.readLine()) != null) {
+                        out.append(l).append('\n');
+                        onLine.accept(l);
+                    }
+                }
+                long timeout = timeoutSeconds();
+                boolean done = true;
+                if (timeout > 0) done = proc.waitFor(timeout, TimeUnit.SECONDS);
+                else proc.waitFor();
+                if (!done) {
+                    proc.destroy();
+                    throw new IllegalStateException("timeout după " + timeout + " s");
+                }
+                errReader.join(2000);
+                String e;
+                synchronized (err) { e = err.toString(); }
+                return new Proc(proc.exitValue(), out.toString(), e);
+            } finally {
+                LIVE.remove(proc);
+            }
+        }
+    }
+
+    /** Optional per-turn limit (AIBRAIN_CHAT_TIMEOUT_SEC); none by default, agents may work long. */
+    static long timeoutSeconds() {
+        try {
+            return Long.parseLong(System.getenv().getOrDefault("AIBRAIN_CHAT_TIMEOUT_SEC", "0"));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    static String firstLine(String s) {
+        for (String l : s.split("\n")) if (!l.isBlank()) return l.strip();
+        return s.strip();
+    }
+
+    static String grep(String s, String needle) {
+        StringBuilder b = new StringBuilder();
+        for (String l : s.split("\n")) if (l.contains(needle)) b.append(l).append('\n');
+        return b.length() == 0 ? s : b.toString();
+    }
+
+    static String tail(String s) {
+        s = s.strip();
+        return s.length() <= 600 ? s : "…" + s.substring(s.length() - 600);
+    }
+
+    private Agents() {}
+}

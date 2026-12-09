@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Integration tests for aibrain-chat with simulated CLIs; run after `mvn package` in chat/.
+
+    python3 chat/tests/test_chat.py
+"""
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+CHAT_JAR = REPO / "chat/target/aibrain-chat.jar"
+MEMORY_JAR = REPO / "claude-memory/bin/memory.jar"
+MOCK = HERE / "mock_cli.py"
+
+
+def project_key(path):
+    return str(path).replace("/", "-").replace(".", "-")
+
+
+class ChatTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="aibrain-chat-test-"))
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.proj = (self.tmp / "Simbo").resolve()
+        (self.proj / ".git").mkdir(parents=True)
+        (self.proj / "src").mkdir()
+        self.db = self.tmp / "memory.db"
+        self.log = self.tmp / "calls.jsonl"
+        bins = self.tmp / "bin"
+        bins.mkdir()
+        for agent in ("claude", "codex"):
+            w = bins / agent
+            w.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{MOCK}" {agent} "$@"\n')
+            w.chmod(0o755)
+        self.env = dict(os.environ, HOME=str(self.home), AIBRAIN_DB=str(self.db), MOCK_LOG=str(self.log),
+                        MOCK_STATE=str(self.tmp / "state"),
+                        AIBRAIN_CHAT_CLAUDE_BIN=str(bins / "claude"), AIBRAIN_CHAT_CODEX_BIN=str(bins / "codex"))
+        for k in ("MOCK_FAIL_CLAUDE", "MOCK_FAIL_CODEX", "MOCK_DELAY_CLAUDE", "MOCK_DELAY_CODEX"):
+            self.env.pop(k, None)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def chat(self, *lines, cwd=None, **env):
+        r = subprocess.run(["java", "-jar", str(CHAT_JAR)], cwd=cwd or self.proj, input="\n".join(lines) + "\n",
+                           text=True, capture_output=True, env=dict(self.env, **env), timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def calls(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(l) for l in self.log.read_text(encoding="utf-8").splitlines()]
+
+    def sql(self, query, *params):
+        with closing(sqlite3.connect(self.db)) as c:
+            return c.execute(query, params).fetchall()
+
+    def state(self, agent):
+        rows = self.sql("SELECT session_id,delivered_seq FROM chat_agent_state WHERE agent=?", agent)
+        return rows[0] if rows else None
+
+    # Acceptance 1: Codex finds Claude's proposal without the user pasting it.
+    def test_codex_reviews_claude_solution_from_thread(self):
+        out = self.chat("@claude propune o soluție pentru cache", "@codex verifică soluția lui Claude")
+        calls = self.calls()
+        self.assertEqual([c["agent"] for c in calls], ["claude", "codex"])
+        self.assertIn("Claude · răspuns la #1", out)
+        self.assertIn("Codex · răspuns la #3", out)
+        codex_in = calls[1]["stdin"]
+        self.assertIn("SOLUȚIA-ALFA", codex_in)
+        self.assertIn("#2 claude (answer to #1)", codex_in)
+        self.assertIn("#1 user → claude", codex_in)
+        self.assertTrue(codex_in.rstrip().endswith("verifică soluția lui Claude"))
+        rows = self.sql("SELECT seq,author,recipients,reply_to,status FROM chat_messages ORDER BY seq")
+        self.assertEqual(rows, [(1, "user", "claude", None, "ok"), (2, "claude", "user", 1, "ok"),
+                                (3, "user", "codex", None, "ok"), (4, "codex", "user", 3, "ok")])
+        self.assertEqual(self.state("claude")[1], 1)
+        self.assertEqual(self.state("codex")[1], 3)
+
+    # Acceptance 2: @both gives two distinct answers tied to the same message, in parallel.
+    def test_both_parallel_same_message(self):
+        self.chat("@claude propune o soluție")
+        out = self.chat("@both compară variantele", MOCK_DELAY_CLAUDE="1.5", MOCK_DELAY_CODEX="1.5")
+        claude, codex = [c for c in self.calls()[1:]]
+        by = {c["agent"]: c for c in (claude, codex)}
+        # Overlapping runs: both started before either finished.
+        self.assertLess(max(c["start"] for c in by.values()), min(c["end"] for c in by.values()))
+        rows = self.sql("SELECT author,reply_to,text FROM chat_messages WHERE reply_to=3 ORDER BY author")
+        self.assertEqual([r[0] for r in rows], ["claude", "codex"])
+        self.assertNotEqual(rows[0][2], rows[1][2])
+        self.assertIn("Claude · răspuns la #3", out)
+        self.assertIn("Codex · răspuns la #3", out)
+        # Claude resumes its session (it already holds #1-#2); Codex is new and gets them as history.
+        self.assertIn("--resume", by["claude"]["argv"])
+        self.assertIn("No new thread messages since your last turn", by["claude"]["stdin"])
+        self.assertIn("SOLUȚIA-ALFA", by["codex"]["stdin"])
+        for c in by.values():
+            self.assertIn("sent to claude and codex in parallel", c["stdin"])
+            self.assertIn("New message #3 from user to claude, codex:\ncompară variantele", c["stdin"])
+
+    # Acceptance 3: after a restart the thread is shown and continues with only the new messages.
+    def test_restart_continues_with_delta(self):
+        self.chat("@claude propune o soluție pentru cache", "@codex verifică soluția lui Claude")
+        sid = self.state("claude")[0]
+        out = self.chat("/history 10", "@claude ia în calcul observațiile lui Codex")
+        self.assertIn("[#1] tu → @claude: propune o soluție pentru cache", out)
+        self.assertIn("Codex · răspuns la #3", out)
+        call = self.calls()[-1]
+        self.assertEqual(call["argv"][-2:], ["--resume", sid])
+        self.assertIn("#3 user → codex", call["stdin"])
+        self.assertIn("#4 codex (answer to #3)", call["stdin"])
+        self.assertNotIn("#1 user", call["stdin"])        # already in Claude's session
+        self.assertNotIn("#2 claude", call["stdin"])      # its own answer
+        self.assertEqual(self.state("claude"), (sid, 5))
+
+    def test_project_thread_from_subdirectory(self):
+        self.chat("@claude salut")
+        out = self.chat("/history", cwd=self.proj / "src")
+        self.assertIn("[#1] tu → @claude: salut", out)
+
+    def test_invalid_session_starts_fresh_with_recent_history(self):
+        self.chat("@claude propune o soluție")
+        old = self.state("claude")[0]
+        shutil.rmtree(self.tmp / "state/claude")
+        out = self.chat("@claude continuă")
+        resumed, fresh = self.calls()[-2:]
+        self.assertEqual(resumed["result"], "missing")
+        self.assertIn("--session-id", fresh["argv"])
+        self.assertIn("#1 user → claude", fresh["stdin"])
+        self.assertIn("SOLUȚIA-ALFA", fresh["stdin"])
+        self.assertIn("sesiune nouă", out)
+        new, delivered = self.state("claude")
+        self.assertNotEqual(new, old)
+        self.assertEqual(delivered, 3)
+
+    def test_both_keeps_success_when_other_fails(self):
+        out = self.chat("@both analizează modulul", MOCK_FAIL_CODEX="1")
+        self.assertIn("Claude · răspuns la #1", out)
+        self.assertIn("Codex · EȘUAT la #1", out)
+        self.assertIn("simulated Codex failure", out)
+        self.assertEqual(self.sql("SELECT author,status FROM chat_messages WHERE reply_to=1 ORDER BY author"),
+                         [("claude", "ok"), ("codex", "error")])
+        self.assertEqual(self.state("claude")[1], 1)
+        self.assertIsNone(self.state("codex"))            # not advanced
+        self.chat("@codex încearcă din nou")
+        retry = self.calls()[-1]
+        self.assertIn("#1 user → claude,codex", retry["stdin"])
+        self.assertIn("claude (answer to #1)", retry["stdin"])
+        self.assertNotIn("simulated Codex failure", retry["stdin"])  # failures are not history
+
+    def test_missing_route_is_not_sent(self):
+        out = self.chat("salut fără destinatar")
+        self.assertIn("@claude, @codex sau @both", out)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.sql("SELECT count(*) FROM chat_messages"), [(0,)])
+
+    def test_fresh_session_gets_window_older_hits_and_memory(self):
+        self.chat("@claude pornire")  # creates schema, thread and Claude state
+        thread = self.sql("SELECT id FROM chat_threads")[0][0]
+        with sqlite3.connect(self.db) as c:
+            for seq in range(3, 50):
+                text = "decizia ZEBRA-VECHE: păstrăm SQLite" if seq == 5 else f"mesaj de umplutură {seq}"
+                c.execute("INSERT INTO chat_messages(thread_id,seq,author,recipients,status,text,created_at) "
+                          "VALUES(?,?,?,?,?,?,?)", (thread, seq, "user", "claude", "ok", text, "2026-12-01"))
+            c.execute("INSERT INTO sessions(id,source,project,title,ended_at,msg_count) VALUES(?,?,?,?,?,1)",
+                      ("old-session", "claude_code", project_key(self.proj), "Sesiune veche", "2026-11-01"))
+            c.execute("INSERT INTO messages(session_id,seq,role,ts,text) VALUES(?,?,?,?,?)",
+                      ("old-session", 0, "user", "2026-11-01", "zebra-veche a fost aleasă pentru stocare"))
+        self.chat("@codex ce am decis despre zebra-veche?")
+        prompt = self.calls()[-1]["stdin"]
+        self.assertIn("older message(s) omitted for length", prompt)
+        self.assertIn("<older-thread>", prompt)
+        self.assertIn("decizia ZEBRA-VECHE", prompt)
+        self.assertIn("<memory>", prompt)
+        self.assertIn("old-session", prompt)
+        self.assertLessEqual(prompt.count("mesaj de umplutură"), 30)
+
+    # Native transcripts hold the injected history; ingest must not import them.
+    def test_ingest_skips_chat_transcripts(self):
+        self.chat("@both propune o structură")
+        claude_sid, codex_sid = self.state("claude")[0], self.state("codex")[0]
+        self.assertTrue((self.home / ".claude/projects" / project_key(self.proj) / f"{claude_sid}.jsonl").exists())
+        excl = set(self.sql("SELECT value FROM import_exclusions WHERE kind='session'"))
+        self.assertEqual(excl, {(claude_sid,), ("codex:" + codex_sid,)})
+
+        # Reproduce the problem without the exclusions, on a copy.
+        copy = self.tmp / "copy.db"
+        shutil.copy(self.db, copy)
+        with sqlite3.connect(copy) as c:
+            c.execute("DELETE FROM import_exclusions")
+        self.ingest(copy)
+        with sqlite3.connect(copy) as c:
+            imported = {r[0] for r in c.execute("SELECT DISTINCT session_id FROM messages WHERE text LIKE '%<aibrain-chat>%'")}
+        self.assertEqual(imported, {claude_sid, "codex:" + codex_sid})
+
+        # With the exclusions written by the chat, nothing from the chat is imported.
+        self.ingest(self.db)
+        self.assertEqual(self.sql("SELECT count(*) FROM sessions"), [(0,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM messages WHERE text LIKE '%<aibrain-chat>%'"), [(0,)])
+
+    def ingest(self, db):
+        r = subprocess.run(["java", f"-Duser.home={self.home}", "-jar", str(MEMORY_JAR), "ingest"],
+                           env=dict(self.env, AIBRAIN_DB=str(db)), capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_migration_is_repeatable(self):
+        for _ in range(2):
+            r = subprocess.run(["java", "-jar", str(CHAT_JAR), "--migrate"], env=self.env,
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("chat schema v1 ok", r.stdout)
+        tables = {r[0] for r in self.sql("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertTrue({"chat_threads", "chat_messages", "chat_agent_state", "sessions", "messages"} <= tables)
+        self.assertEqual(self.sql("SELECT value FROM meta WHERE key='chat_schema_version'"), [("1",)])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
