@@ -21,7 +21,7 @@ import java.util.List;
  */
 final class ChatStore implements AutoCloseable {
 
-    static final int SCHEMA_VERSION = 1;
+    static final int SCHEMA_VERSION = 2;
 
     /** Author of thread markers such as "new session"; shown in the thread, never sent as history. */
     static final String SYSTEM = "system";
@@ -43,6 +43,13 @@ final class ChatStore implements AutoCloseable {
           thread_id INTEGER NOT NULL, agent TEXT NOT NULL, session_id TEXT,
           delivered_seq INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,
           PRIMARY KEY(thread_id, agent))""",
+        // v2: what each agent's current session has consumed; last_json is the last turn's ChatEngine.Usage.
+        """
+        CREATE TABLE IF NOT EXISTS chat_agent_usage(
+          thread_id INTEGER NOT NULL, agent TEXT NOT NULL, session_id TEXT, last_json TEXT,
+          session_turns INTEGER NOT NULL DEFAULT 0, session_input INTEGER NOT NULL DEFAULT 0,
+          session_output INTEGER NOT NULL DEFAULT 0, session_cost REAL NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL, PRIMARY KEY(thread_id, agent))""",
     };
 
     /** One thread line. status is "ok" or "error" (a failed agent turn, shown but never sent as history). */
@@ -221,6 +228,65 @@ final class ChatStore implements AutoCloseable {
             while (r.next()) out.add(new ChatEngine.ThreadInfo(r.getString(1), r.getString(2), r.getString(3), r.getInt(4)));
         }
         return out;
+    }
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
+
+    /**
+     * Record a turn's usage. Session totals restart when the agent's session changes
+     * (a new session, /new, or a session the CLI no longer knew).
+     */
+    synchronized void saveUsage(long thread, String agent, String sessionId, ChatEngine.Usage u) throws SQLException {
+        ChatEngine.AgentUsage prev = usage(thread, agent);
+        boolean same = prev != null && sessionId != null && sessionId.equals(prev.sessionId());
+        int turns = (same ? prev.sessionTurns() : 0) + 1;
+        long in = u.cumulative() ? u.inputTokens() : (same ? prev.sessionInput() : 0) + u.inputTokens();
+        long out = u.cumulative() ? u.outputTokens() : (same ? prev.sessionOutput() : 0) + u.outputTokens();
+        double cost = (same ? prev.sessionCost() : 0) + (u.costUsd() == null ? 0 : u.costUsd());
+        String json;
+        try {
+            json = JSON.writeValueAsString(u);
+        } catch (Exception e) {
+            throw new SQLException("usage: " + e.getMessage(), e);
+        }
+        try (PreparedStatement p = c.prepareStatement(
+                "INSERT INTO chat_agent_usage(thread_id,agent,session_id,last_json,session_turns,session_input,"
+                + "session_output,session_cost,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(thread_id,agent) DO UPDATE SET "
+                + "session_id=excluded.session_id,last_json=excluded.last_json,session_turns=excluded.session_turns,"
+                + "session_input=excluded.session_input,session_output=excluded.session_output,"
+                + "session_cost=excluded.session_cost,updated_at=excluded.updated_at")) {
+            p.setLong(1, thread);
+            p.setString(2, agent);
+            p.setString(3, sessionId);
+            p.setString(4, json);
+            p.setInt(5, turns);
+            p.setLong(6, in);
+            p.setLong(7, out);
+            p.setDouble(8, cost);
+            p.setString(9, now());
+            p.executeUpdate();
+        }
+    }
+
+    /** The agent's recorded usage in this thread, or null before its first measured turn. */
+    synchronized ChatEngine.AgentUsage usage(long thread, String agent) throws SQLException {
+        try (PreparedStatement p = c.prepareStatement(
+                "SELECT session_id,last_json,session_turns,session_input,session_output,session_cost,updated_at "
+                + "FROM chat_agent_usage WHERE thread_id=? AND agent=?")) {
+            p.setLong(1, thread);
+            p.setString(2, agent);
+            try (ResultSet r = p.executeQuery()) {
+                if (!r.next()) return null;
+                ChatEngine.Usage last = null;
+                try {
+                    if (r.getString(2) != null) last = JSON.readValue(r.getString(2), ChatEngine.Usage.class);
+                } catch (Exception ignore) {
+                    // unreadable (older format): totals still shown
+                }
+                return new ChatEngine.AgentUsage(agent, r.getString(1), last, r.getInt(3), r.getLong(4), r.getLong(5),
+                    r.getDouble(6), r.getString(7));
+            }
+        }
     }
 
     synchronized void excludeFromImport(String sessionId) throws SQLException {

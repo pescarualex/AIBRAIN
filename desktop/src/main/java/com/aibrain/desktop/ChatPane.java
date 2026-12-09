@@ -20,8 +20,6 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
-import javafx.scene.paint.Color;
-import javafx.scene.shape.Circle;
 import javafx.scene.shape.SVGPath;
 import javafx.scene.text.FontSmoothingType;
 import javafx.scene.web.WebEngine;
@@ -58,8 +56,9 @@ final class ChatPane extends BorderPane {
     private final ComboBox<ThreadInfo> projects = new ComboBox<>();
     private final Button openProject = new Button("Deschide proiect…");
     private final Button newSession = new Button("Sesiune nouă");
+    private final UsagePanel usagePanel = new UsagePanel();
+    private final ToggleButton usageToggle = new ToggleButton("Consum");
     private final Label status = new Label();
-    private final Label claudeChip = chip("#E0656F"), codexChip = chip("#5B8EF0");
     private final TextArea input = new TextArea();
     private final Label route = new Label();
     private final Label hint = new Label();
@@ -95,7 +94,11 @@ final class ChatPane extends BorderPane {
         status.setMinWidth(0);
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
-        HBox bar = new HBox(10, projects, openProject, status, spacer, claudeChip, codexChip, newSession);
+        usageToggle.setSelected(true);
+        usageToggle.setTooltip(new Tooltip("Panoul de consum: context, tokeni și limitele planului"));
+        usageToggle.selectedProperty().addListener((o, a, on) -> setLeft(on ? usagePanel : null));
+        setLeft(usagePanel);
+        HBox bar = new HBox(10, usageToggle, projects, openProject, status, spacer, newSession);
         bar.setAlignment(Pos.CENTER_LEFT);
         bar.getStyleClass().add("chat-bar");
         bar.setPadding(new Insets(12, 24, 12, 24));
@@ -113,7 +116,7 @@ final class ChatPane extends BorderPane {
                 afterLoad.clear();
             }
         });
-        setCenter(web);
+        // web is put in the center together with the message box, below.
         // WebView scrolls one wheel notch by ~40 px, which feels slow with 17 px text; scroll further.
         web.addEventFilter(ScrollEvent.SCROLL, e -> {
             if (e.getDeltaY() != 0 && !e.isControlDown() && pageReady) {
@@ -171,7 +174,9 @@ final class ChatPane extends BorderPane {
         bottom.setAlignment(Pos.CENTER);
         bottom.getStyleClass().add("composer");
         bottom.setPadding(new Insets(8, 24, 18, 24));
-        setBottom(bottom);
+        // The message box belongs to the thread column, so the usage panel runs the full height.
+        VBox.setVgrow(web, Priority.ALWAYS);
+        setCenter(new VBox(web, bottom));
         showRoute("");
 
         setEnabled(false);
@@ -196,13 +201,6 @@ final class ChatPane extends BorderPane {
         };
     }
 
-    private static Label chip(String color) {
-        Label l = new Label();
-        l.getStyleClass().add("agent-chip");
-        l.setGraphic(new Circle(4, Color.web(color)));
-        l.setMinWidth(Region.USE_PREF_SIZE);
-        return l;
-    }
 
     private static SVGPath stopIcon() {
         SVGPath p = new SVGPath();
@@ -417,17 +415,13 @@ final class ChatPane extends BorderPane {
     private void refreshStatus() {
         ChatEngine e = engine;
         if (e == null) return;
-        background(e::status, list -> {
+        background(() -> new Snapshot(e.status(), e.usage()), s -> {
             status.setText("");
-            for (ChatEngine.AgentStatus s : list) {
-                Label chip = s.agent().equals("claude") ? claudeChip : codexChip;
-                String name = ChatHtml.name(s.agent());
-                chip.setText(s.sessionId() != null ? name + " · sesiune activă"
-                    : s.deliveredSeq() > 0 ? name + " · sesiune nouă la următorul mesaj" : name + " · fără sesiune");
-                chip.setTooltip(new Tooltip(s.describe()));
-            }
+            usagePanel.show(s.usage(), s.status());
         });
     }
+
+    private record Snapshot(List<ChatEngine.AgentStatus> status, List<ChatEngine.AgentUsage> usage) {}
 
     /** While agents work, the send button stops them and the box stays open for the next message. */
     private void setBusy(boolean on) {

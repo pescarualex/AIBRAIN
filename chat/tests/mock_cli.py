@@ -74,7 +74,17 @@ if agent == "claude":
         f.write(json.dumps({"type": "user", "timestamp": ts, "message": {"role": "user", "content": prompt}}) + "\n")
         f.write(json.dumps({"type": "assistant", "timestamp": ts,
                             "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}) + "\n")
-    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": text, "session_id": sid}))
+    # Usage as Claude Code reports it: the context grows with each resumed turn.
+    turns = (state / sid).read_text().count("x") + 1
+    (state / sid).write_text("x" * turns)
+    ctx_in = 9000 * turns + len(prompt)
+    usage = {"input_tokens": 3, "cache_read_input_tokens": ctx_in - 3, "cache_creation_input_tokens": 0,
+             "output_tokens": 40, "iterations": [{"input_tokens": 3, "cache_read_input_tokens": ctx_in - 3,
+                                                  "cache_creation_input_tokens": 0, "output_tokens": 40}]}
+    model_usage = {"claude-haiku-mock": {"outputTokens": 5, "contextWindow": 200000, "costUSD": 0.001},
+                   "claude-mock-5": {"outputTokens": 40, "contextWindow": 1000000, "costUSD": 0.05}}
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": text, "session_id": sid,
+                      "usage": usage, "modelUsage": model_usage, "total_cost_usd": 0.051}))
     log(session=sid, result="ok")
 else:
     assert args[0] == "exec", args
@@ -109,6 +119,17 @@ else:
         f.write(json.dumps({"type": "response_item", "timestamp": ts, "payload": {
             "type": "message", "role": "assistant", "phase": "final_answer",
             "content": [{"type": "output_text", "text": text}]}}) + "\n")
+        # Usage as Codex writes it: model in turn_context, tokens and plan limits in token_count.
+        turns = (state / sid).read_text().count("x") + 1
+        (state / sid).write_text("x" * turns)
+        f.write(json.dumps({"type": "turn_context", "payload": {"model": "gpt-mock", "cwd": cwd}}) + "\n")
+        f.write(json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"input_tokens": 30000 * turns, "output_tokens": 300 * turns},
+            "last_token_usage": {"input_tokens": 20000 + 10000 * turns, "output_tokens": 300},
+            "model_context_window": 400000},
+            "rate_limits": {"primary": {"used_percent": 12.0, "window_minutes": 300, "resets_at": 1796843043},
+                            "secondary": {"used_percent": 80.0, "window_minutes": 10080, "resets_at": 1796910084},
+                            "plan_type": "plus"}}}) + "\n")
     print(json.dumps({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": text}}))
     print(json.dumps({"type": "turn.completed", "usage": {}}))
     Path(out_file).write_text(text, encoding="utf-8")

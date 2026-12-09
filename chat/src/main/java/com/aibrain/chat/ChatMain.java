@@ -97,7 +97,7 @@ public final class ChatMain {
           /new              sesiuni noi pentru Claude și Codex (firul rămâne; primesc
                             ultimele schimburi și memoria AIBRAIN); la pornire: --new
           /history [N]      ultimele N mesaje (implicit 20)
-          /status           sesiunile agenților și poziția istoricului livrat
+          /status           sesiunile agenților, istoricul livrat și consumul (context, tokeni, limite)
           /help, /quit
           O linie terminată cu \\ continuă pe linia următoare.""";
 
@@ -163,7 +163,11 @@ public final class ChatMain {
             case "/quit", "/exit", "/q" -> { return false; }
             case "/history" -> printHistory(parts.length > 1 ? count(parts[1], 20) : 20);
             case "/new" -> newSessions();
-            case "/status" -> engine.status().forEach(s -> out.println(s.describe()));
+            case "/status" -> {
+                engine.status().forEach(s -> out.println(s.describe()));
+                var usage = engine.usage();
+                for (int i = 0; i < usage.size(); i++) out.println(UsageText.line(ChatStore.AGENTS.get(i), usage.get(i)));
+            }
             case "/help" -> out.println(USAGE);
             default -> out.println("Comandă necunoscută. /help");
         }

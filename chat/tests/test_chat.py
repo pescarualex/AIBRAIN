@@ -277,6 +277,18 @@ class ChatTest(unittest.TestCase):
         self.assertIn("SFÂRȘIT", codex_in)
         self.assertLess(len(codex_in), 20000, "the 16000-char window must hold even for one huge message")
 
+    def test_status_shows_usage_per_agent(self):
+        out = self.chat("@claude unu", "@claude doi", "@codex trei", "/status")
+        self.assertRegex(out, r"Claude · claude-mock-5 · context [\d,]+k / 1M \(\d+%\) · sesiune: 2 tururi")
+        self.assertIn("≈\u00a0$0.10", out)
+        self.assertRegex(out, r"Codex · gpt-mock · context 30,3k / 400k \(8%\) · sesiune: 1 tur · 30k in / 300 out")
+        self.assertIn("limite plan: 5 ore 12%", out)
+        self.assertIn("săptămânal 80%", out)
+        # A new session starts its totals again.
+        out = self.chat("/new", "@claude patru", "/status")
+        self.assertRegex(out, r"Claude · claude-mock-5 · context [\d,]+k / 1M \(\d+%\) · sesiune: 1 tur")
+        self.assertEqual(self.sql("SELECT count(*) FROM chat_agent_usage")[0][0], 2)
+
     def test_bad_command_does_not_end_the_chat(self):
         out = self.chat("/history abc", "@claude încă aici?")
         self.assertIn("Claude · răspuns la #1", out)
@@ -342,10 +354,10 @@ class ChatTest(unittest.TestCase):
             r = subprocess.run(["java", "-jar", str(CHAT_JAR), "--migrate"], env=self.env,
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("chat schema v1 ok", r.stdout)
+            self.assertIn("chat schema v2 ok", r.stdout)
         tables = {r[0] for r in self.sql("SELECT name FROM sqlite_master WHERE type='table'")}
-        self.assertTrue({"chat_threads", "chat_messages", "chat_agent_state", "sessions", "messages"} <= tables)
-        self.assertEqual(self.sql("SELECT value FROM meta WHERE key='chat_schema_version'"), [("1",)])
+        self.assertTrue({"chat_threads", "chat_messages", "chat_agent_state", "chat_agent_usage", "sessions", "messages"} <= tables)
+        self.assertEqual(self.sql("SELECT value FROM meta WHERE key='chat_schema_version'"), [("2",)])
 
 
 if __name__ == "__main__":

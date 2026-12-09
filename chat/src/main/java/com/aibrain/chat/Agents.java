@@ -1,5 +1,8 @@
 package com.aibrain.chat;
 
+import com.aibrain.chat.ChatEngine.Limits;
+import com.aibrain.chat.ChatEngine.Usage;
+import com.aibrain.chat.ChatEngine.Window;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -60,7 +63,11 @@ final class Agents {
      * Outcome of one CLI run. {@code sessionMissing} means the CLI rejected the resumed
      * session id before doing any work, so retrying with a fresh session is safe.
      */
-    record Result(boolean ok, String sessionId, String text, String error, boolean sessionMissing) {}
+    record Result(boolean ok, String sessionId, String text, String error, boolean sessionMissing, Usage usage) {
+        Result(boolean ok, String sessionId, String text, String error, boolean sessionMissing) {
+            this(ok, sessionId, text, error, sessionMissing, null);
+        }
+    }
 
     interface Agent {
         String name();
@@ -165,7 +172,102 @@ final class Agents {
                 return new Result(false, returned, null, text.isBlank()
                     ? "Claude a terminat fără răspuns (" + result.path("subtype").asText("?") + ")" : text, false);
             }
-            return new Result(true, returned, text.strip(), null, false);
+            return new Result(true, returned, text.strip(), null, false, claudeUsage(result));
+        }
+    }
+
+    /** Usage from Claude's JSON result: modelUsage (model, context window, cost) and usage.iterations. */
+    static Usage claudeUsage(JsonNode result) {
+        try {
+            String model = null;
+            long window = 0, out = 0;
+            Double cost = result.has("total_cost_usd") ? result.path("total_cost_usd").asDouble() : null;
+            // The main model is the one that wrote the most; helpers (e.g. a small model for titles) write little.
+            var fields = result.path("modelUsage").fields();
+            long best = -1;
+            while (fields.hasNext()) {
+                var f = fields.next();
+                long o = f.getValue().path("outputTokens").asLong(0);
+                if (o > best) {
+                    best = o;
+                    model = f.getKey();
+                    window = f.getValue().path("contextWindow").asLong(0);
+                }
+            }
+            JsonNode u = result.path("usage");
+            JsonNode last = u;
+            JsonNode it = u.path("iterations");
+            if (it.isArray() && !it.isEmpty()) last = it.get(it.size() - 1);
+            long ctx = last.path("input_tokens").asLong(0) + last.path("cache_read_input_tokens").asLong(0)
+                + last.path("cache_creation_input_tokens").asLong(0) + last.path("output_tokens").asLong(0);
+            long in = u.path("input_tokens").asLong(0) + u.path("cache_read_input_tokens").asLong(0)
+                + u.path("cache_creation_input_tokens").asLong(0);
+            out = u.path("output_tokens").asLong(0);
+            if (model == null && ctx == 0) return null;
+            return new Usage(model, ctx, window, in, out, cost, null, false);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Codex keeps usage in its session file (rollout), not in `exec --json`: last token_count and model. */
+    static Usage codexUsage(String threadId) {
+        if (threadId == null) return null;
+        try {
+            Path file = rollout(threadId);
+            if (file == null) return null;
+            String model = null;
+            JsonNode tokens = null;
+            try (var lines = Files.lines(file, StandardCharsets.UTF_8)) {
+                for (String l : (Iterable<String>) lines::iterator) {
+                    if (l.contains("\"turn_context\"")) {
+                        JsonNode n = JSON.readTree(l);
+                        if ("turn_context".equals(n.path("type").asText()))
+                            model = n.path("payload").path("model").asText(model);
+                    } else if (l.contains("\"token_count\"")) {
+                        JsonNode n = JSON.readTree(l);
+                        if ("token_count".equals(n.path("payload").path("type").asText())
+                                && !n.path("payload").path("info").isNull())
+                            tokens = n.path("payload");
+                    }
+                }
+            }
+            if (tokens == null) return model == null ? null : new Usage(model, 0, 0, 0, 0, null, null, true);
+            JsonNode info = tokens.path("info");
+            JsonNode last = info.path("last_token_usage");
+            JsonNode total = info.path("total_token_usage");
+            long ctx = last.path("input_tokens").asLong(0) + last.path("output_tokens").asLong(0);
+            JsonNode rl = tokens.path("rate_limits");
+            Limits limits = rl.isObject()
+                ? new Limits(window(rl.path("primary")), window(rl.path("secondary")), rl.path("plan_type").asText(null))
+                : null;
+            return new Usage(model, ctx, info.path("model_context_window").asLong(0), total.path("input_tokens").asLong(0),
+                total.path("output_tokens").asLong(0), null, limits, true);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static Window window(JsonNode w) {
+        if (!w.isObject()) return null;
+        return new Window(w.path("used_percent").asDouble(0), w.path("window_minutes").asInt(0), w.path("resets_at").asLong(0));
+    }
+
+    private static final java.util.Map<String, Path> ROLLOUTS = new ConcurrentHashMap<>();
+
+    /** $CODEX_HOME or $HOME/.codex, as Codex itself: sessions/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl. */
+    static Path rollout(String threadId) throws Exception {
+        Path known = ROLLOUTS.get(threadId);
+        if (known != null && Files.exists(known)) return known;
+        String home = System.getenv("CODEX_HOME");
+        Path sessions = (home == null || home.isBlank() ? Path.of(System.getenv().getOrDefault("HOME", System.getProperty("user.home")), ".codex") : Path.of(home))
+            .resolve("sessions");
+        if (!Files.isDirectory(sessions)) return null;
+        String suffix = threadId + ".jsonl";
+        try (var found = Files.find(sessions, 5, (p, a) -> a.isRegularFile() && p.getFileName().toString().endsWith(suffix))) {
+            Path p = found.findFirst().orElse(null);
+            if (p != null) ROLLOUTS.put(threadId, p);
+            return p;
         }
     }
 
@@ -217,7 +319,7 @@ final class Agents {
                         : "exit " + p.exit() + ": " + tail(grep(all, "rror"));
                     return new Result(false, thread[0], null, why, false);
                 }
-                return new Result(true, thread[0], text.strip(), null, false);
+                return new Result(true, thread[0], text.strip(), null, false, codexUsage(thread[0]));
             } finally {
                 Files.deleteIfExists(last);
             }

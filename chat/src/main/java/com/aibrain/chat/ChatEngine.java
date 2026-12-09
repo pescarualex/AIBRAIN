@@ -52,6 +52,28 @@ public final class ChatEngine implements AutoCloseable {
         }
     }
 
+    /**
+     * What a turn cost, as the CLI reports it. {@code contextUsed} is the size of the session's
+     * context at the end of the turn (input of the last model call, cache included, plus its output).
+     * Any field may be unknown (0, null). {@code costUsd} is Claude's list-price figure. Tokens are
+     * for this turn, or session totals when {@code cumulative} (Codex reports totals).
+     */
+    public record Usage(String model, long contextUsed, long contextWindow, long inputTokens, long outputTokens,
+                        Double costUsd, Limits limits, boolean cumulative) {}
+
+    /** Plan limits in percent used, per window (Codex reports a 5-hour and a weekly one). */
+    public record Limits(Window primary, Window secondary, String plan) {}
+
+    /** One plan-limit window; {@code resetsAt} in epoch seconds. */
+    public record Window(double usedPercent, int windowMinutes, long resetsAt) {}
+
+    /**
+     * An agent's consumption in this thread: the last turn of its current session
+     * ({@code last}), and totals over that session (turns, tokens, cost).
+     */
+    public record AgentUsage(String agent, String sessionId, Usage last, int sessionTurns, long sessionInput,
+                             long sessionOutput, double sessionCost, String updatedAt) {}
+
     /** A project thread, for pickers. */
     public record ThreadInfo(String project, String root, String updatedAt, int messages) {}
 
@@ -161,6 +183,13 @@ public final class ChatEngine implements AutoCloseable {
         return out;
     }
 
+    /** Usage per agent (claude, codex); an entry is null until the agent's first measured turn. */
+    public List<AgentUsage> usage() throws Exception {
+        List<AgentUsage> out = new ArrayList<>();
+        for (String a : AGENTS) out.add(store.usage(thread, a));
+        return out;
+    }
+
     /**
      * One user message to one or both agents. Every prompt is built before any agent
      * starts, from messages older than this one, so {@code @both} agents get the same history.
@@ -228,6 +257,13 @@ public final class ChatEngine implements AutoCloseable {
                 int reply = store.append(thread, name, "user", seq, "ok", r.text(), r.sessionId());
                 // Advance only after a successful turn: the session now holds everything up to #seq.
                 store.saveState(thread, name, r.sessionId(), seq);
+                if (r.usage() != null) {
+                    try {
+                        store.saveUsage(thread, name, r.sessionId(), r.usage());
+                    } catch (Exception e) {
+                        System.err.println("aibrain-chat: consumul nu a fost salvat: " + e.getMessage());
+                    }
+                }
                 return new Entry(reply, name, "user", seq, true, r.text(), note);
             }
             int reply = store.append(thread, name, "user", seq, "error", r.error(), r.sessionId());

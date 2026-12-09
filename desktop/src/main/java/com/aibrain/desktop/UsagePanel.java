@@ -1,0 +1,155 @@
+package com.aibrain.desktop;
+
+import com.aibrain.chat.ChatEngine.AgentStatus;
+import com.aibrain.chat.ChatEngine.AgentUsage;
+import com.aibrain.chat.ChatEngine.Window;
+import com.aibrain.chat.UsageText;
+import javafx.geometry.Pos;
+import javafx.scene.control.Label;
+import javafx.scene.control.ProgressBar;
+import javafx.scene.control.ScrollPane;
+import javafx.scene.control.Tooltip;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
+import javafx.scene.layout.VBox;
+
+import java.util.List;
+
+/**
+ * Left panel of the Chat tab: per agent, the model, how full its session's context is, what the
+ * session has used so far, and the plan limits where the CLI reports them (Codex does; Claude Code
+ * does not in non-interactive mode). Values are from each agent's last turn in this thread.
+ */
+final class UsagePanel extends ScrollPane {
+
+    private final VBox cards = new VBox(14);
+
+    UsagePanel() {
+        getStyleClass().add("usage-panel");
+        setFitToWidth(true);
+        setHbarPolicy(ScrollBarPolicy.NEVER);
+        setPrefWidth(290);
+        setMinWidth(250);
+        cards.getStyleClass().add("usage-cards");
+        Label title = new Label("Consum");
+        title.getStyleClass().add("usage-title");
+        VBox box = new VBox(14, title, cards);
+        box.getStyleClass().add("usage-box");
+        setContent(box);
+        show(java.util.Arrays.asList(null, null), List.of());
+    }
+
+    /** usage and status in agent order: claude, codex; an entry may be null. */
+    void show(List<AgentUsage> usage, List<AgentStatus> status) {
+        cards.getChildren().setAll(
+            card("claude", usage.get(0), find(status, "claude")),
+            card("codex", usage.get(1), find(status, "codex")));
+    }
+
+    private static AgentStatus find(List<AgentStatus> list, String agent) {
+        for (AgentStatus s : list) if (s.agent().equals(agent)) return s;
+        return null;
+    }
+
+    private VBox card(String agent, AgentUsage u, AgentStatus st) {
+        Label av = new Label(agent.equals("claude") ? "C" : "X");
+        av.getStyleClass().addAll("usage-avatar", "av-" + agent);
+        Label name = new Label(ChatHtml.name(agent));
+        name.getStyleClass().addAll("usage-name", "name-" + agent);
+        String modelText = u != null && u.last() != null && u.last().model() != null ? u.last().model() : "";
+        Label model = new Label(modelText);
+        model.getStyleClass().add("usage-dim");
+        model.setMinWidth(0);
+        HBox head = new HBox(10, av, new VBox(0, name, model));
+        head.setAlignment(Pos.CENTER_LEFT);
+
+        VBox card = new VBox(10, head);
+        card.getStyleClass().add("usage-card");
+
+        if (st != null) {
+            String s = st.sessionId() != null ? "sesiune activă"
+                : st.deliveredSeq() > 0 ? "sesiune nouă la următorul mesaj" : "fără sesiune";
+            Label session = new Label(s);
+            session.getStyleClass().add("usage-dim");
+            session.setTooltip(new Tooltip(st.describe()));
+            card.getChildren().add(session);
+        }
+        if (u == null) {
+            Label none = new Label("Niciun tur măsurat încă în acest fir.");
+            none.getStyleClass().add("usage-dim");
+            none.setWrapText(true);
+            card.getChildren().add(none);
+            return card;
+        }
+
+        // A turn of an older session (before /new) no longer describes the session the agent will use.
+        boolean stale = st != null && (st.sessionId() == null || !st.sessionId().equals(u.sessionId()));
+        double share = UsageText.contextShare(u);
+        card.getChildren().add(meter("Context", stale ? "—" : UsageText.context(u), stale ? 0 : share, agent));
+        if (stale) {
+            Label hint = new Label("Valorile de mai jos sunt ale sesiunii anterioare.");
+            hint.getStyleClass().add("usage-dim");
+            hint.setWrapText(true);
+            card.getChildren().add(hint);
+        }
+        Label totals = new Label(UsageText.session(u));
+        totals.getStyleClass().add("usage-text");
+        totals.setWrapText(true);
+        if (u.sessionCost() > 0)
+            totals.setTooltip(new Tooltip("Costul („≈ $”) e la prețul de listă al API-ului, raportat de Claude Code;\n"
+                + "cu un abonament Claude nu se plătește separat."));
+        Label totalsLabel = new Label("Sesiune");
+        totalsLabel.getStyleClass().add("usage-label");
+        card.getChildren().add(new VBox(2, totalsLabel, totals));
+
+        var limits = u.last() == null ? null : u.last().limits();
+        if (limits != null) {
+            Label l = new Label("Limite plan" + (limits.plan() == null ? "" : " (" + limits.plan() + ")"));
+            l.getStyleClass().add("usage-label");
+            VBox lim = new VBox(8, l);
+            for (Window w : new Window[]{limits.primary(), limits.secondary()}) {
+                if (w == null) continue;
+                String r = UsageText.resets(w);
+                lim.getChildren().add(meter(UsageText.windowName(w), Math.round(w.usedPercent()) + "%",
+                    w.usedPercent() / 100, "plan", r.isEmpty() ? null : "resetare " + r));
+            }
+            card.getChildren().add(lim);
+        } else if (agent.equals("claude")) {
+            Label l = new Label("Limite plan: nedisponibile");
+            l.getStyleClass().add("usage-dim");
+            l.setTooltip(new Tooltip("Claude Code nu raportează limitele abonamentului (5 ore, săptămânal)\n"
+                + "în modul neinteractiv folosit de chat; le vezi cu /usage în Claude Code."));
+            card.getChildren().add(l);
+        }
+        return card;
+    }
+
+    private static VBox meter(String label, String value, double share, String kind) {
+        return meter(label, value, share, kind, null);
+    }
+
+    /** A label, a value on the right, a bar and an optional note under it; amber over 70%, red over 90%. */
+    private static VBox meter(String label, String value, double share, String kind, String note) {
+        Label l = new Label(label);
+        l.getStyleClass().add("usage-label");
+        Label v = new Label(value);
+        v.getStyleClass().add("usage-text");
+        Region gap = new Region();
+        HBox.setHgrow(gap, Priority.ALWAYS);
+        HBox row = new HBox(8, l, gap, v);
+        row.setAlignment(Pos.BASELINE_LEFT);
+        ProgressBar bar = new ProgressBar(Math.max(0, share));
+        bar.setMaxWidth(Double.MAX_VALUE);
+        bar.getStyleClass().addAll("usage-bar", "bar-" + kind);
+        if (share >= 0.9) bar.getStyleClass().add("bar-high");
+        else if (share >= 0.7) bar.getStyleClass().add("bar-warn");
+        VBox box = new VBox(5, row, bar);
+        if (note != null) {
+            Label n = new Label(note);
+            n.getStyleClass().add("usage-dim");
+            box.getChildren().add(n);
+        }
+        return box;
+    }
+}

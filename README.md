@@ -80,7 +80,12 @@ The **Chat** tab is the same project chat as `dual-cli` (same threads, same `Cha
 window: pick a recent project or open another one and start each message with `@claude`,
 `@codex` or `@both`, as in the terminal. Tab completes a started name, switches the recipient of a
 written message, or adds `@claude` to a message without one; a tag under the box shows who will
-get it. Enter sends and Shift+Enter adds a line. Answers
+get it. Enter sends and Shift+Enter adds a line; while agents work, the send button stops them.
+The **Consum** panel on the left shows, per agent, the model, how full its session's context is
+(from the CLI's own figures: Claude's JSON result, Codex's session file), the session's turns and
+tokens (Claude also reports a list-price cost) and, for Codex, the plan limits (5-hour and weekly,
+with reset times); Claude Code does not report plan limits in non-interactive mode. The same
+figures are in `/status` in the terminal. Answers
 render as Markdown (tables, code blocks with a copy button) in a WebView; raw HTML in answers is
 escaped and links open in the browser. "Sesiune nouă" is `/new`. The tab opens the database for
 writing (the Memory tab stays read-only) and finds `claude`/`codex` also outside the menu's PATH
