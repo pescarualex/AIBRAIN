@@ -1,5 +1,12 @@
 #!/usr/bin/env sh
-# Start the AIBRAIN terminal chat for the project in the current directory.
-# Build once: (cd "$(dirname "$0")" && mvn -q package)
+# Start the AIBRAIN terminal chat (Claude Code + Codex) for the project in the
+# current directory, or for --project PATH. Works through a symlink (dual-cli):
+# the jar is looked up next to the real script, in its checkout.
 here="$(dirname "$(readlink -f "$0")")"
-exec java -jar "$here/target/aibrain-chat.jar" "$@"
+jar="$here/target/aibrain-chat.jar"
+if [ ! -f "$jar" ]; then
+    echo "dual-cli: lipsește $jar" >&2
+    echo "Construiește-l o dată: (cd \"$here\" && mvn -q package)" >&2
+    exit 1
+fi
+exec java -jar "$jar" "$@"

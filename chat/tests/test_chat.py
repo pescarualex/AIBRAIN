@@ -50,8 +50,8 @@ class ChatTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def chat(self, *lines, cwd=None, **env):
-        r = subprocess.run(["java", "-jar", str(CHAT_JAR)], cwd=cwd or self.proj, input="\n".join(lines) + "\n",
+    def chat(self, *lines, cwd=None, cmd=None, **env):
+        r = subprocess.run(cmd or ["java", "-jar", str(CHAT_JAR)], cwd=cwd or self.proj, input="\n".join(lines) + "\n",
                            text=True, capture_output=True, env=dict(self.env, **env), timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
@@ -127,6 +127,62 @@ class ChatTest(unittest.TestCase):
         self.chat("@claude salut")
         out = self.chat("/history", cwd=self.proj / "src")
         self.assertIn("[#1] tu → @claude: salut", out)
+
+    def test_project_option_from_outside_repo(self):
+        self.chat("@claude salut")
+        outside = self.tmp / "elsewhere"
+        outside.mkdir()
+        out = self.chat("/history", cwd=outside, cmd=["java", "-jar", str(CHAT_JAR), "--project", str(self.proj / "src")])
+        self.assertIn(f"({project_key(self.proj)})", out)
+        self.assertIn("[#1] tu → @claude: salut", out)
+        self.assertEqual(self.sql("SELECT count(*) FROM chat_threads"), [(1,)])
+        self.assertEqual(self.calls()[0]["cwd"], str(self.proj))
+
+    def test_project_option_rejects_missing_dir(self):
+        r = subprocess.run(["java", "-jar", str(CHAT_JAR), "--project", str(self.tmp / "nope")], env=self.env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("Nu există directorul proiectului", r.stderr)
+
+    def test_redirected_output_is_plain(self):
+        out = self.chat("@both analizează", MOCK_FAIL_CODEX="1")
+        self.assertNotIn("\x1b[", out)
+        self.assertIn("─── [#2] Claude · răspuns la #1 ───", out)
+        self.assertIn("Eroare: simulated Codex failure", out)
+
+    def test_colors_and_whole_blocks(self):
+        out = self.chat("@both analizează", AIBRAIN_CHAT_COLOR="always", MOCK_FAIL_CODEX="1",
+                        MOCK_DELAY_CLAUDE="0.5", MOCK_DELAY_CODEX="0.5")
+        reset = "\x1b[0m"
+        self.assertIn("\x1b[1;97;48;5;52m [#2] Claude · răspuns la #1 " + reset + "\n", out)
+        self.assertRegex(out, r"\x1b\[1;97;48;5;17m \[#\d\] Codex · EȘUAT la #1 \x1b\[0m\n")
+        self.assertIn("\x1b[1;31mEroare: simulated Codex failure" + reset + "\n", out)
+        self.assertEqual(out.count("\x1b[1;31m"), 1)
+        self.assertNotIn(reset + reset, out)
+        # Each @both answer is one contiguous block: header, text, rule.
+        for name in ("Claude", "Codex"):
+            start = out.index(f"] {name} · ")
+            block = out[start:out.index("────────", start + 1)]
+            other = "Codex" if name == "Claude" else "Claude"
+            self.assertNotIn(f"] {other} · ", block)
+
+    def test_installed_launcher_root_subdir_and_project(self):
+        bindir = self.tmp / "localbin"
+        r = subprocess.run(["sh", str(REPO / "chat/install.sh"), "--bin-dir", str(bindir), "--checkout", str(REPO)],
+                           capture_output=True, text=True, env=self.env, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        launcher = bindir / "dual-cli"
+        self.assertTrue(launcher.is_symlink())
+        self.assertEqual(Path(os.readlink(launcher)), REPO / "chat/aibrain-chat")
+        self.chat("@claude din rădăcină", cmd=[str(launcher)])
+        self.chat("@codex din subdirector", cwd=self.proj / "src", cmd=[str(launcher)])
+        outside = self.tmp / "elsewhere"
+        outside.mkdir()
+        out = self.chat("/history", cwd=outside, cmd=[str(launcher), "--project", str(self.proj)])
+        self.assertIn("[#1] tu → @claude: din rădăcină", out)
+        self.assertIn("[#3] tu → @codex: din subdirector", out)
+        self.assertEqual(self.sql("SELECT project FROM chat_threads"), [(project_key(self.proj),)])
+        self.assertEqual({c["cwd"] for c in self.calls()}, {str(self.proj)})
 
     def test_invalid_session_starts_fresh_with_recent_history(self):
         self.chat("@claude propune o soluție")

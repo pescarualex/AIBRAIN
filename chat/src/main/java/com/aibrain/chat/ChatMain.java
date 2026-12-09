@@ -58,7 +58,17 @@ public final class ChatMain {
         Integer historyOnly = null;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
-                case "--dir" -> dir = Path.of(args[++i]).toAbsolutePath();
+                case "--project", "--dir" -> {
+                    if (i + 1 == args.length) {
+                        System.err.println("Lipsește calea după " + args[i] + "\n" + USAGE);
+                        System.exit(2);
+                    }
+                    dir = Path.of(args[++i]).toAbsolutePath();
+                    if (!Files.isDirectory(dir)) {
+                        System.err.println("Nu există directorul proiectului: " + dir);
+                        System.exit(2);
+                    }
+                }
                 case "--migrate" -> migrateOnly = true;
                 case "--history" -> historyOnly = Integer.parseInt(args[++i]);
                 case "-h", "--help" -> {
@@ -92,9 +102,10 @@ public final class ChatMain {
     }
 
     static final String USAGE = """
-        aibrain-chat [--dir PATH] [--history N] [--migrate]
+        dual-cli [--project PATH] [--history N] [--migrate]
 
-          Pornește chatul pentru proiectul (repo-ul git) din directorul curent.
+          Pornește chatul pentru proiectul (repo-ul git) din directorul curent,
+          sau din PATH cu --project.
           @claude <mesaj>   răspunde doar Claude Code
           @codex <mesaj>    răspunde doar Codex
           @both <mesaj>     răspund amândoi, în paralel, din același istoric
@@ -174,12 +185,21 @@ public final class ChatMain {
         }
     }
 
+    /**
+     * One answer as a single write, so the two answers of an {@code @both} turn never
+     * interleave. Headers: Claude on dark red, Codex on dark blue; errors in bold red on
+     * the default background. Every style is reset at the end of its header or error.
+     */
     private synchronized void printReply(int seq, String agent, Integer replyTo, boolean ok, String text, String note) {
         String name = agent.equals("claude") ? "Claude" : "Codex";
-        out.println("─── [#" + seq + "] " + name + (ok ? " · răspuns la #" : " · EȘUAT la #") + replyTo
-            + (note == null ? "" : " · " + note) + " ───");
-        out.println(ok ? text : "Eroare: " + text);
-        out.println(RULE);
+        String header = " [#" + seq + "] " + name + (ok ? " · răspuns la #" : " · EȘUAT la #") + replyTo
+            + (note == null ? "" : " · " + note) + " ";
+        StringBuilder b = new StringBuilder();
+        b.append(Style.header(agent, header)).append('\n');
+        b.append(ok ? text : Style.error("Eroare: " + text)).append('\n');
+        b.append(RULE).append('\n');
+        out.print(b);
+        out.flush();
     }
 
     /**

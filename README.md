@@ -96,10 +96,21 @@ A line-based chat in which you choose which agent answers each message. There is
 thread per project (the enclosing git repository), stored in the same database, so you can
 close the terminal and continue later.
 
+Install the `dual-cli` command for the current user, then run it from any project:
+
 ```
-cd chat && mvn -q package                  # once: builds chat/target/aibrain-chat.jar
-cd ~/Documents/dev/simboNotes && ~/Documents/dev/AIBRAIN/chat/aibrain-chat
+~/Documents/dev/AIBRAIN/chat/install.sh --build   # mvn package + symlink ~/.local/bin/dual-cli
+cd ~/Documents/dev/simboNotes && dual-cli         # project = git repo of the current directory
+dual-cli --project ~/Documents/dev/simboNotes     # or open a project explicitly from anywhere
 ```
+
+`install.sh` links `~/.local/bin/dual-cli` to `chat/aibrain-chat` in the repository's **main
+checkout**, also when it is run from a worktree, so the command keeps using that checkout's build
+(`chat/target/aibrain-chat.jar`) after merges and rebuilds. Options: `--bin-dir`, `--checkout`, `--name`.
+
+In a terminal, Claude's answer headers have a dark red background and Codex's a dark blue one, and
+errors are bold red. Redirected output is plain text (`AIBRAIN_CHAT_COLOR=always|never`, `NO_COLOR`).
+Each answer, including both answers of an `@both` turn, is printed as one whole block.
 
 ```
 @claude <message>   only Claude Code answers
@@ -145,7 +156,7 @@ Tests (after `mvn package` in `chat/`):
 
 ```
 python3 chat/tests/test_chat.py           # routing, history, restart, failures, ingest, with mock CLIs
-python3 chat/tests/test_real_db_copy.py   # migration x2 on a COPY of ~/.aibrain/memory.db; commands + hook unchanged
+python3 chat/tests/test_real_db_copy.py   # migration x2 on a COPY of ~/.aibrain/memory.db (pre-chat and already migrated)
 ```
 
 ## Data location

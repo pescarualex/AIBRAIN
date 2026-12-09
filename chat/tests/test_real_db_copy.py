@@ -65,7 +65,31 @@ class RealDatabaseCopyTest(unittest.TestCase):
             "hook": hook["hookSpecificOutput"]["additionalContext"],
         }
 
+    def strip_chat(self):
+        """Turn the copy back into a pre-chat database (the source may already have been migrated)."""
+        with closing(sqlite3.connect(self.db)) as c:
+            for t in ("chat_agent_state", "chat_messages", "chat_threads"):
+                c.execute(f"DROP TABLE IF EXISTS {t}")
+            c.execute("DELETE FROM meta WHERE key='chat_schema_version'")
+            c.commit()
+
+    def chat_rows(self):
+        with closing(sqlite3.connect(self.db)) as c:
+            return [c.execute(f"SELECT * FROM {t} ORDER BY 1,2").fetchall()
+                    for t in ("chat_threads", "chat_messages", "chat_agent_state")]
+
+    def test_migration_on_already_migrated_db_keeps_chat_data(self):
+        self.run_jar(CHAT_JAR, "--migrate")
+        before = self.chat_rows()
+        hook = self.snapshot(jars()[0])
+        for _ in range(2):
+            self.run_jar(CHAT_JAR, "--migrate")
+        self.assertEqual(self.chat_rows(), before)
+        self.assertEqual(self.snapshot(jars()[0]), hook)
+        print(f"\nchat data kept: {len(before[0])} thread(s), {len(before[1])} message(s)")
+
     def test_migration_twice_keeps_commands_and_hook(self):
+        self.strip_chat()
         all_jars = jars()
         before = {str(j): self.snapshot(j) for j in all_jars if j.exists()}
         with closing(sqlite3.connect(self.db)) as c:
