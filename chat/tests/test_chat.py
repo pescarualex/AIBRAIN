@@ -268,6 +268,15 @@ class ChatTest(unittest.TestCase):
         self.assertIn("Codex · răspuns la #1", out)
         self.assertIsNone(self.state("claude"), "a stopped turn does not advance the agent")
 
+    def test_oversized_message_is_shortened_in_history(self):
+        huge = "ÎNCEPUT " + "x" * 60000 + " SFÂRȘIT"
+        self.chat("@claude " + huge, "@codex ce zici?")
+        codex_in = self.calls()[1]["stdin"]
+        self.assertIn("caractere omise din mijloc", codex_in)
+        self.assertIn("ÎNCEPUT", codex_in)
+        self.assertIn("SFÂRȘIT", codex_in)
+        self.assertLess(len(codex_in), 20000, "the 16000-char window must hold even for one huge message")
+
     def test_bad_command_does_not_end_the_chat(self):
         out = self.chat("/history abc", "@claude încă aici?")
         self.assertIn("Claude · răspuns la #1", out)

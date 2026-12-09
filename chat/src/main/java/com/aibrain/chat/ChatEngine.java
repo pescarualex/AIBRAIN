@@ -170,15 +170,29 @@ public final class ChatEngine implements AutoCloseable {
         String text = route.text();
         int seq = store.append(thread, "user", String.join(",", recipients), null, "ok", text, null);
         List<Runnable> tasks = new ArrayList<>();
-        for (String name : recipients) {
-            Agent agent = Agents.byName(name);
-            AgentState state = store.state(thread, name);
-            boolean fresh = state.sessionId() == null;
-            Prompts.Built built = Prompts.build(store, thread, name, project, root.toString(), seq, text,
-                recipients, fresh, state.deliveredSeq());
-            tasks.add(() -> listener.reply(runAgent(agent, seq, text, recipients, state, built)));
+        Exception failed = null;
+        try {
+            for (String name : recipients) {
+                Agent agent = Agents.byName(name);
+                AgentState state = store.state(thread, name);
+                boolean fresh = state.sessionId() == null;
+                Prompts.Built built = Prompts.build(store, thread, name, project, root.toString(), seq, text,
+                    recipients, fresh, state.deliveredSeq());
+                tasks.add(() -> listener.reply(runAgent(agent, seq, text, recipients, state, built)));
+            }
+        } catch (Exception e) {
+            failed = e;
         }
         listener.sent(new Entry(seq, "user", String.join(",", recipients), null, true, text, null));
+        if (failed != null) {
+            // The message is stored: answer it with a failure per agent, so the thread never has a silent gap.
+            String why = "nu am putut pregăti mesajul pentru agent: " + failed.getMessage();
+            for (String name : recipients) {
+                int reply = store.append(thread, name, "user", seq, "error", why, null);
+                listener.reply(new Entry(reply, name, "user", seq, false, why, null));
+            }
+            return;
+        }
         if (tasks.size() == 1) {
             tasks.get(0).run();
             return;

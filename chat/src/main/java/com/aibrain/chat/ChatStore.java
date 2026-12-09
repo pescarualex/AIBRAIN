@@ -232,22 +232,39 @@ final class ChatStore implements AutoCloseable {
      * Used only when a fresh session gets a limited recent window.
      */
     synchronized List<Message> searchOlder(long thread, int beforeSeq, List<String> terms, int limit) throws SQLException {
-        List<Message> older = range(thread, 0, beforeSeq);
         List<Message> hits = new ArrayList<>();
         List<Integer> scores = new ArrayList<>();
-        for (Message m : older) {
-            if (!m.ok() || m.author().equals(SYSTEM)) continue;
-            String lower = m.text().toLowerCase(java.util.Locale.ROOT);
-            int score = 0;
-            // Crude stem: drop a short inflection ending, so "soluția" also finds "soluție".
-            for (String t : terms) if (lower.contains(t.length() > 5 ? t.substring(0, t.length() - 2) : t)) score++;
-            if (score == 0) continue;
-            int i = 0;
-            while (i < hits.size() && scores.get(i) >= score) i++;
-            hits.add(i, m);
-            scores.add(i, score);
+        if (terms.isEmpty() || limit <= 0) return hits;
+        // Crude stem: drop a short inflection ending, so "soluția" also finds "soluție".
+        List<String> stems = terms.stream().map(t -> t.length() > 5 ? t.substring(0, t.length() - 2) : t).toList();
+        // Rows are read one at a time and only the best `limit` are kept, so a long thread is never loaded whole.
+        try (PreparedStatement p = c.prepareStatement(
+                "SELECT seq,author,recipients,reply_to,status,text FROM chat_messages "
+                + "WHERE thread_id=? AND seq<? AND status='ok' AND author<>? ORDER BY seq")) {
+            p.setLong(1, thread);
+            p.setInt(2, beforeSeq);
+            p.setString(3, SYSTEM);
+            try (ResultSet r = p.executeQuery()) {
+                while (r.next()) {
+                    String lower = r.getString(6).toLowerCase(java.util.Locale.ROOT);
+                    int score = 0;
+                    for (String s : stems) if (lower.contains(s)) score++;
+                    if (score == 0) continue;
+                    int i = 0;
+                    while (i < hits.size() && scores.get(i) >= score) i++;   // earlier messages win ties
+                    if (i >= limit) continue;
+                    int rt = r.getInt(4);
+                    Integer replyTo = r.wasNull() ? null : rt;
+                    hits.add(i, new Message(r.getInt(1), r.getString(2), r.getString(3), replyTo, r.getString(5), r.getString(6)));
+                    scores.add(i, score);
+                    if (hits.size() > limit) {
+                        hits.remove(limit);
+                        scores.remove(limit);
+                    }
+                }
+            }
         }
-        return hits.subList(0, Math.min(limit, hits.size()));
+        return hits;
     }
 
     @Override

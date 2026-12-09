@@ -97,8 +97,16 @@ final class Prompts {
         return head + ":\n" + m.text() + "\n";
     }
 
-    /** Keep the newest messages within the budgets; return how many older ones were dropped. */
+    /**
+     * Keep the newest messages within the budgets; return how many older ones were dropped.
+     * The newest message is always kept, so one that alone is over the budget is shortened
+     * (beginning and end kept) instead of sending it whole.
+     */
     static int trimToBudget(List<Message> msgs, int chars, int count) {
+        if (!msgs.isEmpty()) {
+            int last = msgs.size() - 1;
+            msgs.set(last, clip(msgs.get(last), chars));
+        }
         int total = 0, keepFrom = msgs.size();
         for (int i = msgs.size() - 1; i >= 0; i--) {
             int len = format(msgs.get(i)).length();
@@ -109,6 +117,18 @@ final class Prompts {
         int omitted = keepFrom;
         msgs.subList(0, keepFrom).clear();
         return omitted;
+    }
+
+    /** A message whose formatted size fits {@code chars}: two thirds from the start, one third from the end. */
+    static Message clip(Message m, int chars) {
+        int over = format(m).length() - chars;
+        if (over <= 0) return m;
+        String t = m.text();
+        int keep = Math.max(0, t.length() - over - 120);   // 120: room for the marker
+        String marker = "\n[… " + (t.length() - keep) + " caractere omise din mijloc …]\n";
+        int head = keep * 2 / 3;
+        String text = t.substring(0, head) + marker + t.substring(t.length() - (keep - head));
+        return new Message(m.seq(), m.author(), m.recipients(), m.replyTo(), m.status(), text);
     }
 
     private static String older(ChatStore store, long thread, int windowStart, String project, String question) throws Exception {
