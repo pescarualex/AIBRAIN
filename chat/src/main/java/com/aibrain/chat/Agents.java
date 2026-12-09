@@ -65,9 +65,43 @@ final class Agents {
         };
     }
 
-    static String bin(String env, String fallback) {
+    /**
+     * The CLI to run: the env override, else the first match on PATH, else the usual install
+     * places. An app started from the desktop menu does not get the shell's PATH (nvm, ~/.local/bin),
+     * so the common locations are searched too.
+     */
+    static String bin(String env, String name) {
         String v = System.getenv(env);
-        return v == null || v.isBlank() ? fallback : v;
+        if (v != null && !v.isBlank()) return v;
+        Path found = locate(name);
+        return found == null ? name : found.toString();
+    }
+
+    static Path locate(String name) {
+        List<Path> dirs = new ArrayList<>();
+        for (String d : System.getenv().getOrDefault("PATH", "").split(java.io.File.pathSeparator))
+            if (!d.isBlank()) dirs.add(Path.of(d));
+        Path home = Path.of(System.getProperty("user.home"));
+        dirs.add(home.resolve(".local/bin"));
+        dirs.add(home.resolve(".npm-global/bin"));
+        dirs.add(home.resolve(".bun/bin"));
+        dirs.add(home.resolve(".cargo/bin"));
+        Path nvm = home.resolve(".nvm/versions/node");
+        if (Files.isDirectory(nvm)) {
+            try (var versions = Files.list(nvm)) {
+                // Newest node version first.
+                versions.sorted(java.util.Comparator.reverseOrder()).forEach(v -> dirs.add(v.resolve("bin")));
+            } catch (Exception ignore) {
+                // unreadable: skip
+            }
+        }
+        dirs.add(Path.of("/usr/local/bin"));
+        dirs.add(Path.of("/usr/bin"));
+        for (Path d : dirs) {
+            Path p = d.resolve(name);
+            if (Files.isExecutable(p) && !Files.isDirectory(p)) return p;
+        }
+        return null;
     }
 
     static final class Claude implements Agent {
@@ -178,6 +212,16 @@ final class Agents {
     record Proc(int exit, String stdout, String stderr) {
         static Proc run(List<String> cmd, Path cwd, String stdin, Consumer<String> onLine) throws Exception {
             ProcessBuilder pb = new ProcessBuilder(cmd).directory(cwd.toFile());
+            // A CLI found outside PATH (e.g. under nvm) may need its own directory on PATH: `claude`
+            // starts with `#!/usr/bin/env node`, and node lives next to it.
+            Path exe = Path.of(cmd.get(0));
+            if (exe.isAbsolute() && exe.getParent() != null) {
+                String path = pb.environment().getOrDefault("PATH", "");
+                String dir = exe.toRealPath().getParent().toString();
+                String link = exe.getParent().toString();
+                pb.environment().put("PATH", link + java.io.File.pathSeparator + dir
+                    + (path.isEmpty() ? "" : java.io.File.pathSeparator + path));
+            }
             Process proc = pb.start();
             LIVE.add(proc);
             try {

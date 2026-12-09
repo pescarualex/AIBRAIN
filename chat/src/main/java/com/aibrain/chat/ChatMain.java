@@ -1,10 +1,7 @@
 package com.aibrain.chat;
 
-import com.aibrain.chat.Agents.Agent;
-import com.aibrain.chat.Agents.Result;
-import com.aibrain.chat.ChatStore.AgentState;
-import com.aibrain.chat.ChatStore.Message;
-import com.aibrain.memory.ChatBridge;
+import com.aibrain.chat.ChatEngine.Entry;
+import com.aibrain.chat.ChatEngine.Route;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -12,18 +9,11 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Line-based terminal chat between the user and the Claude Code / Codex CLIs, one
- * thread per project, stored in the AIBRAIN database.
+ * thread per project, stored in the AIBRAIN database. The chat itself is {@link ChatEngine}.
  *
  * <pre>
  *   @claude ...   only Claude Code answers
@@ -33,21 +23,13 @@ import java.util.regex.Pattern;
  */
 public final class ChatMain {
 
-    private static final Pattern ROUTE = Pattern.compile("^@(claude|codex|both)\\b[\\s,:]*(.*)$",
-        Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     private static final String RULE = "────────────────────────────────────────";
 
-    private final ChatStore store;
-    private final long thread;
-    private final String project;
-    private final Path root;
+    private final ChatEngine engine;
     private final PrintStream out;
 
-    ChatMain(ChatStore store, long thread, String project, Path root, PrintStream out) {
-        this.store = store;
-        this.thread = thread;
-        this.project = project;
-        this.root = root;
+    ChatMain(ChatEngine engine, PrintStream out) {
+        this.engine = engine;
         this.out = out;
     }
 
@@ -83,17 +65,12 @@ public final class ChatMain {
             }
         }
         if (migrateOnly) {
-            // ChatBridge.open() applies the core schema; ChatStore adds the chat tables.
-            try (ChatStore s = new ChatStore(ChatBridge.open())) {
-                out.println("chat schema v" + ChatStore.SCHEMA_VERSION + " ok: " + ChatBridge.dbPath());
-            }
+            Path db = ChatEngine.migrate();
+            out.println("chat schema v" + ChatStore.SCHEMA_VERSION + " ok: " + db);
             return;
         }
-        Path root = projectRoot(dir);
-        String project = ChatBridge.projectKey(root.toString());
-        try (ChatStore store = new ChatStore(ChatBridge.open())) {
-            long thread = store.thread(project, root.toString());
-            ChatMain chat = new ChatMain(store, thread, project, root, out);
+        try (ChatEngine engine = ChatEngine.open(dir)) {
+            ChatMain chat = new ChatMain(engine, out);
             if (historyOnly != null) {
                 chat.printHistory(historyOnly);
                 return;
@@ -117,17 +94,10 @@ public final class ChatMain {
           /help, /quit
           O linie terminată cu \\ continuă pe linia următoare.""";
 
-    /** The enclosing git work tree, so a chat opened from a subdirectory joins the project thread. */
-    static Path projectRoot(Path dir) throws Exception {
-        Path real = dir.toRealPath();
-        for (Path p = real; p != null; p = p.getParent())
-            if (Files.exists(p.resolve(".git"))) return p;
-        return real;
-    }
-
     void loop(boolean startNew, BufferedReader in) throws Exception {
-        int count = store.maxSeq(thread);
-        out.println("AIBRAIN chat · " + root.getFileName() + " (" + project + ") · " + count + " mesaje · /help");
+        int count = engine.count();
+        out.println("AIBRAIN chat · " + engine.root().getFileName() + " (" + engine.project() + ") · "
+            + count + " mesaje · /help");
         if (count > 0) printHistory(6);
         if (startNew) newSessions();
         StringBuilder pending = new StringBuilder();
@@ -148,14 +118,18 @@ public final class ChatMain {
                 if (!command(input)) break;
                 continue;
             }
-            Matcher m = ROUTE.matcher(input);
-            if (!m.matches() || m.group(2).isBlank()) {
+            Route route = ChatEngine.parse(input);
+            if (route == null) {
                 out.println("Alege cine răspunde: @claude, @codex sau @both, urmat de mesaj.");
                 continue;
             }
-            String target = m.group(1).toLowerCase(Locale.ROOT);
-            List<String> recipients = target.equals("both") ? List.of("claude", "codex") : List.of(target);
-            turn(recipients, m.group(2).strip());
+            engine.send(route, new ChatEngine.Listener() {
+                @Override public void sent(Entry m) {
+                    List<String> names = route.recipients().stream().map(ChatMain::display).toList();
+                    out.println("[#" + m.seq() + "] trimis către " + String.join(" și ", names) + " · aștept răspunsul…");
+                }
+                @Override public void reply(Entry r) { printReply(r); }
+            });
         }
     }
 
@@ -165,17 +139,7 @@ public final class ChatMain {
             case "/quit", "/exit", "/q" -> { return false; }
             case "/history" -> printHistory(parts.length > 1 ? Integer.parseInt(parts[1]) : 20);
             case "/new" -> newSessions();
-            case "/status" -> {
-                for (String a : List.of("claude", "codex")) {
-                    AgentState s = store.state(thread, a);
-                    if (s.sessionId() != null)
-                        out.println(a + ": sesiune " + s.sessionId() + ", istoric livrat până la #" + s.deliveredSeq());
-                    else if (s.deliveredSeq() > 0)
-                        out.println(a + ": sesiune nouă la următorul mesaj (după #" + s.deliveredSeq() + ")");
-                    else
-                        out.println(a + ": fără sesiune");
-                }
-            }
+            case "/status" -> engine.status().forEach(s -> out.println(s.describe()));
             case "/help" -> out.println(USAGE);
             default -> out.println("Comandă necunoscută. /help");
         }
@@ -183,23 +147,27 @@ public final class ChatMain {
     }
 
     void printHistory(int n) throws Exception {
-        for (Message m : store.last(thread, n)) printMessage(m);
+        for (Entry m : engine.last(n)) printMessage(m);
     }
 
     void newSessions() throws Exception {
-        int marker = store.newSessions(thread);
-        out.println("[#" + marker + "] — sesiune nouă — Claude și Codex pornesc sesiuni noi la următorul mesaj,"
+        Entry marker = engine.newSessions();
+        out.println("[#" + marker.seq() + "] — sesiune nouă — Claude și Codex pornesc sesiuni noi la următorul mesaj,"
             + " cu ultimele schimburi și memoria AIBRAIN a proiectului. Firul rămâne.");
     }
 
-    private void printMessage(Message m) {
-        if (m.author().equals(ChatStore.SYSTEM)) {
+    private void printMessage(Entry m) {
+        if (m.isSystem()) {
             out.println("[#" + m.seq() + "] " + m.text());
-        } else if (m.author().equals("user")) {
-            out.println("[#" + m.seq() + "] tu → @" + (m.recipients().contains(",") ? "both" : m.recipients()) + ": " + m.text());
+        } else if (m.isUser()) {
+            out.println("[#" + m.seq() + "] tu → @" + (m.isBoth() ? "both" : m.recipients()) + ": " + m.text());
         } else {
-            printReply(m.seq(), m.author(), m.replyTo(), m.ok(), m.text(), null);
+            printReply(m);
         }
+    }
+
+    static String display(String agent) {
+        return agent.equals("claude") ? "Claude" : "Codex";
     }
 
     /**
@@ -207,87 +175,14 @@ public final class ChatMain {
      * interleave. Headers: Claude on dark red, Codex on dark blue; errors in bold red on
      * the default background. Every style is reset at the end of its header or error.
      */
-    private synchronized void printReply(int seq, String agent, Integer replyTo, boolean ok, String text, String note) {
-        String name = agent.equals("claude") ? "Claude" : "Codex";
-        String header = " [#" + seq + "] " + name + (ok ? " · răspuns la #" : " · EȘUAT la #") + replyTo
-            + (note == null ? "" : " · " + note) + " ";
+    private synchronized void printReply(Entry r) {
+        String header = " [#" + r.seq() + "] " + display(r.author()) + (r.ok() ? " · răspuns la #" : " · EȘUAT la #")
+            + r.replyTo() + (r.note() == null ? "" : " · " + r.note()) + " ";
         StringBuilder b = new StringBuilder();
-        b.append(Style.header(agent, header)).append('\n');
-        b.append(ok ? text : Style.error("Eroare: " + text)).append('\n');
+        b.append(Style.header(r.author(), header)).append('\n');
+        b.append(r.ok() ? r.text() : Style.error("Eroare: " + r.text())).append('\n');
         b.append(RULE).append('\n');
         out.print(b);
         out.flush();
-    }
-
-    /**
-     * One user message to one or both agents. Every prompt is built before any agent
-     * starts, from messages older than this one, so {@code @both} agents get the same history.
-     */
-    void turn(List<String> recipients, String text) throws Exception {
-        int seq = store.append(thread, "user", String.join(",", recipients), null, "ok", text, null);
-        List<Runnable> tasks = new ArrayList<>();
-        for (String name : recipients) {
-            Agent agent = Agents.byName(name);
-            AgentState state = store.state(thread, name);
-            boolean fresh = state.sessionId() == null;
-            Prompts.Built built = Prompts.build(store, thread, name, project, root.toString(), seq, text,
-                recipients, fresh, state.deliveredSeq());
-            tasks.add(() -> runAgent(agent, seq, text, recipients, state, built));
-        }
-        List<String> names = recipients.stream().map(r -> r.equals("claude") ? "Claude" : "Codex").toList();
-        out.println("[#" + seq + "] trimis către " + String.join(" și ", names) + " · aștept răspunsul…");
-        if (tasks.size() == 1) {
-            tasks.get(0).run();
-            return;
-        }
-        ExecutorService pool = Executors.newFixedThreadPool(tasks.size());
-        try {
-            List<Future<?>> futures = new ArrayList<>();
-            for (Runnable t : tasks) futures.add(pool.submit(t));
-            for (Future<?> f : futures) f.get();
-        } finally {
-            pool.shutdownNow();
-        }
-    }
-
-    private void runAgent(Agent agent, int seq, String text, List<String> recipients, AgentState state, Prompts.Built built) {
-        String name = agent.name();
-        String note = null;
-        Result r;
-        try {
-            r = agent.run(state.sessionId(), built.text(), root, sid -> exclude(name, sid));
-            if (!r.ok() && r.sessionMissing()) {
-                // The CLI no longer knows the stored session: start a new one with a limited recent history.
-                note = "sesiune nouă (cea veche nu mai există)";
-                Prompts.Built again = Prompts.build(store, thread, name, project, root.toString(), seq, text,
-                    recipients, true, 0);
-                r = agent.run(null, again.text(), root, sid -> exclude(name, sid));
-            }
-        } catch (Exception e) {
-            r = new Result(false, null, null, String.valueOf(e.getMessage()), false);
-        }
-        try {
-            if (r.ok()) {
-                int reply = store.append(thread, name, "user", seq, "ok", r.text(), r.sessionId());
-                // Advance only after a successful turn: the session now holds everything up to #seq.
-                store.saveState(thread, name, r.sessionId(), seq);
-                printReply(reply, name, seq, true, r.text(), note);
-            } else {
-                int reply = store.append(thread, name, "user", seq, "error", r.error(), r.sessionId());
-                printReply(reply, name, seq, false, r.error(), note);
-            }
-        } catch (Exception e) {
-            printReply(0, name, seq, false, "nu am putut salva răspunsul: " + e.getMessage()
-                + (r.ok() ? "\n" + r.text() : ""), note);
-        }
-    }
-
-    /** Keep `ingest` from re-importing the CLI's native transcript (it holds the injected history). */
-    private void exclude(String agent, String sessionId) {
-        try {
-            store.excludeFromImport(agent.equals("codex") ? "codex:" + sessionId : sessionId);
-        } catch (Exception e) {
-            System.err.println("aibrain-chat: nu am putut exclude sesiunea " + sessionId + ": " + e.getMessage());
-        }
     }
 }

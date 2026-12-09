@@ -213,6 +213,16 @@ final class ChatStore implements AutoCloseable {
         return marker;
     }
 
+    synchronized List<ChatEngine.ThreadInfo> threads() throws SQLException {
+        List<ChatEngine.ThreadInfo> out = new ArrayList<>();
+        try (Statement st = c.createStatement(); ResultSet r = st.executeQuery(
+                "SELECT t.project,t.root,t.updated_at,(SELECT count(*) FROM chat_messages m WHERE m.thread_id=t.id) "
+                + "FROM chat_threads t ORDER BY t.updated_at DESC")) {
+            while (r.next()) out.add(new ChatEngine.ThreadInfo(r.getString(1), r.getString(2), r.getString(3), r.getInt(4)));
+        }
+        return out;
+    }
+
     synchronized void excludeFromImport(String sessionId) throws SQLException {
         com.aibrain.memory.ChatBridge.excludeSession(c, sessionId);
     }
