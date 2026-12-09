@@ -27,6 +27,9 @@ final class Prompts {
     static final int DELTA_CHARS = 24_000;
     static final int WINDOW_MESSAGES = 30;
     static final int WINDOW_CHARS = 16_000;
+    /** After /new: only the last exchanges, plus memory, so the new session starts light. */
+    static final int RESET_MESSAGES = 10;
+    static final int RESET_CHARS = 8_000;
     static final int OLDER_HITS = 4;
     static final int OLDER_CLIP = 600;
 
@@ -38,14 +41,18 @@ final class Prompts {
         List<Message> history = new ArrayList<>();
         int omitted = 0;
         String olderBlock = "";
+        // A new session asked for with /new: the state has no session but a delivered position (the marker).
+        boolean reset = fresh && deliveredSeq > 0;
         if (!fresh) {
             for (Message m : store.range(thread, deliveredSeq, userSeq))
-                if (m.ok() && !m.author().equals(agent)) history.add(m);
+                if (m.ok() && !m.author().equals(agent) && !m.author().equals(ChatStore.SYSTEM)) history.add(m);
             omitted = trimToBudget(history, DELTA_CHARS, Integer.MAX_VALUE);
         } else {
-            for (Message m : store.range(thread, 0, userSeq)) if (m.ok()) history.add(m);
-            omitted = trimToBudget(history, WINDOW_CHARS, WINDOW_MESSAGES);
-            if (omitted > 0) {
+            for (Message m : store.range(thread, 0, userSeq))
+                if (m.ok() && !m.author().equals(ChatStore.SYSTEM)) history.add(m);
+            omitted = reset ? trimToBudget(history, RESET_CHARS, RESET_MESSAGES)
+                            : trimToBudget(history, WINDOW_CHARS, WINDOW_MESSAGES);
+            if (omitted > 0 || reset) {
                 int windowStart = history.isEmpty() ? userSeq : history.get(0).seq();
                 olderBlock = older(store, thread, windowStart, project, userText);
             }
@@ -60,6 +67,10 @@ final class Prompts {
         b.append("Participants: user (the project architect, who chooses which agent answers each message), ")
          .append(agent).append(" (you) and ").append(other)
          .append(". Both agents can analyze and write code. Only your final answer is posted to the thread.\n");
+        if (reset)
+            b.append("The user started a new session for you (/new) after #").append(deliveredSeq)
+             .append(". The last exchanges and the project memory below tell you what has been worked on;")
+             .append(" open files or inspect sources when you need more detail.\n");
         if (history.isEmpty() && omitted == 0) {
             b.append(fresh ? "The thread has no earlier messages.\n" : "No new thread messages since your last turn.\n");
         } else {
@@ -159,7 +170,8 @@ final class Prompts {
 
     static List<String> terms(String text) {
         Set<String> out = new LinkedHashSet<>();
-        for (String w : text.toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}_-]+")) {
+        // Split on hyphens too: Romanian clitics ("cache-ul", "soluția-i") would otherwise hide the word.
+        for (String w : text.toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}_]+")) {
             if (w.length() > 2 && !STOP.contains(w)) out.add(w);
             if (out.size() == 12) break;
         }

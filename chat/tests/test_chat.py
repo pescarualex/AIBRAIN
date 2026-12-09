@@ -184,6 +184,50 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(self.sql("SELECT project FROM chat_threads"), [(project_key(self.proj),)])
         self.assertEqual({c["cwd"] for c in self.calls()}, {str(self.proj)})
 
+    def test_new_command_starts_fresh_sessions_with_recent_exchanges_and_memory(self):
+        self.chat("@claude propune o soluție pentru cache", "@codex verifică soluția lui Claude")
+        old_claude, old_codex = self.state("claude")[0], self.state("codex")[0]
+        thread = self.sql("SELECT id FROM chat_threads")[0][0]
+        with closing(sqlite3.connect(self.db)) as c:
+            for seq in range(5, 25):
+                c.execute("INSERT INTO chat_messages(thread_id,seq,author,recipients,status,text,created_at) "
+                          "VALUES(?,?,?,?,?,?,?)", (thread, seq, "user", "claude", "ok", f"umplutură {seq}", "2026-12-01"))
+            c.execute("INSERT INTO sessions(id,source,project,title,ended_at,msg_count) VALUES(?,?,?,?,?,1)",
+                      ("old-session", "claude_code", project_key(self.proj), "Sesiune veche", "2026-11-01"))
+            c.execute("INSERT INTO messages(session_id,seq,role,ts,text) VALUES(?,?,?,?,?)",
+                      ("old-session", 0, "user", "2026-11-01", "cache LRU ales anterior pentru proiect"))
+            c.commit()
+        out = self.chat("/new", "/status", "@claude continuă cu cache-ul", "/history 3")
+        self.assertIn("[#25] — sesiune nouă —", out)
+        self.assertIn("claude: sesiune nouă la următorul mesaj (după #25)", out)
+        call = self.calls()[-1]
+        self.assertIn("--session-id", call["argv"])
+        self.assertNotIn(old_claude, call["argv"])
+        prompt = call["stdin"]
+        self.assertIn("The user started a new session for you (/new) after #25", prompt)
+        self.assertIn("older message(s) omitted for length", prompt)
+        self.assertEqual(prompt.count("umplutură"), 10)          # last exchanges only
+        self.assertNotIn("sesiune nouă —", prompt.split("<history>")[1])  # marker is not history
+        self.assertIn("<memory>", prompt)                       # AIBRAIN project memory
+        self.assertIn("old-session", prompt)
+        self.assertIn("<older-thread>", prompt)                 # matching older thread messages
+        self.assertIn("SOLUȚIA-ALFA", prompt)
+        self.assertNotEqual(self.state("claude")[0], old_claude)
+        self.assertEqual(self.state("claude")[1], 26)
+        self.assertEqual(self.state("codex"), (None, 25))        # Codex resets at its next turn
+        self.assertNotEqual(old_codex, None)
+        # After the fresh turn Claude resumes its new session with deltas again.
+        self.chat("@claude și acum?")
+        self.assertIn("--resume", self.calls()[-1]["argv"])
+
+    def test_new_flag_at_startup(self):
+        self.chat("@both salut")
+        self.chat("@codex din nou", cmd=["java", "-jar", str(CHAT_JAR), "--new"])
+        call = self.calls()[-1]
+        self.assertEqual(call["argv"][:2], ["exec", "--json"])   # fresh, not `exec resume`
+        self.assertIn("started a new session for you (/new) after #4", call["stdin"])
+        self.assertIn("#1 user → claude,codex", call["stdin"])
+
     def test_invalid_session_starts_fresh_with_recent_history(self):
         self.chat("@claude propune o soluție")
         old = self.state("claude")[0]

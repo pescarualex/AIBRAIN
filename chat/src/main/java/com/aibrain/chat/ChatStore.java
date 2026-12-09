@@ -23,6 +23,10 @@ final class ChatStore implements AutoCloseable {
 
     static final int SCHEMA_VERSION = 1;
 
+    /** Author of thread markers such as "new session"; shown in the thread, never sent as history. */
+    static final String SYSTEM = "system";
+    static final List<String> AGENTS = List.of("claude", "codex");
+
     static final String[] SCHEMA = {
         """
         CREATE TABLE IF NOT EXISTS chat_threads(
@@ -198,6 +202,17 @@ final class ChatStore implements AutoCloseable {
         }
     }
 
+    /**
+     * Start new CLI sessions for both agents at their next turn, keeping the thread. A marker
+     * is posted; each agent's state becomes "no session, delivered up to the marker", which
+     * Prompts reads as a requested reset (last exchanges + memory) rather than a first turn.
+     */
+    synchronized int newSessions(long thread) throws SQLException {
+        int marker = append(thread, SYSTEM, "", null, "ok", "— sesiune nouă —", null);
+        for (String agent : AGENTS) saveState(thread, agent, null, marker);
+        return marker;
+    }
+
     synchronized void excludeFromImport(String sessionId) throws SQLException {
         com.aibrain.memory.ChatBridge.excludeSession(c, sessionId);
     }
@@ -211,10 +226,11 @@ final class ChatStore implements AutoCloseable {
         List<Message> hits = new ArrayList<>();
         List<Integer> scores = new ArrayList<>();
         for (Message m : older) {
-            if (!m.ok()) continue;
+            if (!m.ok() || m.author().equals(SYSTEM)) continue;
             String lower = m.text().toLowerCase(java.util.Locale.ROOT);
             int score = 0;
-            for (String t : terms) if (lower.contains(t)) score++;
+            // Crude stem: drop a short inflection ending, so "soluția" also finds "soluție".
+            for (String t : terms) if (lower.contains(t.length() > 5 ? t.substring(0, t.length() - 2) : t)) score++;
             if (score == 0) continue;
             int i = 0;
             while (i < hits.size() && scores.get(i) >= score) i++;

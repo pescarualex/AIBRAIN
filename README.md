@@ -116,8 +116,15 @@ Each answer, including both answers of an `@both` turn, is printed as one whole 
 @claude <message>   only Claude Code answers
 @codex <message>    only Codex answers
 @both <message>     both answer in parallel, from the same history
+/new                new CLI sessions for both agents; the thread stays (also: dual-cli --new)
 /history [N]  /status  /help  /quit      (a line ending in \ continues on the next line)
 ```
+
+`/new` posts a "new session" marker and makes Claude and Codex start new CLI sessions on their next
+turn. The new session gets the last 10 exchanges (up to 8,000 characters), the older thread messages
+that match your message, and the project's AIBRAIN memory (`relevant-context`), so the agent knows
+what has been worked on without bringing the whole old session along. After that first turn it
+resumes the new session with deltas as usual.
 
 Every message and final answer is posted to the thread, so `@codex verifică soluția lui Claude`
 gives Codex Claude's earlier answer even if Codex was not called then.

@@ -54,7 +54,7 @@ public final class ChatMain {
     public static void main(String[] args) throws Exception {
         PrintStream out = new PrintStream(System.out, true, StandardCharsets.UTF_8);
         Path dir = Path.of("").toAbsolutePath();
-        boolean migrateOnly = false;
+        boolean migrateOnly = false, newSessions = false;
         Integer historyOnly = null;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -70,6 +70,7 @@ public final class ChatMain {
                     }
                 }
                 case "--migrate" -> migrateOnly = true;
+                case "--new" -> newSessions = true;
                 case "--history" -> historyOnly = Integer.parseInt(args[++i]);
                 case "-h", "--help" -> {
                     out.println(USAGE);
@@ -97,18 +98,20 @@ public final class ChatMain {
                 chat.printHistory(historyOnly);
                 return;
             }
-            chat.loop(new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8)));
+            chat.loop(newSessions, new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8)));
         }
     }
 
     static final String USAGE = """
-        dual-cli [--project PATH] [--history N] [--migrate]
+        dual-cli [--project PATH] [--new] [--history N] [--migrate]
 
           Pornește chatul pentru proiectul (repo-ul git) din directorul curent,
           sau din PATH cu --project.
           @claude <mesaj>   răspunde doar Claude Code
           @codex <mesaj>    răspunde doar Codex
           @both <mesaj>     răspund amândoi, în paralel, din același istoric
+          /new              sesiuni noi pentru Claude și Codex (firul rămâne; primesc
+                            ultimele schimburi și memoria AIBRAIN); la pornire: --new
           /history [N]      ultimele N mesaje (implicit 20)
           /status           sesiunile agenților și poziția istoricului livrat
           /help, /quit
@@ -122,10 +125,11 @@ public final class ChatMain {
         return real;
     }
 
-    void loop(BufferedReader in) throws Exception {
+    void loop(boolean startNew, BufferedReader in) throws Exception {
         int count = store.maxSeq(thread);
         out.println("AIBRAIN chat · " + root.getFileName() + " (" + project + ") · " + count + " mesaje · /help");
         if (count > 0) printHistory(6);
+        if (startNew) newSessions();
         StringBuilder pending = new StringBuilder();
         while (true) {
             out.print(pending.length() == 0 ? "> " : "… ");
@@ -160,11 +164,16 @@ public final class ChatMain {
         switch (parts[0]) {
             case "/quit", "/exit", "/q" -> { return false; }
             case "/history" -> printHistory(parts.length > 1 ? Integer.parseInt(parts[1]) : 20);
+            case "/new" -> newSessions();
             case "/status" -> {
                 for (String a : List.of("claude", "codex")) {
                     AgentState s = store.state(thread, a);
-                    out.println(a + ": " + (s.sessionId() == null ? "fără sesiune" : "sesiune " + s.sessionId())
-                        + ", istoric livrat până la #" + s.deliveredSeq());
+                    if (s.sessionId() != null)
+                        out.println(a + ": sesiune " + s.sessionId() + ", istoric livrat până la #" + s.deliveredSeq());
+                    else if (s.deliveredSeq() > 0)
+                        out.println(a + ": sesiune nouă la următorul mesaj (după #" + s.deliveredSeq() + ")");
+                    else
+                        out.println(a + ": fără sesiune");
                 }
             }
             case "/help" -> out.println(USAGE);
@@ -177,8 +186,16 @@ public final class ChatMain {
         for (Message m : store.last(thread, n)) printMessage(m);
     }
 
+    void newSessions() throws Exception {
+        int marker = store.newSessions(thread);
+        out.println("[#" + marker + "] — sesiune nouă — Claude și Codex pornesc sesiuni noi la următorul mesaj,"
+            + " cu ultimele schimburi și memoria AIBRAIN a proiectului. Firul rămâne.");
+    }
+
     private void printMessage(Message m) {
-        if (m.author().equals("user")) {
+        if (m.author().equals(ChatStore.SYSTEM)) {
+            out.println("[#" + m.seq() + "] " + m.text());
+        } else if (m.author().equals("user")) {
             out.println("[#" + m.seq() + "] tu → @" + (m.recipients().contains(",") ? "both" : m.recipients()) + ": " + m.text());
         } else {
             printReply(m.seq(), m.author(), m.replyTo(), m.ok(), m.text(), null);
