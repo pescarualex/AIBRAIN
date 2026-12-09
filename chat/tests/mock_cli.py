@@ -7,7 +7,8 @@ It speaks the same structured output as the real CLIs (Claude: one JSON result;
 Codex: JSONL events plus -o FILE), keeps sessions in $MOCK_STATE, rejects unknown
 resumed ids with the real error text, writes native transcripts under $HOME in the
 format AIBRAIN's ingest reads, and logs every call to $MOCK_LOG.
-Knobs: MOCK_FAIL_<AGENT>=1 fails the turn, MOCK_DELAY_<AGENT>=seconds delays it.
+Knobs: MOCK_FAIL_<AGENT>=1 fails the turn, MOCK_DELAY_<AGENT>=seconds delays it,
+MOCK_EMPTY_<AGENT>=1 ends the turn normally with an empty answer.
 """
 import json
 import os
@@ -40,6 +41,8 @@ def new_message():
 
 
 def reply_text():
+    if os.environ.get(f"MOCK_EMPTY_{agent.upper()}") == "1":
+        return ""
     msg = new_message()
     text = f"{agent} răspunde la: {msg}"
     if "propune" in msg:

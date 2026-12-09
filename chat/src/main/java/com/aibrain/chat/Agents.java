@@ -63,6 +63,9 @@ final class Agents {
      * Outcome of one CLI run. {@code sessionMissing} means the CLI rejected the resumed
      * session id before doing any work, so retrying with a fresh session is safe.
      */
+    /** Stored for a turn that ended normally without text, so the thread shows it was answered. */
+    static final String EMPTY = "(răspuns gol)";
+
     record Result(boolean ok, String sessionId, String text, String error, boolean sessionMissing, Usage usage) {
         Result(boolean ok, String sessionId, String text, String error, boolean sessionMissing) {
             this(ok, sessionId, text, error, sessionMissing, null);
@@ -178,11 +181,12 @@ final class Agents {
             String text = result.path("result").asText("");
             boolean error = result.path("is_error").asBoolean(false)
                 || !result.path("subtype").asText("success").equals("success");
-            if (error || text.isBlank()) {
+            if (error) {
                 return new Result(false, returned, null, text.isBlank()
                     ? "Claude a terminat fără răspuns (" + result.path("subtype").asText("?") + ")" : text, false);
             }
-            return new Result(true, returned, text.strip(), null, false, claudeUsage(result, rate[0]));
+            // A successful turn with no text (e.g. "don't answer") is still a turn: the session saw the history.
+            return new Result(true, returned, text.isBlank() ? EMPTY : text.strip(), null, false, claudeUsage(result, rate[0]));
         }
     }
 
@@ -322,6 +326,7 @@ final class Agents {
                 cmd.add("-");
                 String[] thread = {sessionId};
                 String[] lastMessage = {null};
+                boolean[] completed = {false};
                 List<String> errors = new ArrayList<>();
                 Proc p = Proc.run(cmd, cwd, prompt, line -> {
                     JsonNode n;
@@ -340,6 +345,7 @@ final class Agents {
                             if ("agent_message".equals(item.path("type").asText()))
                                 lastMessage[0] = item.path("text").asText("");
                         }
+                        case "turn.completed" -> completed[0] = true;
                         case "turn.failed" -> errors.add(n.path("error").path("message").asText(n.toString()));
                         case "error" -> errors.add(n.path("message").asText(n.toString()));
                         default -> {}
@@ -351,12 +357,14 @@ final class Agents {
                 }
                 String text = Files.exists(last) ? Files.readString(last, StandardCharsets.UTF_8) : "";
                 if (text.isBlank() && lastMessage[0] != null) text = lastMessage[0];
-                if (p.exit() != 0 || !errors.isEmpty() || text.isBlank()) {
+                // A completed turn with an empty message (e.g. "don't answer") is still a turn.
+                boolean emptyTurn = text.isBlank() && completed[0] && p.exit() == 0 && errors.isEmpty();
+                if (p.exit() != 0 || !errors.isEmpty() || (text.isBlank() && !emptyTurn)) {
                     String why = !errors.isEmpty() ? String.join("; ", errors)
                         : "exit " + p.exit() + ": " + tail(grep(all, "rror"));
                     return new Result(false, thread[0], null, why, false);
                 }
-                return new Result(true, thread[0], text.strip(), null, false, codexUsage(thread[0]));
+                return new Result(true, thread[0], emptyTurn ? EMPTY : text.strip(), null, false, codexUsage(thread[0]));
             } finally {
                 Files.deleteIfExists(last);
             }

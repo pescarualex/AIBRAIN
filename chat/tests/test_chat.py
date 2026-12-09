@@ -44,7 +44,8 @@ class ChatTest(unittest.TestCase):
         self.env = dict(os.environ, HOME=str(self.home), AIBRAIN_DB=str(self.db), MOCK_LOG=str(self.log),
                         MOCK_STATE=str(self.tmp / "state"),
                         AIBRAIN_CHAT_CLAUDE_BIN=str(bins / "claude"), AIBRAIN_CHAT_CODEX_BIN=str(bins / "codex"))
-        for k in ("MOCK_FAIL_CLAUDE", "MOCK_FAIL_CODEX", "MOCK_DELAY_CLAUDE", "MOCK_DELAY_CODEX"):
+        for k in ("MOCK_FAIL_CLAUDE", "MOCK_FAIL_CODEX", "MOCK_DELAY_CLAUDE", "MOCK_DELAY_CODEX",
+                  "MOCK_EMPTY_CLAUDE", "MOCK_EMPTY_CODEX"):
             self.env.pop(k, None)
 
     def tearDown(self):
@@ -289,6 +290,15 @@ class ChatTest(unittest.TestCase):
         out = self.chat("/new", "@claude patru", "/status")
         self.assertRegex(out, r"Claude · claude-mock-5 · context [\d,]+k / 1M \(\d+%\) · sesiune: 1 tur")
         self.assertEqual(self.sql("SELECT count(*) FROM chat_agent_usage")[0][0], 2)
+
+    def test_empty_answer_is_a_turn_not_a_failure(self):
+        out = self.chat("@both nu răspundeți nimic", MOCK_EMPTY_CLAUDE="1", MOCK_EMPTY_CODEX="1")
+        self.assertIn("Claude · răspuns la #1", out)
+        self.assertIn("Codex · răspuns la #1", out)
+        self.assertNotIn("EȘUAT", out)
+        self.assertIn("(răspuns gol)", out)
+        self.assertEqual(self.state("claude")[1], 1)
+        self.assertEqual(self.state("codex")[1], 1)
 
     def test_bad_command_does_not_end_the_chat(self):
         out = self.chat("/history abc", "@claude încă aici?")
