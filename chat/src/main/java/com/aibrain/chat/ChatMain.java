@@ -53,7 +53,14 @@ public final class ChatMain {
                 }
                 case "--migrate" -> migrateOnly = true;
                 case "--new" -> newSessions = true;
-                case "--history" -> historyOnly = Integer.parseInt(args[++i]);
+                case "--history" -> {
+                    historyOnly = i + 1 < args.length ? count(args[i + 1], -1) : -1;
+                    if (historyOnly < 0) {
+                        System.err.println("--history cere un număr pozitiv\n" + USAGE);
+                        System.exit(2);
+                    }
+                    i++;
+                }
                 case "-h", "--help" -> {
                     out.println(USAGE);
                     return;
@@ -114,22 +121,39 @@ public final class ChatMain {
             String input = pending.toString().strip();
             pending.setLength(0);
             if (input.isEmpty()) continue;
-            if (input.startsWith("/")) {
-                if (!command(input)) break;
-                continue;
+            // One bad command or a database error must not end the chat.
+            try {
+                if (!handle(input)) break;
+            } catch (Exception e) {
+                out.println(Style.error("Eroare: " + e.getMessage()));
             }
-            Route route = ChatEngine.parse(input);
-            if (route == null) {
-                out.println("Alege cine răspunde: @claude, @codex sau @both, urmat de mesaj.");
-                continue;
+        }
+    }
+
+    /** One line of input; false ends the chat. */
+    private boolean handle(String input) throws Exception {
+        if (input.startsWith("/")) return command(input);
+        Route route = ChatEngine.parse(input);
+        if (route == null) {
+            out.println("Alege cine răspunde: @claude, @codex sau @both, urmat de mesaj.");
+            return true;
+        }
+        engine.send(route, new ChatEngine.Listener() {
+            @Override public void sent(Entry m) {
+                List<String> names = route.recipients().stream().map(ChatMain::display).toList();
+                out.println("[#" + m.seq() + "] trimis către " + String.join(" și ", names) + " · aștept răspunsul…");
             }
-            engine.send(route, new ChatEngine.Listener() {
-                @Override public void sent(Entry m) {
-                    List<String> names = route.recipients().stream().map(ChatMain::display).toList();
-                    out.println("[#" + m.seq() + "] trimis către " + String.join(" și ", names) + " · aștept răspunsul…");
-                }
-                @Override public void reply(Entry r) { printReply(r); }
-            });
+            @Override public void reply(Entry r) { printReply(r); }
+        });
+        return true;
+    }
+
+    static int count(String s, int fallback) {
+        try {
+            int n = Integer.parseInt(s.strip());
+            return n > 0 ? n : fallback;
+        } catch (NumberFormatException e) {
+            return fallback;
         }
     }
 
@@ -137,7 +161,7 @@ public final class ChatMain {
         String[] parts = input.split("\\s+");
         switch (parts[0]) {
             case "/quit", "/exit", "/q" -> { return false; }
-            case "/history" -> printHistory(parts.length > 1 ? Integer.parseInt(parts[1]) : 20);
+            case "/history" -> printHistory(parts.length > 1 ? count(parts[1], 20) : 20);
             case "/new" -> newSessions();
             case "/status" -> engine.status().forEach(s -> out.println(s.describe()));
             case "/help" -> out.println(USAGE);

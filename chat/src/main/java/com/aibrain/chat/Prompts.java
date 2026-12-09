@@ -1,16 +1,13 @@
 package com.aibrain.chat;
 
 import com.aibrain.chat.ChatStore.Message;
+import com.aibrain.memory.ChatBridge;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Builds the text sent to an agent for one turn.
@@ -134,29 +131,15 @@ final class Prompts {
     }
 
     /**
-     * Reuse the core {@code relevant-context} command (lexical only: fast, no Ollama
-     * dependency). Runs in a child JVM from this same jar; failures are ignored.
+     * Reuse the core {@code relevant-context} retrieval (lexical only: fast, no Ollama
+     * dependency), in this process; failures are ignored.
      */
     static String relevantContext(String project, String question) {
         if ("off".equalsIgnoreCase(System.getenv("AIBRAIN_CHAT_RELEVANT"))) return "";
-        String q = String.join(" ", terms(question));
-        if (q.isBlank()) return "";
+        List<String> words = terms(question);
+        if (words.isEmpty()) return "";
         try {
-            String java = ProcessHandle.current().info().command().orElse("java");
-            List<String> cmd = new ArrayList<>(List.of(java, "-cp", System.getProperty("java.class.path"),
-                "com.aibrain.memory.Main", "relevant-context"));
-            cmd.addAll(List.of(q.split(" ")));
-            cmd.addAll(List.of("--project", project, "--lexical-only", "--max-chars", "2400", "--limit", "4"));
-            Process p = new ProcessBuilder(cmd).redirectError(ProcessBuilder.Redirect.DISCARD).start();
-            p.getOutputStream().close();
-            String out;
-            try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-                out = r.lines().reduce("", (a, l) -> a + l + "\n");
-            }
-            if (!p.waitFor(20, TimeUnit.SECONDS) || p.exitValue() != 0) {
-                p.destroy();
-                return "";
-            }
+            String out = ChatBridge.relevantContext(project, words, 2400, 4);
             // An empty result list adds nothing.
             return out.contains("\"results\":[]") ? "" : out;
         } catch (Exception e) {

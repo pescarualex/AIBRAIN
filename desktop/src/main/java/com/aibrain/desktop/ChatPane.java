@@ -14,6 +14,7 @@ import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
+import javafx.scene.input.ScrollEvent;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
@@ -47,6 +48,7 @@ import java.util.regex.Pattern;
 final class ChatPane extends BorderPane {
 
     private static final int INITIAL_HISTORY = 200;
+    private static final double WHEEL_FACTOR = 2.5;
 
     private final HostServices host;
     private final ExecutorService db = Executors.newSingleThreadExecutor(daemon("aibrain-chat-db"));
@@ -112,6 +114,13 @@ final class ChatPane extends BorderPane {
             }
         });
         setCenter(web);
+        // WebView scrolls one wheel notch by ~40 px, which feels slow with 17 px text; scroll further.
+        web.addEventFilter(ScrollEvent.SCROLL, e -> {
+            if (e.getDeltaY() != 0 && !e.isControlDown() && pageReady) {
+                page.executeScript("window.scrollBy(0," + Math.round(-e.getDeltaY() * WHEEL_FACTOR) + ")");
+                e.consume();
+            }
+        });
 
         input.setPromptText("@claude, @codex sau @both, apoi mesajul…");
         input.setWrapText(true);
@@ -134,7 +143,9 @@ final class ChatPane extends BorderPane {
         send.setGraphic(arrow());
         send.setTooltip(new Tooltip("Trimite (Enter)"));
         send.getStyleClass().add("send");
-        send.setOnAction(e -> submit());
+        send.setOnAction(e -> {
+            if (busy) ChatEngine.cancel(); else submit();
+        });
         HBox.setHgrow(input, Priority.ALWAYS);
         HBox box = new HBox(10, input, send);
         box.setAlignment(Pos.BOTTOM_RIGHT);
@@ -191,6 +202,13 @@ final class ChatPane extends BorderPane {
         l.setGraphic(new Circle(4, Color.web(color)));
         l.setMinWidth(Region.USE_PREF_SIZE);
         return l;
+    }
+
+    private static SVGPath stopIcon() {
+        SVGPath p = new SVGPath();
+        p.setContent("M7 7h10v10H7z");
+        p.getStyleClass().add("icon-stop");
+        return p;
     }
 
     private static SVGPath arrow() {
@@ -313,18 +331,21 @@ final class ChatPane extends BorderPane {
         background(() -> {
             if (previous != null) previous.close();
             ChatEngine e = ChatEngine.open(dir);
-            return new Opened(e, e.last(INITIAL_HISTORY), e.count());
+            List<Entry> entries = e.last(INITIAL_HISTORY);
+            int count = e.count();
+            // Markdown for up to 200 answers: render here, off the UI thread.
+            StringBuilder html = new StringBuilder();
+            if (count > entries.size())
+                html.append("<div class=\"marker\"><span>").append(count - entries.size())
+                    .append(" mesaje mai vechi nu sunt afișate</span></div>");
+            for (Entry m : entries) html.append(ChatHtml.entry(m));
+            if (entries.isEmpty())
+                html.append("<div class=\"empty\" id=\"empty\">Fir nou pentru ").append(ChatHtml.escape(e.root().toString()))
+                    .append(".<br>Scrie @claude, @codex sau @both și primul mesaj.</div>");
+            return new Opened(e, html.toString());
         }, o -> {
             engine = o.engine();
-            StringBuilder html = new StringBuilder();
-            if (o.count() > o.entries().size())
-                html.append("<div class=\"marker\">").append(o.count() - o.entries().size())
-                    .append(" mesaje mai vechi nu sunt afișate</div>");
-            for (Entry e : o.entries()) html.append(ChatHtml.entry(e));
-            if (o.entries().isEmpty())
-                html.append("<div class=\"empty\" id=\"empty\">Fir nou pentru ").append(ChatHtml.escape(o.engine().root().toString()))
-                    .append(".<br>Scrie @claude, @codex sau @both și primul mesaj.</div>");
-            script("clearLog(" + ChatHtml.js(html.toString()) + ");window.scrollTo(0,document.body.scrollHeight)");
+            script("clearLog(" + ChatHtml.js(o.html()) + ");window.scrollTo(0,document.body.scrollHeight)");
             setEnabled(true);
             refreshStatus();
             loadProjects(false);
@@ -332,12 +353,16 @@ final class ChatPane extends BorderPane {
         });
     }
 
-    private record Opened(ChatEngine engine, List<Entry> entries, int count) {}
+    private record Opened(ChatEngine engine, String html) {}
 
     // ---- sending ----
 
     private void submit() {
-        if (busy || engine == null) return;
+        if (engine == null) return;
+        if (busy) {
+            warn("Agenții lucrează încă. Mesajul rămâne aici; îl poți trimite după răspuns sau după Oprește.");
+            return;
+        }
         String raw = input.getText().strip();
         if (raw.isEmpty()) return;
         Route r = ChatEngine.parse(raw);
@@ -404,15 +429,19 @@ final class ChatPane extends BorderPane {
         });
     }
 
+    /** While agents work, the send button stops them and the box stays open for the next message. */
     private void setBusy(boolean on) {
         busy = on;
-        setEnabled(!on);
+        send.setGraphic(on ? stopIcon() : arrow());
+        send.setTooltip(new Tooltip(on ? "Oprește agenții" : "Trimite (Enter)"));
+        if (on) send.getStyleClass().add("stop"); else send.getStyleClass().remove("stop");
+        setEnabled(engine != null);
     }
 
     private void setEnabled(boolean on) {
         input.setDisable(!on);
         send.setDisable(!on);
-        newSession.setDisable(!on);
+        newSession.setDisable(!on || busy);
         projects.setDisable(busy);
         openProject.setDisable(busy);
     }

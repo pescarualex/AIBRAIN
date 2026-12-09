@@ -258,6 +258,20 @@ class ChatTest(unittest.TestCase):
         self.assertIn("claude (answer to #1)", retry["stdin"])
         self.assertNotIn("simulated Codex failure", retry["stdin"])  # failures are not history
 
+    def test_timeout_stops_a_cli_that_is_still_running(self):
+        import time
+        start = time.monotonic()
+        out = self.chat("@both salut", AIBRAIN_CHAT_TIMEOUT_SEC="1", MOCK_DELAY_CLAUDE="30")
+        self.assertLess(time.monotonic() - start, 20, "the 1 s limit must stop the 30 s CLI")
+        self.assertIn("Claude · EȘUAT la #1", out)
+        self.assertIn("timeout după 1 s", out)
+        self.assertIn("Codex · răspuns la #1", out)
+        self.assertIsNone(self.state("claude"), "a stopped turn does not advance the agent")
+
+    def test_bad_command_does_not_end_the_chat(self):
+        out = self.chat("/history abc", "@claude încă aici?")
+        self.assertIn("Claude · răspuns la #1", out)
+
     def test_missing_route_is_not_sent(self):
         out = self.chat("salut fără destinatar")
         self.assertIn("@claude, @codex sau @both", out)

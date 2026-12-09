@@ -121,7 +121,9 @@ final class ChatHtml {
         .pending .head { align-items:center; margin-top:5px; }
         .dots i { display:inline-block; width:6px; height:6px; border-radius:50%; margin-right:4px; }
         .claude .dots i { background:#E0656F; } .codex .dots i { background:#5B8EF0; }
-        .dots i:nth-child(2) { opacity:.6; } .dots i:nth-child(3) { opacity:.3; }
+        .dots i { opacity:.25; animation:pulse 1.2s ease-in-out infinite; }
+        .dots i:nth-child(2) { animation-delay:.2s; } .dots i:nth-child(3) { animation-delay:.4s; }
+        @keyframes pulse { 0%,80%,100% { opacity:.25; } 40% { opacity:1; } }
         .md { overflow-wrap:anywhere; }
         .md > :first-child { margin-top:0; } .md > :last-child { margin-bottom:0; }
         .md p, .md ul, .md ol { margin:0 0 12px; } .md li { margin:4px 0; } .md ul, .md ol { padding-left:24px; }
@@ -129,7 +131,7 @@ final class ChatHtml {
         .md h1 { font-size:22px; } .md h2 { font-size:20px; } .md h3 { font-size:18px; } .md h4 { font-size:17px; }
         .md code { font:14.5px/1.6 "JetBrains Mono","Fira Code","DejaVu Sans Mono",monospace; }
         .md :not(pre) > code { background:#1A1E27; padding:2px 6px; border-radius:5px; }
-        .code { background:var(--code); border:1px solid var(--line); border-radius:12px; overflow:hidden; margin:0 0 14px; }
+        .code { background:var(--code); border:1px solid var(--line); border-radius:12px; margin:0 0 14px; }
         .code-head { display:flex; align-items:center; justify-content:space-between; padding:4px 8px 4px 14px;
                      border-bottom:1px solid #1E222C; color:var(--dim); font-size:13px; }
         .code pre { margin:0; padding:14px 16px; overflow-x:auto; color:#D6D9E0; }

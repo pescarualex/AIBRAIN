@@ -35,9 +35,25 @@ final class Agents {
 
     /** Processes still running, so Ctrl-C does not leave agents working in the background. */
     static final Set<Process> LIVE = ConcurrentHashMap.newKeySet();
+    /** Processes stopped on purpose (cancel or timeout), with the reason shown in the thread. */
+    private static final java.util.Map<Process, String> STOPPED = new ConcurrentHashMap<>();
 
     static {
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> LIVE.forEach(Process::destroy)));
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> LIVE.forEach(Agents::kill)));
+    }
+
+    /** Stop a CLI and everything it started (node, MCP servers, commands the agent runs). */
+    static void kill(Process p) {
+        p.descendants().forEach(ProcessHandle::destroy);
+        p.destroy();
+    }
+
+    /** Stop every running agent turn; each ends as a failed answer saying it was stopped. */
+    static void cancelAll() {
+        for (Process p : LIVE) {
+            STOPPED.put(p, "oprit de utilizator");
+            kill(p);
+        }
     }
 
     /**
@@ -224,6 +240,23 @@ final class Agents {
             }
             Process proc = pb.start();
             LIVE.add(proc);
+            // The limit must hold while the CLI is still writing, so a watchdog stops it.
+            long timeout = timeoutSeconds();
+            Thread watchdog = null;
+            if (timeout > 0) {
+                watchdog = new Thread(() -> {
+                    try {
+                        if (!proc.waitFor(timeout, TimeUnit.SECONDS)) {
+                            STOPPED.put(proc, "timeout după " + timeout + " s");
+                            kill(proc);
+                        }
+                    } catch (InterruptedException ignore) {
+                        // the turn finished
+                    }
+                }, "aibrain-chat-timeout");
+                watchdog.setDaemon(true);
+                watchdog.start();
+            }
             try {
                 StringBuilder err = new StringBuilder();
                 Thread errReader = new Thread(() -> {
@@ -258,20 +291,18 @@ final class Agents {
                         onLine.accept(l);
                     }
                 }
-                long timeout = timeoutSeconds();
-                boolean done = true;
-                if (timeout > 0) done = proc.waitFor(timeout, TimeUnit.SECONDS);
-                else proc.waitFor();
-                if (!done) {
-                    proc.destroy();
-                    throw new IllegalStateException("timeout după " + timeout + " s");
-                }
+                proc.waitFor();
+                String stopped = STOPPED.remove(proc);
+                if (stopped != null) throw new IllegalStateException(stopped);
                 errReader.join(2000);
                 String e;
                 synchronized (err) { e = err.toString(); }
                 return new Proc(proc.exitValue(), out.toString(), e);
             } finally {
                 LIVE.remove(proc);
+                STOPPED.remove(proc);
+                if (watchdog != null) watchdog.interrupt();
+                if (proc.isAlive()) kill(proc);   // interrupted or failed while reading: leave nothing running
             }
         }
     }

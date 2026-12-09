@@ -15,6 +15,11 @@ final class RelevantContext {
     private record Candidate(String kind,String date,String title,String text,String session,Integer seq,double score,String origin) {}
 
     static void run(String[] args) throws Exception {
+        System.out.println(json(args));
+    }
+
+    /** The JSON packet {@code relevant-context} prints; args as on the command line, args[0] the command. */
+    static String json(String[] args) throws Exception {
         List<String> words=new ArrayList<>();String project="";int limit=5,budget=2400;boolean semantic=true;
         for(int i=1;i<args.length;i++) {
             String a=args[i];
@@ -69,7 +74,7 @@ final class RelevantContext {
         out.put("truncated",ranked.size()>items.size());
         String result=JSON.writeValueAsString(out);
         if(result.length()>budget) throw new IllegalArgumentException("Character budget too small for result metadata");
-        System.out.println(result);
+        return result;
     }
     private static void addMemories(Connection c,String question,String project,List<Candidate> out)throws Exception {
         String terms=terms(question);if(terms.isBlank())return;

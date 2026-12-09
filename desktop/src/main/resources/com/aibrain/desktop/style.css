@@ -286,3 +286,5 @@
 }
 .send .icon { -fx-stroke: #16120A; -fx-stroke-width: 2.2; -fx-fill: transparent; }
 .send:disabled { -fx-opacity: .45; }
+.send.stop { -fx-background-color: #2A2F3B; }
+.send .icon-stop { -fx-fill: #E8EAF0; }

@@ -42,6 +42,13 @@ public class ChatPaneSnapshot extends Application {
         // Leave a half-typed draft in the box, to show the live recipient tag in the snapshot.
         String draft = System.getProperty("snap.draft");
         if (i == 7 && draft != null) ((TextArea) scene.getRoot().lookup(".text-area")).setText(draft.replace('_', ' '));
+        // While waiting: the "working" dots must animate (their opacity changes between ticks).
+        if (i >= 5 && i <= 7 && pane.isBusy()) {
+            var web = (javafx.scene.web.WebView) scene.getRoot().lookup(".web-view");
+            System.out.println("dots t" + i + ": " + web.getEngine().executeScript(
+                "Array.from(document.querySelectorAll('.pending .dots i')).slice(0,3)"
+                + ".map(function(d){return getComputedStyle(d).opacity.slice(0,4)}).join(' ')"));
+        }
         // Wait for the answers, then a short settle for layout.
         if (i >= 8 && !pane.isBusy() || i > 120) {
             if (i < 200 && System.getProperty("snap.done") == null) {

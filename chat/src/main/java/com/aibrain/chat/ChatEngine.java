@@ -144,6 +144,14 @@ public final class ChatEngine implements AutoCloseable {
         return entry(store.range(thread, marker - 1, marker + 1).get(0), null);
     }
 
+    /**
+     * Stop the agents of the running turn (and anything they started). Their answers are
+     * stored as failed, so the delivered position does not move and nothing is lost.
+     */
+    public static void cancel() {
+        Agents.cancelAll();
+    }
+
     public List<AgentStatus> status() throws Exception {
         List<AgentStatus> out = new ArrayList<>();
         for (String a : AGENTS) {

@@ -38,5 +38,19 @@ public final class ChatBridge {
         }
     }
 
+    /**
+     * The core {@code relevant-context} packet, lexical only (fast, no Ollama), computed in
+     * this process. A child JVM is not an option: in the packaged desktop app the current
+     * command is the app's own launcher and the bundled runtime has no {@code java}.
+     */
+    public static String relevantContext(String project, java.util.List<String> words, int maxChars, int limit)
+            throws Exception {
+        java.util.List<String> args = new java.util.ArrayList<>(java.util.List.of("relevant-context"));
+        args.addAll(words);
+        args.addAll(java.util.List.of("--project", project, "--lexical-only",
+            "--max-chars", String.valueOf(maxChars), "--limit", String.valueOf(limit)));
+        return RelevantContext.json(args.toArray(String[]::new));
+    }
+
     private ChatBridge() {}
 }
