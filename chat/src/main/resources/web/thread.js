@@ -38,7 +38,7 @@ var AIBRAIN = (function () {
     // An undo line (from any screen): the answer it undid shows it too.
     nodes.forEach(function (n) {
       var r = n.getAttribute && n.getAttribute('data-reverts');
-      if (r) markReverted(log, r);
+      if (r) r.split(' ').forEach(function (s) { markReverted(log, s); });
     });
     return true;
   }
@@ -96,6 +96,9 @@ var AIBRAIN = (function () {
       btn.classList.add('reverted');
       btn.textContent = btn.textContent.replace(/ \u26a0$/, '') + ' · anulate';
     }
+    // Nothing left to undo there.
+    var gone = m ? m.querySelectorAll('.revert-btn, .rewind-btn') : [];
+    for (var i = 0; i < gone.length; i++) gone[i].remove();
     var box = find(log, 'd-' + seq);
     var head = box && box.querySelector('.diff-head');
     if (head) head.innerHTML = '<span class="dim">Modificările acestui tur au fost anulate.</span>';

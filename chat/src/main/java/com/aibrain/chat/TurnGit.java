@@ -197,6 +197,15 @@ final class TurnGit {
         return apply.exit() == 0 ? null : "anularea a eșuat: " + apply.text().strip();
     }
 
+    /** Apply a turn's diff again (forward), only when it fits cleanly; null when done, else why not. */
+    static String apply(Path root, byte[] diff) throws Exception {
+        if (diff.length == 0) return null;
+        Out check = out(raw(root, null, diff, "apply", "--check", "-"));
+        if (check.exit() != 0) return check.text().strip();
+        Out apply = out(raw(root, null, diff, "apply", "-"));
+        return apply.exit() == 0 ? null : apply.text().strip();
+    }
+
     static Out git(Path root, Map<String, String> env, String stdin, String... args) throws Exception {
         return out(raw(root, env, stdin == null ? null : stdin.getBytes(StandardCharsets.UTF_8), args));
     }

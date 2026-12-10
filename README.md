@@ -255,6 +255,10 @@ too. "Anulează modificările" applies the saved diff in reverse, only if those 
 since; a system line records it, every open screen marks the answer as undone, and the agents get
 it with their next message. "Cere review lui Codex/Claude" puts in the message box a review request
 for that answer, with the path of the turn's saved diff; edit it or send it as is.
+"↺ Revino înainte de #N" (next to the changes of an answer to #N) goes back to the project as it was
+before #N: the changes of that turn and of every later one not undone yet are undone, newest first.
+If one cannot be undone (its files changed since), the ones already undone are put back and nothing
+changes; otherwise one line names them all and every screen marks them.
 
 **Notifications.** On HTTPS (`--https` or the desktop's Telefon toggle) the 🔔 button in the header
 turns on notifications on that device: one per answer, "Claude a terminat · Simbo" with the start of

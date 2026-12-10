@@ -912,6 +912,60 @@ public final class ChatEngine implements AutoCloseable {
         return new Entry(marker, ChatStore.SYSTEM, REVERT, null, true, text, null);
     }
 
+    /** A rewind: its line in the thread and the answers whose changes it undid. */
+    public record Rewind(Entry marker, List<Integer> reverted) {}
+
+    /**
+     * Back to the project as it was before message #{@code before}: the changes of every later turn
+     * not undone yet are undone, newest first. When one cannot be undone (its files changed since),
+     * the ones already undone are put back and nothing changes. One line in the thread records it.
+     */
+    public Rewind rewind(int before) throws Exception {
+        if (!projectRuns(workdir).isEmpty())
+            throw new BusyException("Așteaptă să termine agenții (de pe toate firele proiectului) înainte de a reveni.");
+        Map<Integer, Changes> all = store.changes(thread, before, Integer.MAX_VALUE);
+        List<Integer> seqs = new ArrayList<>();
+        for (Map.Entry<Integer, Changes> e : all.entrySet()) if (!e.getValue().reverted()) seqs.add(e.getKey());
+        seqs.sort(java.util.Comparator.reverseOrder());
+        if (seqs.isEmpty()) throw new IllegalStateException("nicio modificare de anulat după #" + before);
+        // Every diff first: a missing one stops it before any file changes.
+        Map<Integer, byte[]> diffs = new HashMap<>();
+        for (int s : seqs) diffs.put(s, diffOf(s, saved(s, all.get(s))));
+        List<Integer> undone = new ArrayList<>();
+        for (int s : seqs) {
+            byte[] d = diffs.get(s);
+            String why = d.length == 0 ? null : TurnGit.revert(workdir, d);   // empty: only big files, nothing to undo
+            if (why == null) {
+                undone.add(s);
+                continue;
+            }
+            List<Integer> stuck = new ArrayList<>();
+            for (int i = undone.size() - 1; i >= 0; i--)
+                if (TurnGit.apply(workdir, diffs.get(undone.get(i))) != null) stuck.add(undone.get(i));
+            throw new IllegalStateException("nu pot anula modificările răspunsului #" + s + ": " + why
+                + (stuck.isEmpty() ? (undone.isEmpty() ? "" : "\nCele anulate deja au fost puse la loc; proiectul a rămas cum era.")
+                    : "\nATENȚIE: nu am putut pune la loc modificările răspunsurilor " + refs(stuck) + "; verifică proiectul."));
+        }
+        java.util.Set<String> big = new java.util.TreeSet<>();
+        for (int s : undone) big.addAll(all.get(s).big());
+        List<Integer> asc = new ArrayList<>(undone);
+        java.util.Collections.sort(asc);
+        String text = "Utilizatorul a revenit la starea proiectului de dinainte de #" + before
+            + ": a anulat, de la cel mai nou, modificările răspunsurilor " + refs(asc)
+            + (big.isEmpty() ? "." : "; fișierele mari, neincluse în diff, au rămas: " + String.join(", ", big) + ".");
+        int marker = store.atomically(() -> {
+            for (int s : asc) store.markReverted(thread, s);
+            return store.append(thread, ChatStore.SYSTEM, REVERT, null, "ok", text, null);
+        });
+        return new Rewind(new Entry(marker, ChatStore.SYSTEM, REVERT, null, true, text, null), asc);
+    }
+
+    private static String refs(List<Integer> seqs) {
+        List<String> out = new ArrayList<>();
+        for (int s : seqs) out.add("#" + s);
+        return String.join(", ", out);
+    }
+
     /** Recipients of a revert marker: a system line the agents get as history (others they do not). */
     static final String REVERT = "revert";
 

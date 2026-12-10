@@ -592,6 +592,58 @@ class WebTest(unittest.TestCase):
         self.assertIn("<<<<<<<", (Path(workdir) / "README.md").read_text())
         self.assertNotIn("<<<<<<<", (self.proj / "README.md").read_text())
 
+    def test_rewind_to_before_a_message(self):
+        """↺ Revino: every later turn's changes are undone, newest first; a stuck one undoes nothing."""
+        def git(*args):
+            r = subprocess.run(["git", *args], cwd=self.proj, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        shutil.rmtree(self.proj / ".git")
+        git("init", "-q"); git("config", "user.email", "t@example.com"); git("config", "user.name", "t")
+        (self.proj / "README.md").write_text("proiect\n")
+        git("add", "-A"); git("commit", "-qm", "start")
+        self.chat("@claude salut")
+        self.serve(MOCK_EDIT_CLAUDE="README.md", MOCK_EDIT_CODEX="B.txt")
+        self.login()
+        root = str(self.proj)
+        asked, replies, states = [], [], []
+        for text in ("@claude unu", "@claude doi", "@claude trei", "@claude patru"):
+            states.append((self.proj / "README.md").read_text())
+            status, body = self.post_json("/api/send", {"root": root, "text": text})
+            self.assertEqual(status, 200, body)
+            entries = self.wait_idle(root, body["seq"])
+            asked.append(body["seq"])
+            replies.append(next(e for e in entries if e.get("replyTo") == body["seq"]))
+        self.assertIn(f'class="act rewind-btn" data-seq="{asked[1]}"', replies[1]["html"])
+        self.assertIn(f"↺ Revino înainte de #{asked[1]}", replies[1]["html"])
+        # The last one undone on its own: the rewind skips it.
+        self.assertEqual(self.post_json("/api/revert", {"root": root, "seq": replies[3]["seq"]})[0], 200)
+        status, body = self.post_json("/api/rewind", {"root": root, "seq": asked[1]})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["reverted"], [replies[1]["seq"], replies[2]["seq"]])
+        self.assertEqual((self.proj / "README.md").read_text(), states[1])
+        marker = self.get_json(f"/api/thread?root={root}&after={body['seq'] - 1}")["entries"][0]
+        self.assertIn(f'data-reverts="{replies[1]["seq"]} {replies[2]["seq"]}"', marker["html"])
+        self.assertIn(f"de dinainte de #{asked[1]}", marker["html"])
+        reverted = dict(self.sql("SELECT seq, reverted FROM chat_changes"))
+        self.assertEqual([reverted[r["seq"]] for r in replies], [0, 1, 1, 1])
+        status, body = self.post_json("/api/rewind", {"root": root, "seq": asked[1]})
+        self.assertEqual(status, 409)
+        self.assertIn("nicio modificare de anulat", body["error"])
+        # Two more turns (README by Claude, B.txt by Codex); the user then edits Claude's line.
+        status, c5 = self.post_json("/api/send", {"root": root, "text": "@claude cinci"})
+        self.wait_idle(root, c5["seq"])
+        status, c6 = self.post_json("/api/send", {"root": root, "text": "@codex șase"})
+        self.wait_idle(root, c6["seq"])
+        b_txt = (self.proj / "B.txt").read_text()
+        readme = (self.proj / "README.md").read_text().replace("cinci", "CINCI de mână")
+        (self.proj / "README.md").write_text(readme)
+        status, body = self.post_json("/api/rewind", {"root": root, "seq": c5["seq"]})
+        self.assertEqual(status, 409)
+        self.assertIn("puse la loc", body["error"])
+        self.assertEqual((self.proj / "B.txt").read_text(), b_txt)          # Codex's turn is back
+        self.assertEqual((self.proj / "README.md").read_text(), readme)
+        self.assertEqual(self.sql("SELECT count(*) FROM chat_changes WHERE seq > ? AND reverted=1", c5["seq"]), [(0,)])
+
     def test_plan_from_the_page(self):
         """A plan message is tagged; its answer has "Aprobă planul", which writes the approval."""
         self.chat("@claude salut")

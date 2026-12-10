@@ -242,6 +242,17 @@ log.addEventListener('click', async (ev) => {
     } catch (e) { showHint(e.message, true); } finally { b.disabled = false; }
     return;
   }
+  if (b.classList.contains('rewind-btn')) {
+    if (!confirm('Revin la starea proiectului de dinainte de #' + seq + '?\n\nSe anulează, de la cel mai nou, modificările'
+      + ' tuturor turelor de după. Dacă una nu se poate anula, nu se schimbă nimic.')) return;
+    b.disabled = true;
+    try {
+      const r = await api('/api/rewind', { root: S.root, topic: S.topic, seq });
+      r.reverted.forEach((s) => AIBRAIN.markReverted(log, s));
+      showHint('Proiectul a revenit la starea de dinainte de #' + seq + '.', false);
+    } catch (e) { showHint(e.message, true); b.disabled = false; }
+    return;
+  }
   if (b.classList.contains('revert-btn')) {
     if (!confirm('Anulez în proiect modificările făcute de răspunsul #' + seq + '?')) return;
     b.disabled = true;

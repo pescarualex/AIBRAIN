@@ -405,6 +405,7 @@ public final class ChatServer {
                 case "POST /api/new" -> newSessions(x);
                 case "POST /api/stop" -> stop(x);
                 case "POST /api/unqueue" -> unqueue(x);
+                case "POST /api/rewind" -> rewind(x);
                 case "GET /api/diff" -> diff(x);
                 case "POST /api/topic" -> newTopic(x);
                 case "GET /api/branch" -> branch(x);
@@ -765,6 +766,24 @@ public final class ChatServer {
         log.println("[web] modificările turului #" + seq + " anulate · " + p.engine.root().getFileName());
         ObjectNode o = M.createObjectNode();
         o.put("seq", marker.seq());
+        json(x, 200, o);
+    }
+
+    /** Back to the project as it was before a message: {seq: the line, reverted: [answers]}. */
+    private void rewind(HttpExchange x) throws Exception {
+        JsonNode body = body(x);
+        Project p = project(body.path("root").asText(null), body.path("topic").asText(""));
+        ChatEngine.Rewind r;
+        try {
+            r = p.engine.rewind(body.path("seq").asInt());
+        } catch (ChatEngine.BusyException | IllegalStateException e) {
+            throw new BadRequest(409, e.getMessage());
+        }
+        log.println("[web] revenire înainte de #" + body.path("seq").asInt() + " · " + r.reverted());
+        ObjectNode o = M.createObjectNode();
+        o.put("seq", r.marker().seq());
+        ArrayNode a = o.putArray("reverted");
+        for (int s : r.reverted()) a.add(s);
         json(x, 200, o);
     }
 

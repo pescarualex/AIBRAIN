@@ -454,6 +454,7 @@ final class ChatPane extends BorderPane {
         }
         public void diff(String seq) { showDiff(Integer.parseInt(seq)); }
         public void revert(String seq) { revertTurn(Integer.parseInt(seq)); }
+        public void rewind(String seq) { rewindTo(Integer.parseInt(seq)); }
         /** "✕ Scoate" on a message waiting in the queue. */
         public void unqueue(String id) {
             ChatEngine e = engine;
@@ -475,6 +476,35 @@ final class ChatPane extends BorderPane {
             if (m == null || m.changes() == null) throw new IllegalStateException("răspunsul #" + seq + " nu are modificări înregistrate");
             return ChatHtml.diff(seq, e.diff(seq), m.changes());
         }, html -> script("showDiff(" + seq + "," + ChatHtml.js(html) + ")"));
+    }
+
+    /** "↺ Revino înainte de #N": the changes of every later turn are undone, newest first. */
+    private void rewindTo(int seq) {
+        ChatEngine e = engine;
+        if (e == null) return;
+        Alert ask = new Alert(Alert.AlertType.CONFIRMATION,
+            "Se anulează, de la cel mai nou, modificările tuturor turelor de după #" + seq + ". "
+            + "Dacă una nu se poate anula (fișierele ei s-au schimbat între timp), nu se schimbă nimic.",
+            ButtonType.CANCEL, ButtonType.OK);
+        ask.setHeaderText("Revii la starea proiectului de dinainte de #" + seq + "?");
+        ask.initOwner(getScene().getWindow());
+        if (ask.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK) return;
+        db.submit(() -> {
+            try {
+                ChatEngine.Rewind r = e.rewind(seq);
+                Platform.runLater(() -> {
+                    for (int s : r.reverted()) script("reverted(" + s + ")");
+                    show(r.marker(), true);
+                });
+            } catch (Exception ex) {
+                Platform.runLater(() -> {
+                    Alert a = new Alert(Alert.AlertType.WARNING, ex.getMessage(), ButtonType.OK);
+                    a.setHeaderText("Proiectul nu a revenit");
+                    a.initOwner(getScene().getWindow());
+                    a.showAndWait();
+                });
+            }
+        });
     }
 
     private void revertTurn(int seq) {

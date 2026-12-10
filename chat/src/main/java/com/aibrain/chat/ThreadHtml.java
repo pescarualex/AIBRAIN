@@ -64,8 +64,16 @@ public final class ThreadHtml {
             // An undo line names the answer it undid: every screen that receives it marks that answer.
             String reverts = "";
             if (ChatEngine.REVERT.equals(e.recipients())) {
-                java.util.regex.Matcher m = java.util.regex.Pattern.compile("#(\\d+)").matcher(e.text());
-                if (m.find()) reverts = " data-reverts=\"" + m.group(1) + "\"";
+                // One answer ("…răspunsul #N"), or several after a rewind ("…răspunsurilor #a, #b").
+                String t = e.text();
+                int many = t.indexOf("răspunsurilor ");
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("#(\\d+)").matcher(many < 0 ? t : t.substring(many));
+                List<String> seqs = new ArrayList<>();
+                while (m.find()) {
+                    seqs.add(m.group(1));
+                    if (many < 0) break;
+                }
+                if (!seqs.isEmpty()) reverts = " data-reverts=\"" + String.join(" ", seqs) + "\"";
             }
             return "<div class=\"marker\" id=\"m" + e.seq() + "\"" + reverts + "><span>#" + e.seq() + " · " + escape(e.text())
                 + "</span></div>";
@@ -150,6 +158,11 @@ public final class ThreadHtml {
              .append(e.seq()).append("\"").append(ch.overlap()
                  ? " title=\"Celălalt agent a lucrat în același timp: diff-ul poate include și modificările lui.\"" : "")
              .append(">").append(escape(label)).append(ch.overlap() ? " ⚠" : "").append("</button>");
+            // Back to before the question: this turn's changes and every later turn's are undone.
+            if (!ch.reverted() && e.replyTo() != null)
+                b.append("<button class=\"act rewind-btn\" data-seq=\"").append(e.replyTo())
+                 .append("\" title=\"Anulează, de la cel mai nou, modificările acestui tur și ale tuturor turelor de după\">↺ Revino înainte de #")
+                 .append(e.replyTo()).append("</button>");
         }
         if (e.ok()) {
             String other = agent.equals("claude") ? "codex" : "claude";
@@ -438,6 +451,7 @@ public final class ThreadHtml {
         .act:hover { color:#fff; background:#1E2330; }
         .act.diff-btn { color:#9FC79A; } .act.diff-btn.reverted { color:var(--dim); text-decoration:line-through; }
         .act.revert-btn { color:#FFB4B4; border-color:#5A2E2E; }
+        .act.rewind-btn { color:#E6B8FF; border-color:#46305A; }
         .diff-box { margin-top:10px; border:1px solid var(--line); border-radius:10px; background:var(--code); overflow:hidden; }
         .diff-head { display:flex; flex-wrap:wrap; align-items:center; gap:10px; justify-content:flex-end; padding:8px 10px;
                      border-bottom:1px solid var(--line); font-size:13px; }

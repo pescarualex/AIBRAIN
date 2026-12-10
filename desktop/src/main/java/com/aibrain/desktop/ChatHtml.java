@@ -136,6 +136,7 @@ final class ChatHtml {
           }
           else if (b.classList.contains('revert-btn')) app.revert(b.getAttribute('data-seq'));
           else if (b.classList.contains('unqueue')) app.unqueue(b.getAttribute('data-id'));
+          else if (b.classList.contains('rewind-btn')) app.rewind(b.getAttribute('data-seq'));
         });
         function showDiff(seq, html) {
           var log = document.getElementById('log');
