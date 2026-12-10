@@ -3,7 +3,7 @@
 # chat/aibrain-chat in the MAIN checkout of this repository (never a temporary
 # worktree), so it keeps using that checkout's build after merges and rebuilds.
 #
-#   chat/install.sh [--bin-dir DIR] [--checkout DIR] [--name NAME] [--build] [--web-service [--unit-dir DIR]]
+#   chat/install.sh [--bin-dir DIR] [--checkout DIR] [--name NAME] [--build] [--web-service [--https] [--unit-dir DIR]]
 #
 #   --bin-dir   where to put the command (default: ~/.local/bin)
 #   --checkout  repository checkout to use (default: the main checkout)
@@ -12,6 +12,7 @@
 #   --web-service  also write the systemd user service aibrain-web (the web chat for the
 #               phone, on Tailscale only) into --unit-dir (default: ~/.config/systemd/user);
 #               it is not started: see the printed commands
+#   --https     the service runs behind `tailscale serve` (HTTPS, installable app on the phone)
 set -eu
 
 here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
@@ -20,6 +21,7 @@ name="dual-cli"
 checkout=""
 build=0
 web=0
+https=""
 unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -28,8 +30,9 @@ while [ $# -gt 0 ]; do
         --name) name="$2"; shift 2 ;;
         --build) build=1; shift ;;
         --web-service) web=1; shift ;;
+        --https) https=" --https"; shift ;;
         --unit-dir) unit_dir="$2"; shift 2 ;;
-        -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
         *) echo "install.sh: argument necunoscut: $1" >&2; exit 2 ;;
     esac
 done
@@ -71,7 +74,7 @@ Description=AIBRAIN web chat (telefon, prin Tailscale)
 After=network-online.target
 
 [Service]
-ExecStart=$target --serve --bind tailscale
+ExecStart=$target --serve${https:- --bind tailscale}
 Environment=PATH=$PATH
 Restart=on-failure
 RestartSec=15

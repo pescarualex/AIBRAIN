@@ -36,9 +36,9 @@ public final class ChatMain {
     public static void main(String[] args) throws Exception {
         PrintStream out = new PrintStream(System.out, true, StandardCharsets.UTF_8);
         Path dir = Path.of("").toAbsolutePath();
-        boolean migrateOnly = false, newSessions = false, serve = false, newToken = false;
+        boolean migrateOnly = false, newSessions = false, serve = false, newToken = false, https = false;
         Integer historyOnly = null;
-        String bind = null;
+        String bind = null, publicUrl = null;
         int port = ChatServer.DEFAULT_PORT;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -56,6 +56,14 @@ public final class ChatMain {
                 case "--migrate" -> migrateOnly = true;
                 case "--serve" -> serve = true;
                 case "--new-token" -> newToken = true;
+                case "--https" -> https = true;
+                case "--url" -> {
+                    if (i + 1 == args.length || !args[i + 1].matches("https?://\\S+")) {
+                        System.err.println("--url cere o adresă http(s)://…\n" + USAGE);
+                        System.exit(2);
+                    }
+                    publicUrl = args[++i];
+                }
                 case "--bind" -> {
                     if (i + 1 == args.length) {
                         System.err.println("Lipsește adresa după --bind\n" + USAGE);
@@ -91,7 +99,7 @@ public final class ChatMain {
             }
         }
         if (serve) {
-            ChatServer.serve(bind, port, newToken, out);
+            ChatServer.serve(bind, port, newToken, https, publicUrl, out);
             return;
         }
         if (migrateOnly) {
@@ -111,7 +119,7 @@ public final class ChatMain {
 
     static final String USAGE = """
         dual-cli [--project PATH] [--new] [--history N] [--migrate]
-        dual-cli --serve [--bind tailscale|lan|ADRESĂ] [--port N] [--new-token]
+        dual-cli --serve [--https] [--bind tailscale|lan|ADRESĂ] [--port N] [--url URL] [--new-token]
 
           Pornește chatul pentru proiectul (repo-ul git) din directorul curent,
           sau din PATH cu --project.
@@ -127,7 +135,9 @@ public final class ChatMain {
 
           --serve           chatul în browser (telefon), pentru toate proiectele cu fir;
                             ascultă pe Tailscale (tailscale0) sau, fără el, doar local;
-                            linkul cu token și codul QR apar la pornire (port implicit 8765)""";
+                            linkul cu token și codul QR apar la pornire (port implicit 8765)
+          --https           în spatele `tailscale serve` (HTTPS pe numele MagicDNS, se poate
+                            instala ca aplicație pe telefon): ascultă doar local""";
 
     void loop(boolean startNew, BufferedReader in) throws Exception {
         int count = engine.count();

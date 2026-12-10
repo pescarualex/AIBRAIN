@@ -84,21 +84,41 @@ public final class ChatServer {
     private final byte[] token;
     private final Map<String, Project> projects = new ConcurrentHashMap<>();
     private final PrintStream log;
+    /** Reached through HTTPS (tailscale serve): the cookie is marked Secure. */
+    private final boolean secure;
 
-    ChatServer(String token, PrintStream log) {
+    ChatServer(String token, PrintStream log, boolean secure) {
         this.token = token.getBytes(StandardCharsets.UTF_8);
         this.log = log;
+        this.secure = secure;
     }
 
     // ---------------------------------------------------------------- start
 
-    /** {@code bind}: an address, "lan", "tailscale", or null for Tailscale else localhost. */
-    public static void serve(String bind, int port, boolean newToken, PrintStream out) throws Exception {
+    /**
+     * {@code bind}: an address, "lan", "tailscale", or null for Tailscale else localhost.
+     * {@code https}: behind {@code tailscale serve} (HTTPS with a real certificate on the MagicDNS
+     * name, which the phone can install as an app): listen on localhost only, link to that name.
+     * {@code publicUrl}: the address the phone uses, when it is not this server's own.
+     */
+    public static void serve(String bind, int port, boolean newToken, boolean https, String publicUrl,
+                             PrintStream out) throws Exception {
         ChatEngine.migrate();
         Path tokenFile = tokenFile();
         String token = token(tokenFile, newToken);
+        String base = publicUrl == null ? null : publicUrl.replaceAll("/+$", "");
+        if (https) {
+            if (bind == null) bind = "127.0.0.1";
+            if (base == null) {
+                String name = tailscaleName();
+                if (name == null)
+                    throw new IllegalArgumentException("nu am aflat numele MagicDNS al acestui PC (tailscale status); "
+                        + "Tailscale e pornit, cu MagicDNS activat?");
+                base = "https://" + name;
+            }
+        }
         InetAddress addr = address(bind);
-        ChatServer server = new ChatServer(token, out);
+        ChatServer server = new ChatServer(token, out, base != null && base.startsWith("https://"));
         HttpServer http = HttpServer.create(new InetSocketAddress(addr, port), 0);
         http.createContext("/", server::handle);
         http.setExecutor(Executors.newFixedThreadPool(16, r -> {
@@ -113,9 +133,17 @@ public final class ChatServer {
         http.start();
 
         String host = addr.getHostAddress();
-        String url = "http://" + host + ":" + http.getAddress().getPort() + "/login?t=" + token;
-        out.println("AIBRAIN web chat · ascult pe " + host + ":" + http.getAddress().getPort());
-        if (addr.isLoopbackAddress()) {
+        int bound = http.getAddress().getPort();
+        String url = (base != null ? base : "http://" + host + ":" + bound) + "/login?t=" + token;
+        out.println("AIBRAIN web chat · ascult pe " + host + ":" + bound);
+        if (https) {
+            out.println("HTTPS prin tailscale serve: " + base + " (doar în rețeaua ta Tailscale).");
+            if (!servesPort(bound)) {
+                out.println("Atenție: tailscale serve nu trimite încă la portul " + bound + ". Rulează o dată:");
+                out.println("  sudo tailscale serve --bg " + bound);
+            }
+            out.println("Pe telefon, din Chrome: meniu → Instalează aplicația.");
+        } else if (addr.isLoopbackAddress()) {
             out.println("Doar pe acest calculator (localhost): nu am găsit interfața Tailscale (tailscale0).");
             out.println("Pentru telefon: instalează Tailscale pe PC și pe telefon, apoi repornește serverul.");
         } else if (isTailscale(addr)) {
@@ -135,6 +163,45 @@ public final class ChatServer {
         }
         out.println("Tokenul e în " + tokenFile + " · un token nou: --new-token · oprire: Ctrl+C");
         Thread.currentThread().join();
+    }
+
+    private static String tailscaleBin() {
+        String b = System.getenv("AIBRAIN_TAILSCALE_BIN");
+        return b == null || b.isBlank() ? "tailscale" : b;
+    }
+
+    /** Output of a short tailscale command, or null when it is missing or fails. */
+    private static String tailscale(String... args) {
+        try {
+            List<String> cmd = new ArrayList<>();
+            cmd.add(tailscaleBin());
+            cmd.addAll(List.of(args));
+            Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+            p.getOutputStream().close();
+            byte[] out = p.getInputStream().readAllBytes();
+            if (!p.waitFor(10, TimeUnit.SECONDS) || p.exitValue() != 0) return null;
+            return new String(out, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** This machine's MagicDNS name ("pc.tailnet.ts.net"), or null. */
+    static String tailscaleName() {
+        String json = tailscale("status", "--json");
+        if (json == null) return null;
+        try {
+            String name = M.readTree(json).path("Self").path("DNSName").asText("").replaceAll("\\.$", "");
+            return name.isBlank() ? null : name;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Whether {@code tailscale serve} forwards to this port on localhost. */
+    static boolean servesPort(int port) {
+        String status = tailscale("serve", "status");
+        return status != null && (status.contains("127.0.0.1:" + port) || status.contains("localhost:" + port));
     }
 
     static Path tokenFile() {
@@ -224,6 +291,10 @@ public final class ChatServer {
             if (path.equals("/login") && method.equals("GET")) { login(x); return; }
             if (path.equals("/manifest.webmanifest")) { resource(x, "manifest.webmanifest", "application/manifest+json"); return; }
             if (path.equals("/icon.svg")) { resource(x, "icon.svg", "image/svg+xml"); return; }
+            if (path.equals("/icon-192.png") || path.equals("/icon-512.png")) {
+                send(x, 200, "image/png", bytes(path.substring(1)));
+                return;
+            }
             if (!authorized(x)) {
                 if (path.startsWith("/api/")) json(x, 401, error("neautentificat: deschide linkul cu token afișat de server"));
                 else html(x, 401, NO_TOKEN);
@@ -280,7 +351,8 @@ public final class ChatServer {
         }
         // The token leaves the address bar at once; the cookie carries it from now on.
         x.getResponseHeaders().add("Set-Cookie", COOKIE + "=" + t
-            + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" + TimeUnit.DAYS.toSeconds(365));
+            + "; Path=/; HttpOnly; SameSite=Strict" + (secure ? "; Secure" : "")
+            + "; Max-Age=" + TimeUnit.DAYS.toSeconds(365));
         x.getResponseHeaders().add("Location", "/");
         security(x);
         x.sendResponseHeaders(303, -1);
@@ -563,6 +635,19 @@ public final class ChatServer {
     }
 
     private static final Map<String, String> RESOURCES = new ConcurrentHashMap<>();
+
+    private static final Map<String, byte[]> BINARY = new ConcurrentHashMap<>();
+
+    private static byte[] bytes(String name) throws IOException {
+        byte[] cached = BINARY.get(name);
+        if (cached != null) return cached;
+        try (InputStream in = ChatServer.class.getResourceAsStream("/web/" + name)) {
+            if (in == null) throw new IOException("lipsește resursa web/" + name);
+            byte[] b = in.readAllBytes();
+            BINARY.put(name, b);
+            return b;
+        }
+    }
 
     private static String text(String name) throws IOException {
         String cached = RESOURCES.get(name);

@@ -193,11 +193,18 @@ Chat tab, project picker, `@claude`/`@codex`/`@both` chips, Stop, `/new`, the Co
 by long polling). It can be added to the home screen.
 
 ```
-dual-cli --serve                       # Tailscale interface (tailscale0) if present, else localhost only
+dual-cli --serve --https               # behind `tailscale serve`: HTTPS on the MagicDNS name (recommended)
+dual-cli --serve                       # plain HTTP on the Tailscale interface (tailscale0), else localhost only
 dual-cli --serve --bind lan            # the Wi-Fi address (same network only; see below)
 dual-cli --serve --port 8765 --new-token
-chat/install.sh --web-service          # systemd user service aibrain-web (Tailscale only), not started
+chat/install.sh --web-service --https  # systemd user service aibrain-web, not started
 ```
+
+With `--https` the server listens on `127.0.0.1` only and `tailscale serve` publishes it in the tailnet
+as `https://<pc>.<tailnet>.ts.net` with a real certificate. Chrome on the phone can then install it as
+an app (own window, no address bar), the cookie is `Secure`, and copy buttons use the system
+clipboard. One-time setup: MagicDNS and HTTPS certificates on in the Tailscale admin console, then
+`sudo tailscale serve --bg 8765` (it persists; the server prints this command if it is missing).
 
 At start it prints the link with the token and its QR code; open it once on the phone, a cookie keeps
 the device signed in. Through the chat the agents can read and change files and run commands, so:

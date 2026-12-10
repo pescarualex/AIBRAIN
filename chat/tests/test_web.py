@@ -37,29 +37,46 @@ class WebTest(unittest.TestCase):
 
     servers = None
 
-    def serve(self, **env):
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
+    def serve(self, args=("--bind", "127.0.0.1"), port=None, **env):
+        if port is None:
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
         self.token_file = self.tmp / "web-token"
-        p = subprocess.Popen(["java", "-jar", str(CHAT_JAR), "--serve", "--bind", "127.0.0.1", "--port", str(port)],
+        p = subprocess.Popen(["java", "-jar", str(CHAT_JAR), "--serve", *args, "--port", str(port)],
                              env=dict(self.env, AIBRAIN_WEB_TOKEN_FILE=str(self.token_file), **env),
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.addCleanup(self.stop_server, p)
         url = None
+        self.banner = []
         deadline = time.time() + 60
         while time.time() < deadline:
             line = p.stdout.readline()
             if not line:
                 break
+            self.banner.append(line.rstrip("\n"))
             if "/login?t=" in line:
                 url = line.strip()
                 break
-        self.assertIsNotNone(url, "serverul nu a afișat linkul")
+        self.assertIsNotNone(url, "serverul nu a afișat linkul:\n" + "\n".join(self.banner))
+        self.url = url
+        self.port = port
         self.base = f"http://127.0.0.1:{port}"
         self.token = url.split("t=", 1)[1]
         self.cookie = None
         return p
+
+    def fake_tailscale(self, serves_port=None):
+        """A tailscale command that knows this PC as pc.tail1234.ts.net."""
+        status = json.dumps({"Self": {"DNSName": "pc.tail1234.ts.net."}})
+        serve = f"https://pc.tail1234.ts.net (tailnet only)\n|-- / proxy http://127.0.0.1:{serves_port}" if serves_port else ""
+        bin_ = self.tmp / "bin" / "tailscale"
+        bin_.write_text("#!/bin/sh\n"
+                        f"if [ \"$1\" = status ]; then echo '{status}'; exit 0; fi\n"
+                        f"if [ \"$1\" = serve ]; then printf '%s\\n' '{serve}'; exit 0; fi\n"
+                        "exit 1\n")
+        bin_.chmod(0o755)
+        return str(bin_)
 
     @staticmethod
     def stop_server(p):
@@ -141,6 +158,39 @@ class WebTest(unittest.TestCase):
         self.assertNotIn("unsafe-inline' ;", csp)
         self.assertNotIn("script-src 'self' 'unsafe-inline'", csp)
         self.assertEqual(self.req("/app.js")[0], 200)
+
+    def test_https_behind_tailscale_serve(self):
+        ts = self.fake_tailscale()
+        self.serve(args=("--https",), AIBRAIN_TAILSCALE_BIN=ts)
+        # Listens on localhost only; the link is the MagicDNS name over HTTPS.
+        self.assertTrue(self.url.startswith("https://pc.tail1234.ts.net/login?t="), self.url)
+        self.assertIn("ascult pe 127.0.0.1:", "\n".join(self.banner))
+        self.assertIn(f"sudo tailscale serve --bg {self.port}", "\n".join(self.banner))   # not set up yet
+        status, headers, _ = self.req(f"/login?t={self.token}", auth=False)
+        self.assertEqual(status, 303)
+        self.assertIn("; Secure", headers["set-cookie"])
+        for icon in ("/icon-192.png", "/icon-512.png"):
+            with urllib.request.urlopen(self.base + icon, timeout=30) as r:   # public, like the manifest
+                self.assertEqual(r.headers["Content-Type"], "image/png")
+                self.assertEqual(r.read()[:8], b"\x89PNG\r\n\x1a\n")
+        manifest = json.loads(self.req("/manifest.webmanifest")[2])
+        self.assertEqual({i["sizes"] for i in manifest["icons"]}, {"192x192", "512x512"})
+
+    def test_https_no_warning_when_serve_points_here(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        self.serve(args=("--https",), port=port, AIBRAIN_TAILSCALE_BIN=self.fake_tailscale(serves_port=port))
+        self.assertNotIn("sudo tailscale serve", "\n".join(self.banner))
+        self.assertIn("Instalează aplicația", "\n".join(self.banner))
+
+    def test_https_without_tailscale_fails(self):
+        r = subprocess.run(["java", "-jar", str(CHAT_JAR), "--serve", "--https", "--port", "1"],
+                           env=dict(self.env, AIBRAIN_WEB_TOKEN_FILE=str(self.tmp / "t"),
+                                    AIBRAIN_TAILSCALE_BIN=str(self.tmp / "nu-exista")),
+                           capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("MagicDNS", r.stderr + r.stdout)
 
     def test_same_token_after_restart_and_new_token(self):
         p = self.serve()
