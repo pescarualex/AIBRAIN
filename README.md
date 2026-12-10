@@ -220,7 +220,7 @@ the device signed in. Through the chat the agents can read and change files and 
 - Reach it from outside the home network through **Tailscale** (private network between your devices,
   WireGuard-encrypted); never forward a router port to it. `--bind lan` is only for a trusted Wi-Fi.
 - Every request needs the token (`~/.aibrain/web-token`, owner-only, 256 bits; `--new-token` replaces it
-  and signs out every device). The cookie is HttpOnly and SameSite=Strict, POSTs need an `X-AIBRAIN`
+  and signs out every device). The cookie is HttpOnly and SameSite=Lax (so it goes along when the page is opened from the QR scanner or the installed app's icon; it is renewed on every load), POSTs need an `X-AIBRAIN`
   header, scripts are served only from the server (CSP, nothing inline), agent Markdown is escaped
   as in the desktop tab.
 - Only threads that already exist can be opened, so a request cannot start the agents in another

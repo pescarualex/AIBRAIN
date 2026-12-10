@@ -50,7 +50,7 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>Access: every request needs the token from {@code ~/.aibrain/web-token} (created on first
  * start), given once through the printed link ({@code /login?t=…}, which sets an HttpOnly,
- * SameSite=Strict cookie) or as {@code Authorization: Bearer …}. Through the chat the agents can
+ * SameSite=Lax cookie) or as {@code Authorization: Bearer …}. Through the chat the agents can
  * read and change files and run commands, so the server listens by default only on the Tailscale
  * interface (private network between the user's devices), or on localhost when there is none.
  * Only threads that already exist can be opened, so a request cannot point the agents at another
@@ -431,18 +431,29 @@ public final class ChatServer {
             html(x, 403, NO_TOKEN);
             return;
         }
-        // The token leaves the address bar at once; the cookie carries it from now on.
-        x.getResponseHeaders().add("Set-Cookie", COOKIE + "=" + t
-            + "; Path=/; HttpOnly; SameSite=Strict" + (secure ? "; Secure" : "")
-            + "; Max-Age=" + TimeUnit.DAYS.toSeconds(365));
-        // Not an HTTP redirect: a link opened from the QR scanner (another app) makes the whole redirect
-        // chain cross-site, and the browser would not send the SameSite=Strict cookie with the next
-        // request. A refresh from this page is a navigation started by this site, so the cookie goes.
+        // The token leaves the address bar at once (a page that refreshes to /, so it is not kept in
+        // the history as a redirect target); the cookie carries it from now on.
+        setCookie(x);
         html(x, 200, LOGGED_IN);
+    }
+
+    /**
+     * The session cookie. SameSite=Lax, not Strict: the page is opened from other apps (the QR
+     * scanner, the installed app's icon on Android), which are cross-site navigations, and a Strict
+     * cookie would not go with them. Lax still keeps it off cross-site POSTs and fetches; those also
+     * need the X-AIBRAIN header (see body), and every GET only reads.
+     */
+    private void setCookie(HttpExchange x) {
+        x.getResponseHeaders().add("Set-Cookie", COOKIE + "=" + new String(token, StandardCharsets.UTF_8)
+            + "; Path=/; HttpOnly; SameSite=Lax" + (secure ? "; Secure" : "")
+            + "; Max-Age=" + TimeUnit.DAYS.toSeconds(365));
     }
 
     private void page(HttpExchange x) throws IOException {
         String html = text("index.html").replace("/*THREAD_CSS*/", ThreadHtml.CSS);
+        // Renewed on every load: a year from the last use, and a cookie set by an older version
+        // (SameSite=Strict) becomes Lax the next time the page is opened in the browser.
+        setCookie(x);
         html(x, 200, html);
     }
 
@@ -678,7 +689,8 @@ public final class ChatServer {
 
     /**
      * A JSON request body. The custom header makes a cross-site form or fetch impossible without a
-     * CORS preflight, which this server never allows; the SameSite cookie is the first barrier.
+     * CORS preflight, which this server never allows; the SameSite=Lax cookie is not sent with a
+     * cross-site POST either.
      */
     private static JsonNode body(HttpExchange x) throws Exception {
         if (!"1".equals(x.getRequestHeaders().getFirst("X-AIBRAIN")))

@@ -103,14 +103,18 @@ class WebTest(unittest.TestCase):
 
     def login(self):
         status, headers, body = self.req(f"/login?t={self.token}", auth=False)
-        # A page that moves on to / by itself, not an HTTP redirect: from the QR scanner (another app)
-        # a redirect would be cross-site and the SameSite=Strict cookie would not go with it.
+        # A page that moves on to / by itself. The cookie is Lax, so it goes along with pages opened
+        # from other apps (the QR scanner, the installed app's icon), which are cross-site navigations.
         self.assertEqual(status, 200)
         self.assertIn('http-equiv="refresh" content="0;url=/"', body)
         cookie = headers["set-cookie"]
         self.assertIn("HttpOnly", cookie)
-        self.assertIn("SameSite=Strict", cookie)
+        self.assertIn("SameSite=Lax", cookie)
         self.cookie = cookie.split(";", 1)[0]
+        # Every page load renews it (a cookie from an older, Strict version becomes Lax).
+        status, headers, _ = self.req("/")
+        self.assertEqual(status, 200)
+        self.assertIn("SameSite=Lax", headers["set-cookie"])
 
     def get_json(self, path):
         status, _, body = self.req(path)
