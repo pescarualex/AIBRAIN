@@ -406,6 +406,10 @@ public final class ChatServer {
                 case "POST /api/stop" -> stop(x);
                 case "GET /api/diff" -> diff(x);
                 case "POST /api/topic" -> newTopic(x);
+                case "GET /api/branch" -> branch(x);
+                case "POST /api/commit" -> gitAction(x, "commit");
+                case "POST /api/update" -> gitAction(x, "update");
+                case "POST /api/merge" -> gitAction(x, "merge");
                 case "GET /api/push" -> pushInfo(x);
                 case "POST /api/push/subscribe" -> pushSubscribe(x);
                 case "POST /api/push/unsubscribe" -> pushUnsubscribe(x);
@@ -507,15 +511,19 @@ public final class ChatServer {
             while (p.engine.count() <= after && signature(p).equals(sig) && System.currentTimeMillis() < end)
                 Thread.sleep(300);
         }
+        // Who works first, the messages after: an agent's answer is stored before it counts as done, so
+        // "nobody works" here means every answer is in the entries below (never one in between).
+        List<ChatEngine.Live> live = p.engine.live();
+        String signature = signature(live);
         List<Entry> entries = after == null ? p.engine.last(PAGE) : p.engine.after(after);
         ObjectNode o = M.createObjectNode();
         o.put("root", p.engine.root().toString());
         o.put("count", p.engine.count());
         o.set("entries", entries(entries));
-        o.put("sig", signature(p));
+        o.put("sig", signature);
         // Every turn of this app (web and desktop tab), with what the agent has done so far.
         ArrayNode running = o.putArray("running");
-        for (ChatEngine.Live l : p.engine.live()) {
+        for (ChatEngine.Live l : live) {
             ObjectNode r = running.addObject();
             r.put("agent", l.agent());
             r.put("seq", l.seq());
@@ -593,6 +601,45 @@ public final class ChatServer {
         }
         ObjectNode o = M.createObjectNode();
         o.put("seq", marker.seq());
+        json(x, 200, o);
+    }
+
+    /** A topic thread's branch: {branch, base, dirty, ahead, behind}; {} for the main thread. */
+    private void branch(HttpExchange x) throws Exception {
+        Map<String, String> q = query(x);
+        Project p = project(q.get("root"), q.get("topic"));
+        ObjectNode o = M.createObjectNode();
+        if (p.engine.branch() != null) {
+            ThreadTree.Status s = p.engine.gitStatus();
+            o.put("branch", s.branch());
+            o.put("base", s.base());
+            o.put("dirty", s.dirty());
+            o.put("ahead", s.ahead());
+            o.put("behind", s.behind());
+        }
+        json(x, 200, o);
+    }
+
+    /** Commit, bring the project's branch in, or merge into it; the thread gets a line about it. */
+    private void gitAction(HttpExchange x, String what) throws Exception {
+        JsonNode body = body(x);
+        Project p = project(body.path("root").asText(null), body.path("topic").asText(""));
+        Entry note;
+        try {
+            note = switch (what) {
+                case "commit" -> p.engine.commit(body.path("message").asText(""));
+                case "update" -> p.engine.update();
+                default -> p.engine.merge();
+            };
+        } catch (ChatEngine.BusyException e) {
+            throw new BadRequest(409, e.getMessage());
+        } catch (IllegalStateException | IllegalArgumentException e) {
+            throw new BadRequest(409, e.getMessage());
+        }
+        log.println("[web] " + what + " · " + p.engine.branch() + ": " + note.text());
+        ObjectNode o = M.createObjectNode();
+        o.put("seq", note.seq());
+        o.put("message", note.text());
         json(x, 200, o);
     }
 
@@ -735,9 +782,13 @@ public final class ChatServer {
         }
     }
 
-    private static String signature(Project p) {
+    private static String signature(Project p) throws Exception {
+        return signature(p.engine.live());
+    }
+
+    private static String signature(List<ChatEngine.Live> live) {
         List<String> parts = new ArrayList<>();
-        for (ChatEngine.Live l : p.engine.live()) parts.add(l.agent() + ":" + l.seq() + ":" + l.steps().size());
+        for (ChatEngine.Live l : live) parts.add(l.agent() + ":" + l.seq() + ":" + l.steps().size());
         Collections.sort(parts);
         return String.join(",", parts);
     }

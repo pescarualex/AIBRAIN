@@ -59,6 +59,12 @@ textarea:focus { border-color:#4A5060; }
            border-radius:14px; padding:11px 14px; cursor:pointer; }
 #stopBtn[hidden] { display:none; }
 #send:disabled { opacity:.5; }
+#branch { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:6px 12px; font-size:13px; color:#B4BAC6;
+          border-bottom:1px solid var(--line); background:#12151C; }
+#branch[hidden] { display:none; }
+#branch #branchInfo { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; }
+#branch .btn { padding:4px 10px; font-size:13px; }
+#branch .btn:disabled { opacity:.45; }
 #offline { display:none; background:#3A2222; color:#FFB4B4; font-size:13px; text-align:center; padding:4px; }
 #offline.show { display:block; }
 @media (max-width:700px) {
@@ -82,6 +88,12 @@ textarea:focus { border-color:#4A5060; }
   <button class="btn" id="usageBtn">Consum</button>
   <button class="btn" id="newBtn" title="Sesiuni noi pentru Claude și Codex">/new</button>
 </header>
+<div id="branch" hidden>
+  <span id="branchInfo"></span>
+  <button class="btn" id="commitBtn">Commit</button>
+  <button class="btn" id="updateBtn">Aduce main</button>
+  <button class="btn" id="mergeBtn">Merge în main</button>
+</div>
 <div id="offline">Fără legătură cu serverul · reîncerc…</div>
 <div id="usage"></div>
 <main id="main">

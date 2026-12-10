@@ -35,6 +35,13 @@ final class Prompts {
     static Built build(ChatStore store, long thread, String agent, String project, String root,
                        int userSeq, String userText, List<String> recipients,
                        boolean fresh, int deliveredSeq) throws Exception {
+        return build(store, thread, agent, project, root, null, null, userSeq, userText, recipients, fresh, deliveredSeq);
+    }
+
+    /** {@code workdir}, {@code branch}: the topic thread's own worktree (null: the project itself). */
+    static Built build(ChatStore store, long thread, String agent, String project, String root, String workdir, String branch,
+                       int userSeq, String userText, List<String> recipients,
+                       boolean fresh, int deliveredSeq) throws Exception {
         List<Message> history = new ArrayList<>();
         int omitted = 0;
         String olderBlock = "";
@@ -61,6 +68,11 @@ final class Prompts {
         b.append("<aibrain-chat>\n");
         b.append("You are ").append(agent).append(" (").append(self).append(") in a shared AIBRAIN chat thread for project \"")
          .append(project).append("\" at ").append(root).append(".\n");
+        if (workdir != null)
+            b.append("This thread works in its own git worktree of the project, ").append(workdir).append(" (branch ")
+             .append(branch).append("): your working directory. Make every change there; the checkout at ").append(root)
+             .append(" belongs to other threads, do not edit files in it. Do not commit or merge unless the user asks:")
+             .append(" the user does that from the chat.\n");
         b.append("Participants: user (the project architect, who chooses which agent answers each message), ")
          .append(agent).append(" (you) and ").append(other)
          .append(". Both agents can analyze and write code. Only your final answer is posted to the thread.\n");
@@ -92,7 +104,8 @@ final class Prompts {
 
     /** A revert marker: the agents must know their changes were undone. */
     static boolean isRevert(Message m) {
-        return m.author().equals(ChatStore.SYSTEM) && ChatEngine.REVERT.equals(m.recipients());
+        return m.author().equals(ChatStore.SYSTEM)
+            && (ChatEngine.REVERT.equals(m.recipients()) || ChatEngine.GIT.equals(m.recipients()));
     }
 
     static String format(Message m) {

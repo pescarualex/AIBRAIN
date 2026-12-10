@@ -211,6 +211,15 @@ the phone, `dual-cli --thread SUBIECT` in the terminal (created when missing; wi
 thread). The pickers list every thread, most recent first, as "Simbo · subiect". Ingest imports each
 thread as its own sessions.
 
+In a git project each topic thread works in its own **git worktree**, on branch
+`aibrain/<subiect>-<id>` made from the project's HEAD, in `~/.aibrain/worktrees/<proiect>-<id>`:
+threads never touch each other's files, and the project's checkout stays the main thread's. A bar
+under the picker (desktop and phone) shows the branch, uncommitted files and commits ahead or behind
+the project's branch, with **Commit**, **Aduce main** (merges the project's branch into the thread's;
+a conflict stays in the worktree, for an agent to resolve) and **Merge în main** (in the project's
+checkout; on a conflict it is aborted and nothing changes there). Each action leaves a line in the
+thread, which the agents get. A deleted worktree is made again on its branch.
+
 **Each turn's changes.** Before and after an agent's turn the project's working tree is written as a
 git tree through a temporary index (untracked files included, `.gitignore` respected; the real
 index, branch and files are untouched). The snapshots' objects go to `.git/aibrain-objects`, which

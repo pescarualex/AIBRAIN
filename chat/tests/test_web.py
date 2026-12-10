@@ -125,13 +125,13 @@ class WebTest(unittest.TestCase):
         status, _, text = self.req(path, body)
         return status, json.loads(text)
 
-    def wait_idle(self, root, after, timeout=60):
+    def wait_idle(self, root, after, timeout=60, topic=""):
         """Long-poll like the page until no agent is running; returns all entries after `after`."""
         entries, sig, end = [], "", time.time() + timeout
         last = after
         while time.time() < end:
             from urllib.parse import quote
-            r = self.get_json(f"/api/thread?root={quote(root)}&after={last}&sig={quote(sig)}&wait=1")
+            r = self.get_json(f"/api/thread?root={quote(root)}&topic={quote(topic)}&after={last}&sig={quote(sig)}&wait=1")
             entries += r["entries"]
             last = r["count"]
             sig = r["sig"]
@@ -476,9 +476,8 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.get_json("/api/push")["key"], before)
         self.assertEqual(self.get_json("/api/push")["count"], 1)
 
-    def test_turns_of_two_threads_of_one_project_overlap(self):
-        """Two topics of a project share its files: their turns are marked, undo waits for both."""
-        import subprocess
+    def test_topic_threads_work_apart_from_the_main_one(self):
+        """A topic thread has its own worktree: its turns do not overlap the main thread's, undo does not wait."""
         def git(*args):
             r = subprocess.run(["git", *args], cwd=self.proj, capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -497,15 +496,16 @@ class WebTest(unittest.TestCase):
         self.assertEqual(status, 200, ui)
         entries = self.wait_idle(root, main["seq"])
         reply = next(e for e in entries if e.get("replyTo") == main["seq"])
-        # Claude finished first; Codex (other thread) still works: no undo yet.
+        self.assertNotIn("⚠", reply["html"])
+        # Codex still works in the ui worktree: undoing the main thread's turn does not wait for it.
         status, body = self.post_json("/api/revert", {"root": root, "seq": reply["seq"]})
-        self.assertEqual(status, 409, body)
-        self.assertIn("toate firele", body["error"])
-        end = time.time() + 30
-        while time.time() < end and self.sql("SELECT count(*) FROM chat_changes")[0][0] < 2:
-            time.sleep(0.2)
-        self.assertEqual({r[0] for r in self.sql("SELECT overlap FROM chat_changes")}, {1})
-        self.assertIn("⚠", reply["html"])
+        self.assertEqual(status, 200, body)
+        self.assertFalse((self.proj / "A.txt").exists())
+        self.wait_idle(root, 0, topic="ui")
+        self.assertEqual({r[0] for r in self.sql("SELECT overlap FROM chat_changes")}, {0})
+        workdir = self.sql("SELECT workdir FROM chat_threads WHERE topic='ui'")[0][0]
+        self.assertTrue((Path(workdir) / "B.txt").exists())
+        self.assertFalse((self.proj / "B.txt").exists())
 
     def test_broken_push_key_keeps_the_server_up(self):
         self.chat("@claude salut")
@@ -515,6 +515,63 @@ class WebTest(unittest.TestCase):
         status, _, body = self.req("/api/push")
         self.assertEqual(status, 503, body)
         self.assertEqual(self.get_json(f"/api/thread?root={self.proj}")["count"], 2)
+
+    def test_topic_thread_branch_commit_merge(self):
+        """A topic thread's branch: status, commit, merge into the project; a conflict leaves the project as it was."""
+        def git(*args, cwd=None):
+            r = subprocess.run(["git", *args], cwd=cwd or self.proj, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout
+        shutil.rmtree(self.proj / ".git")
+        git("init", "-q", "-b", "main"); git("config", "user.email", "t@example.com"); git("config", "user.name", "t")
+        (self.proj / "README.md").write_text("proiect\n")
+        git("add", "-A"); git("commit", "-qm", "start")
+        self.chat("@claude salut")
+        self.serve(MOCK_EDIT_CLAUDE="README.md")
+        self.login()
+        root = str(self.proj)
+        self.assertEqual(self.get_json(f"/api/branch?root={root}"), {})          # the main thread: no branch
+        self.assertEqual(self.post_json("/api/topic", {"root": root, "topic": "ui"})[0], 200)
+        b = self.get_json(f"/api/branch?root={root}&topic=ui")
+        self.assertEqual((b["base"], b["dirty"], b["ahead"], b["behind"]), ("main", 0, 0, 0))
+        status, body = self.post_json("/api/send", {"root": root, "topic": "ui", "text": "@claude schimbă"})
+        self.assertEqual(status, 200, body)
+        self.wait_idle(root, 0, topic="ui")
+        self.assertEqual(self.get_json(f"/api/branch?root={root}&topic=ui")["dirty"], 1)
+        self.assertEqual((self.proj / "README.md").read_text(), "proiect\n")      # the project is untouched
+        status, body = self.post_json("/api/merge", {"root": root, "topic": "ui"})
+        self.assertEqual(status, 409)
+        self.assertIn("commit", body["error"])
+        status, body = self.post_json("/api/commit", {"root": root, "topic": "ui", "message": "ui: schimbare"})
+        self.assertEqual(status, 200, body)
+        self.assertIn("ui: schimbare", body["message"])
+        b = self.get_json(f"/api/branch?root={root}&topic=ui")
+        self.assertEqual((b["dirty"], b["ahead"]), (0, 1))
+        status, body = self.post_json("/api/merge", {"root": root, "topic": "ui"})
+        self.assertEqual(status, 200, body)
+        self.assertIn("claude: schimbă", (self.proj / "README.md").read_text())
+        self.assertIn("ui: schimbare", git("log", "--oneline"))
+        # The git lines are in the thread, and the agents get them.
+        lines = [e["html"] for e in self.get_json(f"/api/thread?root={root}&topic=ui")["entries"]]
+        self.assertTrue(any("Commit " in h for h in lines) and any("am făcut merge" in h for h in lines))
+        # A conflict: the project changed the same line meanwhile.
+        status, body = self.post_json("/api/send", {"root": root, "topic": "ui", "text": "@claude iar"})
+        self.wait_idle(root, 0, topic="ui")
+        self.post_json("/api/commit", {"root": root, "topic": "ui", "message": "ui: iar"})
+        with open(self.proj / "README.md", "a") as f:
+            f.write("schimbat în main\n")
+        git("commit", "-qam", "main schimbat")
+        status, body = self.post_json("/api/merge", {"root": root, "topic": "ui"})
+        self.assertEqual(status, 409)
+        self.assertIn("conflicte", body["error"])
+        self.assertEqual(git("status", "--porcelain"), "")                       # nothing half-merged
+        self.assertFalse((self.proj / ".git/MERGE_HEAD").exists())
+        status, body = self.post_json("/api/update", {"root": root, "topic": "ui"})
+        self.assertEqual(status, 200, body)
+        self.assertIn("README.md", body["message"])                               # the conflict, in the worktree
+        workdir = self.sql("SELECT workdir FROM chat_threads WHERE topic='ui'")[0][0]
+        self.assertIn("<<<<<<<", (Path(workdir) / "README.md").read_text())
+        self.assertNotIn("<<<<<<<", (self.proj / "README.md").read_text())
 
     def test_threads_by_topic(self):
         """The picker lists every thread; a new topic of a known project; messages stay in their thread."""

@@ -215,13 +215,24 @@ public final class ChatEngine implements AutoCloseable {
     private final String project;
     private final Path root;
 
-    private ChatEngine(ChatStore store, long thread, String project, String topic, Path root) {
+    private ChatEngine(ChatStore store, long thread, String project, String topic, Path root, Path workdir, String branch) {
         this.store = store;
         this.thread = thread;
         this.project = project;
         this.topic = topic;
         this.root = root;
+        this.workdir = workdir;
+        this.branch = branch;
     }
+
+    /** Where the agents work: the topic thread's own worktree, or the project itself. */
+    private final Path workdir;
+    /** The topic thread's branch; null for the main thread (or a project that is not git). */
+    private final String branch;
+
+    public Path workdir() { return workdir; }
+
+    public String branch() { return branch; }
 
     private final String topic;
 
@@ -246,7 +257,17 @@ public final class ChatEngine implements AutoCloseable {
         ChatStore store = new ChatStore(ChatBridge.open());
         cleanDiffs();
         try {
-            return new ChatEngine(store, store.thread(project, t, root.toString()), project, t, root);
+            long thread = store.thread(project, t, root.toString());
+            Path workdir = root;
+            String branch = null;
+            if (!t.isEmpty() && ThreadTree.usable(root)) {
+                String[] w = store.worktree(thread);
+                Path wt = w[0] != null ? Path.of(w[0]) : ThreadTree.dir(root, thread);
+                branch = w[1] != null ? w[1] : ThreadTree.branch(t, thread);
+                workdir = ThreadTree.ensure(root, wt, branch);
+                if (w[0] == null) store.saveWorktree(thread, workdir.toString(), branch);
+            }
+            return new ChatEngine(store, thread, project, t, root, workdir, branch);
         } catch (Exception e) {
             store.close();
             throw e;
@@ -494,7 +515,7 @@ public final class ChatEngine implements AutoCloseable {
      */
     public void send(Route route, Listener listener) throws Exception {
         List<String> recipients = route.recipients();
-        claim(thread, root, recipients);
+        claim(thread, workdir, recipients);
         try {
             sendClaimed(route, listener);
         } finally {
@@ -517,7 +538,7 @@ public final class ChatEngine implements AutoCloseable {
                 Agent agent = Agents.byName(name);
                 AgentState state = store.state(thread, name);
                 boolean fresh = state.sessionId() == null;
-                Prompts.Built built = Prompts.build(store, thread, name, project, root.toString(), seq, text,
+                Prompts.Built built = Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, seq, text,
                     recipients, fresh, state.deliveredSeq());
                 tasks.add(() -> {
                     Entry reply = runAgent(agent, seq, text, recipients, state, built);
@@ -566,15 +587,15 @@ public final class ChatEngine implements AutoCloseable {
         Run live = run(thread, name);
         Run steps = live != null ? live : new Run();
         Consumer<Step> onStep = steps::add;
-        TurnGit.Snap before = TurnGit.snapshot(root);
+        TurnGit.Snap before = TurnGit.snapshot(workdir);
         try {
-            r = agent.run(state.sessionId(), built.text(), root, sid -> exclude(name, sid), onStep);
+            r = agent.run(state.sessionId(), built.text(), workdir, sid -> exclude(name, sid), onStep);
             if (!r.ok() && r.sessionMissing()) {
                 // The CLI no longer knows the stored session: start a new one with a limited recent history.
                 note = "sesiune nouă (cea veche nu mai există)";
-                Prompts.Built again = Prompts.build(store, thread, name, project, root.toString(), seq, text,
+                Prompts.Built again = Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, seq, text,
                     recipients, true, 0);
-                r = agent.run(null, again.text(), root, sid -> exclude(name, sid), onStep);
+                r = agent.run(null, again.text(), workdir, sid -> exclude(name, sid), onStep);
             }
         } catch (Exception e) {
             r = new Result(false, null, null, String.valueOf(e.getMessage()), false);
@@ -621,7 +642,7 @@ public final class ChatEngine implements AutoCloseable {
      */
     private Turn changes(TurnGit.Snap before, boolean overlap) {
         if (before == null) return null;
-        TurnGit.Snap after = TurnGit.snapshot(root);
+        TurnGit.Snap after = TurnGit.snapshot(workdir);
         if (after == null) return null;
         // Left out on either side; the turn's are those it created, changed (size, time) or deleted.
         java.util.Set<String> out = new java.util.TreeSet<>(before.big().keySet());
@@ -631,8 +652,8 @@ public final class ChatEngine implements AutoCloseable {
             if (!java.util.Objects.equals(before.big().get(p), after.big().get(p))) big.add(p);
         if (after.tree().equals(before.tree()) && big.isEmpty()) return null;
         try {
-            TurnGit.Stat st = TurnGit.stat(root, before.tree(), after.tree(), out);
-            byte[] diff = TurnGit.diffBytes(root, before.tree(), after.tree(), out);
+            TurnGit.Stat st = TurnGit.stat(workdir, before.tree(), after.tree(), out);
+            byte[] diff = TurnGit.diffBytes(workdir, before.tree(), after.tree(), out);
             if (st.files() == 0 && big.isEmpty()) return null;
             return new Turn(new Changes(before.tree(), after.tree(), st.files(), st.added(), st.removed(), overlap, false,
                 null, List.copyOf(big)), diff);
@@ -675,7 +696,7 @@ public final class ChatEngine implements AutoCloseable {
     private byte[] diffOf(int seq, Changes ch) throws Exception {
         if (ch.file() != null) return java.nio.file.Files.readAllBytes(Path.of(ch.file()));
         try {
-            return TurnGit.diffBytes(root, ch.before(), ch.after(), null);
+            return TurnGit.diffBytes(workdir, ch.before(), ch.after(), null);
         } catch (IllegalStateException e) {
             throw new IllegalStateException("diff-ul turului #" + seq + " nu mai există (păstrat "
                 + KEEP_DIFFS.toDays() + " de zile)");
@@ -696,9 +717,9 @@ public final class ChatEngine implements AutoCloseable {
     public Entry revert(int seq) throws Exception {
         Changes ch = stored(seq);
         if (ch.reverted()) throw new IllegalStateException("modificările turului #" + seq + " au fost deja anulate");
-        if (!projectRuns(root).isEmpty())
+        if (!projectRuns(workdir).isEmpty())
             throw new BusyException("Așteaptă să termine agenții (de pe toate firele proiectului) înainte de a anula modificări.");
-        String why = TurnGit.revert(root, diffOf(seq, ch));
+        String why = TurnGit.revert(workdir, diffOf(seq, ch));
         if (why != null) throw new IllegalStateException(why);
         String text = "Utilizatorul a anulat modificările făcute în proiect de răspunsul #" + seq
             + " (" + ch.files() + (ch.files() == 1 ? " fișier" : " fișiere") + ")"
@@ -722,6 +743,53 @@ public final class ChatEngine implements AutoCloseable {
     }
 
     /** Keep `ingest` from re-importing the CLI's native transcript (it holds the injected history). */
+    private String worktreeNote() { return workdir.equals(root) ? null : workdir.toString(); }
+
+    // ---- the topic thread's git (its own worktree and branch) ----
+
+    private void requireWorktree() {
+        if (branch == null) throw new IllegalStateException("firul principal nu are branch propriu");
+    }
+
+    public ThreadTree.Status gitStatus() throws Exception {
+        requireWorktree();
+        return ThreadTree.status(root, workdir, branch);
+    }
+
+    /** A line in the thread for a git action: the agents get it as history (as an undo line). */
+    private Entry gitNote(String text) throws Exception {
+        int seq = store.append(thread, ChatStore.SYSTEM, GIT, null, "ok", text, null);
+        return new Entry(seq, ChatStore.SYSTEM, GIT, null, true, text, null);
+    }
+
+    private void requireIdle(boolean project) throws BusyException {
+        if (!projectRuns(workdir).isEmpty()) throw new BusyException("Așteaptă să termine agenții acestui fir.");
+        if (project && !projectRuns(root).isEmpty())
+            throw new BusyException("Așteaptă să termine agenții de pe firul principal: merge-ul schimbă fișierele lor.");
+    }
+
+    public Entry commit(String message) throws Exception {
+        requireWorktree();
+        requireIdle(false);
+        String hash = ThreadTree.commit(workdir, message);
+        return gitNote("Commit " + hash + " pe " + branch + ": " + message.strip());
+    }
+
+    public Entry update() throws Exception {
+        requireWorktree();
+        requireIdle(false);
+        return gitNote(ThreadTree.update(root, workdir) + ".");
+    }
+
+    public Entry merge() throws Exception {
+        requireWorktree();
+        requireIdle(true);
+        return gitNote(ThreadTree.merge(root, workdir, branch) + ".");
+    }
+
+    /** Recipients of a git action line (commit, update, merge of a topic thread). */
+    static final String GIT = "git";
+
     private void exclude(String agent, String sessionId) {
         try {
             store.excludeFromImport(agent.equals("codex") ? "codex:" + sessionId : sessionId);

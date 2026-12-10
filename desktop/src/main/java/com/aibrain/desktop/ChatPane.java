@@ -73,6 +73,12 @@ final class ChatPane extends BorderPane {
     private final Button openProject = new Button("Deschide proiect…");
     private final Button newThread = new Button("Fir nou");
     private final Button newSession = new Button("Sesiune nouă");
+    // The topic thread's branch (its own worktree): status and git actions.
+    private final Label branchInfo = new Label();
+    private final Button commitBtn = new Button("Commit");
+    private final Button updateBtn = new Button("Aduce main");
+    private final Button mergeBtn = new Button("Merge în main");
+    private final HBox branchBar = new HBox(10, branchInfo, commitBtn, updateBtn, mergeBtn);
     private final UsagePanel usagePanel = new UsagePanel();
     private final ToggleButton usageToggle = new ToggleButton("Consum");
     private final Label status = new Label();
@@ -135,7 +141,24 @@ final class ChatPane extends BorderPane {
         bar.setAlignment(Pos.CENTER_LEFT);
         bar.getStyleClass().add("chat-bar");
         bar.setPadding(new Insets(12, 24, 12, 24));
-        setTop(bar);
+        branchInfo.getStyleClass().add("branch-info");
+        branchInfo.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(branchInfo, Priority.ALWAYS);
+        branchBar.getStyleClass().addAll("chat-bar", "branch-bar");
+        branchBar.setAlignment(Pos.CENTER_LEFT);
+        branchBar.setPadding(new Insets(6, 24, 6, 24));
+        branchBar.setVisible(false);
+        branchBar.setManaged(false);
+        commitBtn.setOnAction(ev -> commitThread());
+        updateBtn.setOnAction(ev -> gitAction(ChatEngine::update));
+        mergeBtn.setOnAction(ev -> {
+            Alert ask = new Alert(Alert.AlertType.CONFIRMATION, "Se face în proiectul principal. La conflict nu se schimbă nimic.",
+                ButtonType.CANCEL, ButtonType.OK);
+            ask.setHeaderText(mergeBtn.getText() + "?");
+            ask.initOwner(getScene().getWindow());
+            if (ask.showAndWait().orElse(ButtonType.CANCEL) == ButtonType.OK) gitAction(ChatEngine::merge);
+        });
+        setTop(new VBox(bar, branchBar));
 
         web.setContextMenuEnabled(true);
         web.setFontSmoothingType(FontSmoothingType.LCD);   // gray smoothing looks blurry on 1x screens
@@ -274,8 +297,9 @@ final class ChatPane extends BorderPane {
         int after = shown;
         db.submit(() -> {
             try {
-                List<Entry> fresh = e.count() > after ? e.after(after) : List.of();
+                // Who works first: an answer is stored before its agent counts as done (see ChatServer.thread).
                 List<ChatEngine.Live> working = e.live();
+                List<Entry> fresh = e.count() > after ? e.after(after) : List.of();
                 // Rendered here, off the UI thread (the steps can be long).
                 List<String> items = new ArrayList<>();
                 for (ChatEngine.Live w : working) items.add(item(w.agent(), w.seq(), w.elapsedMs(), w.steps()));
@@ -619,7 +643,70 @@ final class ChatPane extends BorderPane {
         });
     }
 
+    // ---- the topic thread's branch ----
+
+    private interface GitAction {
+        Entry run(ChatEngine e) throws Exception;
+    }
+
+    private void refreshBranch() {
+        ChatEngine e = engine;
+        if (e == null || e.branch() == null) {
+            branchBar.setVisible(false);
+            branchBar.setManaged(false);
+            return;
+        }
+        background(e::gitStatus, s -> {
+            if (engine != e) return;
+            branchBar.setVisible(true);
+            branchBar.setManaged(true);
+            branchInfo.setText("⎇ " + s.branch() + "  ·  " + (s.dirty() > 0 ? s.dirty() + " fișiere necomise" : "tot e comis")
+                + "  ·  " + s.ahead() + " commit-uri peste " + s.base() + (s.behind() > 0 ? ", " + s.behind() + " în urmă" : ""));
+            updateBtn.setText("Aduce " + s.base());
+            mergeBtn.setText("Merge în " + s.base());
+            commitBtn.setDisable(s.dirty() == 0);
+            updateBtn.setDisable(s.behind() == 0 || s.dirty() > 0);
+            mergeBtn.setDisable(s.ahead() == 0 || s.dirty() > 0);
+        });
+    }
+
+    private void commitThread() {
+        ChatEngine e = engine;
+        if (e == null) return;
+        TextInputDialog ask = new TextInputDialog(e.topic());
+        ask.setTitle("Commit");
+        ask.setHeaderText("Commit pe " + e.branch());
+        ask.setContentText("Mesaj:");
+        ask.initOwner(getScene().getWindow());
+        String m = ask.showAndWait().map(String::strip).orElse("");
+        if (!m.isEmpty()) gitAction(x -> x.commit(m));
+    }
+
+    /** A git action of the thread: its line shows in the thread; a refusal says why. */
+    private void gitAction(GitAction action) {
+        ChatEngine e = engine;
+        if (e == null) return;
+        db.submit(() -> {
+            try {
+                Entry note = action.run(e);
+                Platform.runLater(() -> {
+                    show(note, true);
+                    refreshBranch();
+                });
+            } catch (Exception ex) {
+                Platform.runLater(() -> {
+                    Alert a = new Alert(Alert.AlertType.WARNING, ex.getMessage(), ButtonType.OK);
+                    a.setHeaderText("Nu s-a făcut");
+                    a.initOwner(getScene().getWindow());
+                    a.showAndWait();
+                    refreshBranch();
+                });
+            }
+        });
+    }
+
     private void refreshStatus() {
+        refreshBranch();
         ChatEngine e = engine;
         if (e == null) return;
         background(() -> new Snapshot(e.status(), e.usage()), s -> {

@@ -21,7 +21,7 @@ import java.util.List;
  */
 final class ChatStore implements AutoCloseable {
 
-    static final int SCHEMA_VERSION = 5;
+    static final int SCHEMA_VERSION = 6;
 
     /** Author of thread markers such as "new session"; shown in the thread, never sent as history. */
     static final String SYSTEM = "system";
@@ -86,6 +86,7 @@ final class ChatStore implements AutoCloseable {
         try (Statement st = c.createStatement()) {
             for (String s : SCHEMA) st.execute(s);
             threadTopics(c);
+            threadWorktrees(c);
             st.execute("CREATE INDEX IF NOT EXISTS idx_chat_messages_thread ON chat_messages(thread_id, seq)");
             // meta is a core table; record the chat schema version without touching other keys.
             st.execute("INSERT INTO meta(key,value) VALUES('chat_schema_version','" + SCHEMA_VERSION + "') "
@@ -119,6 +120,41 @@ final class ChatStore implements AutoCloseable {
                 st.execute("ROLLBACK");
                 throw e;
             }
+        }
+    }
+
+    /** v6: a topic thread's own git worktree and branch (ThreadTree); null for the main thread. */
+    private static void threadWorktrees(Connection c) throws SQLException {
+        boolean has = false;
+        try (Statement st = c.createStatement(); ResultSet r = st.executeQuery("PRAGMA table_info(chat_threads)")) {
+            while (r.next()) has |= "workdir".equals(r.getString("name"));
+        }
+        if (has) return;
+        try (Statement st = c.createStatement()) {
+            st.execute("ALTER TABLE chat_threads ADD COLUMN workdir TEXT");
+            st.execute("ALTER TABLE chat_threads ADD COLUMN branch TEXT");
+        } catch (SQLException e) {
+            // another process added them in between
+            if (!String.valueOf(e.getMessage()).contains("duplicate column")) throw e;
+        }
+    }
+
+    /** {workdir, branch} of a thread (both null when it works in the project itself). */
+    synchronized String[] worktree(long thread) throws SQLException {
+        try (PreparedStatement p = c.prepareStatement("SELECT workdir, branch FROM chat_threads WHERE id=?")) {
+            p.setLong(1, thread);
+            try (ResultSet r = p.executeQuery()) {
+                return r.next() ? new String[]{r.getString(1), r.getString(2)} : new String[]{null, null};
+            }
+        }
+    }
+
+    synchronized void saveWorktree(long thread, String workdir, String branch) throws SQLException {
+        try (PreparedStatement p = c.prepareStatement("UPDATE chat_threads SET workdir=?, branch=? WHERE id=?")) {
+            p.setString(1, workdir);
+            p.setString(2, branch);
+            p.setLong(3, thread);
+            p.executeUpdate();
         }
     }
 

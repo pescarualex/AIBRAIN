@@ -233,6 +233,8 @@
     -fx-padding: 7 14;
 }
 .chat-bar .combo-box { -fx-padding: 2 4; }
+.branch-bar .branch-info { -fx-text-fill: #B4BAC6; -fx-font-size: 13px; }
+.branch-bar .button { -fx-font-size: 13px; -fx-padding: 4 10; }
 .chat-bar .combo-box .list-cell { -fx-text-fill: #E8EAF0; -fx-font-size: 15px; -fx-background-color: transparent; }
 .chat-bar .button:hover, .chat-bar .combo-box:hover, .chat-bar .toggle-button:hover { -fx-border-color: #3A4050; }
 .chat-bar .toggle-button {

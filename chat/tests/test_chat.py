@@ -551,6 +551,29 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(self.calls()[-1]["argv"][-2:], ["--resume", sessions[main]])
         self.assertEqual(self.sql("SELECT count(*) FROM chat_messages WHERE thread_id=?", ui), [(2,)])
 
+    def test_topic_thread_works_in_its_own_worktree(self):
+        """A topic thread gets a git worktree and branch: the agents work there, the project stays as it was."""
+        self.git_repo()
+        self.chat("@claude scrie", cmd=["java", "-jar", str(CHAT_JAR), "--thread", "Cache nou"], MOCK_EDIT_CLAUDE="src/F.txt")
+        thread, workdir, branch = self.sql("SELECT id, workdir, branch FROM chat_threads WHERE topic='Cache nou'")[0]
+        self.assertEqual(branch, f"aibrain/cache-nou-{thread}")
+        self.assertEqual(Path(workdir), self.home / ".aibrain/worktrees" / f"{self.proj.name}-{thread}")
+        self.assertEqual(Path(self.calls()[-1]["cwd"]).resolve(), Path(workdir).resolve())
+        self.assertIn("own git worktree", self.calls()[-1]["stdin"])
+        self.assertTrue((Path(workdir) / "src/F.txt").exists())
+        self.assertFalse((self.proj / "src/F.txt").exists())
+        self.assertIn(branch, self.git("branch", "--list", "aibrain/*"))
+        self.assertEqual(self.sql("SELECT files FROM chat_changes"), [(1,)])
+        # The main thread keeps the project's own checkout.
+        self.chat("@claude pe principal")
+        self.assertEqual(Path(self.calls()[-1]["cwd"]).resolve(), self.proj.resolve())
+        self.assertNotIn("own git worktree", self.calls()[-1]["stdin"])
+        # Opening the thread again reuses its worktree; a deleted one is made again on its branch.
+        shutil.rmtree(workdir)
+        self.chat("@claude din nou", cmd=["java", "-jar", str(CHAT_JAR), "--thread", "Cache nou"])
+        self.assertTrue((Path(workdir) / ".git").exists())
+        self.assertEqual(Path(self.calls()[-1]["cwd"]).resolve(), Path(workdir).resolve())
+
     def test_old_thread_table_gets_topics_keeping_ids(self):
         """A v4 database (one thread per project, project UNIQUE): rebuilt in place, ids and messages kept."""
         self.chat("@claude salut")
@@ -580,10 +603,10 @@ class ChatTest(unittest.TestCase):
             r = subprocess.run(["java", "-jar", str(CHAT_JAR), "--migrate"], env=self.env,
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("chat schema v5 ok", r.stdout)
+            self.assertIn("chat schema v6 ok", r.stdout)
         tables = {r[0] for r in self.sql("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertTrue({"chat_threads", "chat_messages", "chat_agent_state", "chat_agent_usage", "chat_steps", "chat_changes", "sessions", "messages"} <= tables)
-        self.assertEqual(self.sql("SELECT value FROM meta WHERE key='chat_schema_version'"), [("5",)])
+        self.assertEqual(self.sql("SELECT value FROM meta WHERE key='chat_schema_version'"), [("6",)])
 
 
 if __name__ == "__main__":

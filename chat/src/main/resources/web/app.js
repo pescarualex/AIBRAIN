@@ -102,11 +102,48 @@ function setBusy(b) {
   stopBtn.hidden = !b;
 }
 
+// ------------------------------------------------------------------ the topic thread's branch
+
+async function refreshBranch() {
+  const bar = $('branch');
+  if (!S.topic) { bar.hidden = true; return; }
+  try {
+    const b = await api('/api/branch?' + q({ root: S.root, topic: S.topic }));
+    if (!b.branch) { bar.hidden = true; return; }
+    bar.hidden = false;
+    $('branchInfo').textContent = '⎇ ' + b.branch + ' · ' + (b.dirty ? b.dirty + ' fișiere necomise' : 'tot e comis')
+      + ' · ' + b.ahead + ' commit-uri peste ' + b.base + (b.behind ? ', ' + b.behind + ' în urmă' : '');
+    $('updateBtn').textContent = 'Aduce ' + b.base;
+    $('mergeBtn').textContent = 'Merge în ' + b.base;
+    $('commitBtn').disabled = !b.dirty;
+    $('updateBtn').disabled = !b.behind || b.dirty > 0;
+    $('mergeBtn').disabled = !b.ahead || b.dirty > 0;
+  } catch (e) { bar.hidden = true; }
+}
+
+async function gitAction(path, body) {
+  try {
+    const r = await api(path, Object.assign({ root: S.root, topic: S.topic }, body || {}));
+    showHint(r.message, false);
+  } catch (e) { showHint(e.message, true); }
+  refreshBranch();
+}
+
+$('commitBtn').addEventListener('click', () => {
+  const m = (prompt('Mesajul commit-ului:', S.topic) || '').trim();
+  if (m) gitAction('/api/commit', { message: m });
+});
+$('updateBtn').addEventListener('click', () => gitAction('/api/update'));
+$('mergeBtn').addEventListener('click', () => {
+  if (confirm($('mergeBtn').textContent + '? Se face în proiectul principal.')) gitAction('/api/merge');
+});
+
 function apply(r) {
   const stick = nearBottom();
   const opt = [...$('proj').options].find((o) => o.value === S.key);
   if (opt && r.count != null) opt.textContent = opt.textContent.replace(/ · \d+ mesaje$/, '') + ' · ' + r.count + ' mesaje';
   for (const e of r.entries) addEntry(e);
+  if (r.entries.length) refreshBranch();   // a turn or a git line: the branch may have changed
   S.sig = r.sig;
   setRunning(r.running);
   renderUsage(r.usage);
@@ -127,6 +164,7 @@ async function openThread(key) {
     const r = await api('/api/thread?' + q({ root: S.root, topic: S.topic }));
     if (gen !== S.gen) return;
     apply(r);
+    refreshBranch();
     $('older').classList.toggle('show', S.first != null && S.first > 1);
     toBottom();
     setTimeout(toBottom, 100);   // after fonts and code boxes settle
