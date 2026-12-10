@@ -298,16 +298,21 @@ final class ChatPane extends BorderPane {
         db.submit(() -> {
             try {
                 // Who works first: an answer is stored before its agent counts as done (see ChatServer.thread).
+                List<ChatEngine.Queued> waiting = e.queued();
                 List<ChatEngine.Live> working = e.live();
                 List<Entry> fresh = e.count() > after ? e.after(after) : List.of();
                 // Rendered here, off the UI thread (the steps can be long).
                 List<String> items = new ArrayList<>();
                 for (ChatEngine.Live w : working) items.add(item(w.agent(), w.seq(), w.elapsedMs(), w.steps()));
+                List<String> queue = new ArrayList<>();
+                for (ChatEngine.Queued q : waiting)
+                    queue.add("{id:" + q.id() + ",html:" + ChatHtml.js(com.aibrain.chat.ThreadHtml.queued(q)) + "}");
                 Platform.runLater(() -> {
                     polling = false;
                     if (engine != e) return;
                     for (Entry m : fresh) show(m, false);
                     script("running([" + String.join(",", items) + "])");
+                    script("queued([" + String.join(",", queue) + "])");
                     if (stop.isVisible() != isBusy()) updateBusy();
                     if (!fresh.isEmpty()) {
                         refreshStatus();
@@ -446,6 +451,15 @@ final class ChatPane extends BorderPane {
         }
         public void diff(String seq) { showDiff(Integer.parseInt(seq)); }
         public void revert(String seq) { revertTurn(Integer.parseInt(seq)); }
+        /** "✕ Scoate" on a message waiting in the queue. */
+        public void unqueue(String id) {
+            ChatEngine e = engine;
+            if (e == null) return;
+            background(() -> e.cancelQueued(Integer.parseInt(id)), removed -> {
+                if (!removed) warn("Mesajul nu mai e în coadă.");
+                pollLive();
+            });
+        }
     }
 
     // ---- a turn's changes in the project ----
@@ -610,19 +624,26 @@ final class ChatPane extends BorderPane {
             return;
         }
         ChatEngine e = engine;
-        // Only an agent still working on an earlier message has to wait; the other one can take this.
-        String why = e.busyMessage(r.recipients());
-        if (why != null) {
-            warn(why);
+        // A recipient still working (or with a message waiting): this one waits in the queue and goes by itself.
+        ChatEngine.Claim claim;
+        try {
+            claim = e.claimOrQueue(r);
+        } catch (ChatEngine.BusyException ex) {
+            warn(ex.getMessage());
             return;
         }
         input.clear();
+        if (claim.queued() > 0) {
+            warn("În coadă: pleacă singur când agentul e liber.");
+            pollLive();
+            return;
+        }
         running++;
         updateBusy();
         script("removeId('empty')");
         turns.submit(() -> {
             try {
-                e.send(r, new ChatEngine.Listener() {
+                e.send(claim, r, new ChatEngine.Listener() {
                     @Override public void sent(Entry m) {
                         Platform.runLater(() -> {
                             show(m, true);

@@ -113,6 +113,14 @@ final class ChatHtml {
           if (stick) toBottom();
           repaint();
         }
+        // The messages waiting in the queue, at the end of the thread.
+        function queued(list) {
+          var log = document.getElementById('log'), before = log.innerHTML.length, stick = nearBottom();
+          AIBRAIN.syncQueued(log, list, decorate);
+          if (log.innerHTML.length === before) return;
+          if (stick) toBottom();
+          repaint();
+        }
         function clearLog(html) { var log = document.getElementById('log'); log.innerHTML = html || ''; decorate(log); repaint(); }
         document.addEventListener('click', function (e) {
           var a = e.target.closest ? e.target.closest('a') : null;
@@ -127,6 +135,7 @@ final class ChatHtml {
             else app.diff(b.getAttribute('data-seq'));
           }
           else if (b.classList.contains('revert-btn')) app.revert(b.getAttribute('data-seq'));
+          else if (b.classList.contains('unqueue')) app.unqueue(b.getAttribute('data-id'));
         });
         function showDiff(seq, html) {
           var log = document.getElementById('log');

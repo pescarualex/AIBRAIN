@@ -112,6 +112,20 @@ var AIBRAIN = (function () {
   }
   setInterval(tick, 1000);
 
-  return { placeEntry: placeEntry, placePending: placePending, syncRunning: syncRunning, clock: clock,
+  /** The waiting messages (q = [{id, html}]): at the end of the thread, in order; gone ones removed. */
+  function syncQueued(log, q, prepare) {
+    var want = {};
+    q.forEach(function (m) {
+      want['q-' + m.id] = true;
+      var el = find(log, 'q-' + m.id);
+      var fresh = build(m.html, prepare)[0];
+      if (!el || el.outerHTML !== fresh.outerHTML) { if (el) el.remove(); el = fresh; }
+      log.appendChild(el);
+    });
+    var qs = log.querySelectorAll('.queued');
+    for (var i = 0; i < qs.length; i++) if (!want[qs[i].id]) qs[i].remove();
+  }
+
+  return { placeEntry: placeEntry, placePending: placePending, syncRunning: syncRunning, syncQueued: syncQueued, clock: clock,
            toggleDiff: toggleDiff, diffOpen: diffOpen, markReverted: markReverted };
 })();

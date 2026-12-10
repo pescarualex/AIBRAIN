@@ -404,6 +404,7 @@ public final class ChatServer {
                 case "POST /api/send" -> send(x);
                 case "POST /api/new" -> newSessions(x);
                 case "POST /api/stop" -> stop(x);
+                case "POST /api/unqueue" -> unqueue(x);
                 case "GET /api/diff" -> diff(x);
                 case "POST /api/topic" -> newTopic(x);
                 case "GET /api/branch" -> branch(x);
@@ -513,14 +514,21 @@ public final class ChatServer {
         }
         // Who works first, the messages after: an agent's answer is stored before it counts as done, so
         // "nobody works" here means every answer is in the entries below (never one in between).
+        List<ChatEngine.Queued> queued = p.engine.queued();
         List<ChatEngine.Live> live = p.engine.live();
-        String signature = signature(live);
+        String signature = signature(live, queued);
         List<Entry> entries = after == null ? p.engine.last(PAGE) : p.engine.after(after);
         ObjectNode o = M.createObjectNode();
         o.put("root", p.engine.root().toString());
         o.put("count", p.engine.count());
         o.set("entries", entries(entries));
         o.put("sig", signature);
+        ArrayNode waiting = o.putArray("queued");
+        for (ChatEngine.Queued m : queued) {
+            ObjectNode w = waiting.addObject();
+            w.put("id", m.id());
+            w.put("html", ThreadHtml.queued(m));
+        }
         // Every turn of this app (web and desktop tab), with what the agent has done so far.
         ArrayNode running = o.putArray("running");
         for (ChatEngine.Live l : live) {
@@ -568,13 +576,20 @@ public final class ChatServer {
         }
         Route route = ChatEngine.parse(text);
         if (route == null) throw new BadRequest(400, "Începe mesajul cu @claude, @codex sau @both, urmat de text.");
-        // An agent still working on an earlier message cannot take this one; the other agent can.
-        String busy = p.engine.busyMessage(route.recipients());
-        if (busy != null) throw new BadRequest(409, busy);
+        // A recipient still working (or with a message waiting): this one waits in the queue, and goes by itself.
+        ChatEngine.Claim claim = p.engine.claimOrQueue(route);
+        if (claim.queued() > 0) {
+            log.println("[web] în coadă → " + String.join(", ", route.recipients()) + " · " + p.engine.root().getFileName());
+            ObjectNode o = M.createObjectNode();
+            o.put("seq", 0);
+            o.put("queued", claim.queued());
+            json(x, 200, o);
+            return;
+        }
         CompletableFuture<Integer> stored = new CompletableFuture<>();
         Thread turn = new Thread(() -> {
             try {
-                p.engine.send(route, new ChatEngine.Listener() {
+                p.engine.send(claim, route, new ChatEngine.Listener() {
                     @Override public void sent(Entry message) {
                         stored.complete(message.seq());
                         log.println("[web] #" + message.seq() + " → " + String.join(", ", route.recipients())
@@ -753,6 +768,21 @@ public final class ChatServer {
         json(x, 200, o);
     }
 
+    private void unqueue(HttpExchange x) throws Exception {
+        JsonNode body = body(x);
+        Project p = project(body.path("root").asText(null), body.path("topic").asText(""));
+        boolean removed;
+        try {
+            removed = p.engine.cancelQueued(body.path("id").asInt());
+        } catch (ChatEngine.BusyException e) {
+            throw new BadRequest(409, e.getMessage());
+        }
+        if (!removed) throw new BadRequest(404, "Mesajul nu mai e în coadă.");
+        ObjectNode o = M.createObjectNode();
+        o.put("ok", true);
+        json(x, 200, o);
+    }
+
     private void stop(HttpExchange x) throws Exception {
         body(x);
         ChatEngine.cancel();
@@ -797,13 +827,14 @@ public final class ChatServer {
     }
 
     private static String signature(Project p) throws Exception {
-        return signature(p.engine.live());
+        return signature(p.engine.live(), p.engine.queued());
     }
 
-    private static String signature(List<ChatEngine.Live> live) {
+    private static String signature(List<ChatEngine.Live> live, List<ChatEngine.Queued> queued) {
         List<String> parts = new ArrayList<>();
         for (ChatEngine.Live l : live) parts.add(l.agent() + ":" + l.seq() + ":" + l.steps().size());
         Collections.sort(parts);
+        for (ChatEngine.Queued q : queued) parts.add("q" + q.id() + (q.starting() ? "s" : ""));
         return String.join(",", parts);
     }
 

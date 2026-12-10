@@ -220,6 +220,11 @@ a conflict stays in the worktree, for an agent to resolve) and **Merge în main*
 checkout; on a conflict it is aborted and nothing changes there). Each action leaves a line in the
 thread, which the agents get. A deleted worktree is made again on its branch.
 
+**Queue.** A message to an agent that still works (or that has a message waiting already) is not
+refused: it waits in the thread's queue, shown as a faded bubble ("în coadă") with **✕ Scoate**, and
+goes by itself as soon as its agents are free, in the order it was written. Stop empties the queue
+too. The queue lives in the app (desktop and phone share it); the terminal chat sends one at a time.
+
 **Checks.** `/check ./gradlew :app:testDebugUnitTest` (in the message box, on desktop, phone or
 terminal) sets the project's check command; `/check` shows it, `/check off` removes it. After every
 turn that changed files it runs with `sh -c` in the thread's folder (one at a time per folder, at

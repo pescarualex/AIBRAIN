@@ -146,6 +146,7 @@ function apply(r) {
   if (r.entries.length) refreshBranch();   // a turn or a git line: the branch may have changed
   S.sig = r.sig;
   setRunning(r.running);
+  AIBRAIN.syncQueued(log, r.queued || [], prepare);
   renderUsage(r.usage);
   if (stick) toBottom();
   if (!log.children.length) log.innerHTML = '<div class="empty">Niciun mesaj încă. Începe cu @claude, @codex sau @both.</div>';
@@ -219,6 +220,12 @@ log.addEventListener('click', async (ev) => {
   const b = ev.target.closest && ev.target.closest('button.act');
   if (!b || !S.root) return;
   const seq = Number(b.dataset.seq);
+  if (b.classList.contains('unqueue')) {
+    b.disabled = true;
+    try { await api('/api/unqueue', { root: S.root, topic: S.topic, id: Number(b.dataset.id) }); b.closest('.queued').remove(); }
+    catch (e) { showHint(e.message, true); b.disabled = false; }
+    return;
+  }
   if (b.classList.contains('review-btn')) {
     input.value = b.dataset.text;
     input.dispatchEvent(new Event('input'));
@@ -391,7 +398,8 @@ async function submit() {
   if (!cmd && text.replace(ROUTE, '').trim() === '') { showHint('Scrie și mesajul după destinatar.', true); return; }
   send.disabled = true;
   try {
-    await api('/api/send', { root: S.root, topic: S.topic, text });
+    const r = await api('/api/send', { root: S.root, topic: S.topic, text });
+    if (r.queued) showHint('În coadă: pleacă singur când agentul e liber.', false);
     input.value = ''; localStorage.removeItem('aibrain.draft.' + S.key);
     grow(); updateHint();
     toBottom();
@@ -404,7 +412,7 @@ async function submit() {
 }
 
 async function stop() {
-  try { await api('/api/stop', {}); showHint('Oprit. Răspunsurile apar ca eșuate.', false); }
+  try { await api('/api/stop', {}); showHint('Oprit. Răspunsurile apar ca eșuate; coada s-a golit.', false); }
   catch (e) { showHint(e.message, true); }
 }
 

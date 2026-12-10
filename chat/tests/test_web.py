@@ -135,7 +135,7 @@ class WebTest(unittest.TestCase):
             entries += r["entries"]
             last = r["count"]
             sig = r["sig"]
-            if not r["running"]:
+            if not r["running"] and not r["queued"]:
                 return entries
         self.fail("agenții nu au terminat")
 
@@ -253,9 +253,11 @@ class WebTest(unittest.TestCase):
         now = self.get_json(f"/api/thread?root={root}&after=2")
         self.assertEqual(sorted(r["agent"] for r in now["running"]), ["claude", "codex"])
         self.assertIn('id="p-claude-3"', next(r["html"] for r in now["running"] if r["agent"] == "claude"))
-        # One turn at a time per project.
+        # Codex works: a message to it waits in the queue (taken out again here).
         status, body = self.post_json("/api/send", {"root": root, "text": "@codex încă unul"})
-        self.assertEqual(status, 409)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["seq"], 0)
+        self.assertEqual(self.post_json("/api/unqueue", {"root": root, "id": body["queued"]})[0], 200)
         entries = self.wait_idle(root, 2)
         by_seq = {e["seq"]: e for e in entries}
         self.assertEqual(sorted(by_seq), [3, 4, 5])
@@ -290,25 +292,42 @@ class WebTest(unittest.TestCase):
             time.sleep(0.3)
         else:
             self.fail("codex nu a terminat primul")
-        # Claude is busy: a message to it (or to both) is refused with the reason, and nothing is stored.
-        status, body = self.post_json("/api/send", {"root": root, "text": "@claude grăbește-te"})
-        self.assertEqual(status, 409)
-        self.assertIn("Claude lucrează", body["error"])
-        status, body = self.post_json("/api/send", {"root": root, "text": "@both amândoi"})
-        self.assertEqual(status, 409)
-        self.assertIn("doar @codex", body["error"])
         # Codex is free: it takes the next message while Claude keeps working.
         status, body = self.post_json("/api/send", {"root": root, "text": "@codex răspuns pentru tine"})
         self.assertEqual(status, 200, body)
         seq = body["seq"]
+        self.assertGreater(seq, 0)
         now = self.get_json(f"/api/thread?root={root}&after=2")
         self.assertEqual(sorted(r["agent"] for r in now["running"]), ["claude", "codex"])
-        entries = self.wait_idle(root, 2, timeout=60)
-        replies = {(e["author"], e.get("replyTo")) for e in entries if e["author"] in ("claude", "codex")}
-        self.assertIn(("claude", 3), replies)
-        self.assertIn(("codex", seq), replies)
+        # Busy agents: messages wait in the queue, in order; nothing is stored yet.
+        ids = []
+        for text in ("@claude grăbește-te", "@both amândoi", "@codex după"):
+            status, body = self.post_json("/api/send", {"root": root, "text": text})
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body["seq"], 0)
+            ids.append(body["queued"])
+        q = self.get_json(f"/api/thread?root={root}&after=2")["queued"]
+        self.assertEqual([m["id"] for m in q], ids)
+        self.assertIn("în coadă · pleacă când e liber Claude", q[0]["html"])
+        self.assertIn("✕ Scoate", q[0]["html"])
+        self.assertIn("grăbește-te", q[0]["html"])
         self.assertEqual(self.sql("SELECT count(*) FROM chat_messages WHERE author='user'"), [(3,)])
+        # Taken out: gone; a second time, not there.
+        self.assertEqual(self.post_json("/api/unqueue", {"root": root, "id": ids[2]})[0], 200)
+        self.assertEqual(self.post_json("/api/unqueue", {"root": root, "id": ids[2]})[0], 404)
+        # The rest goes by itself, in order, when Claude is free.
+        entries = self.wait_idle(root, 2, timeout=60)
+        users = [t for (t,) in self.sql("SELECT text FROM chat_messages WHERE author='user' ORDER BY seq")]
+        self.assertEqual(users[-3:], ["răspuns pentru tine", "grăbește-te", "amândoi"])
+        replies = [(a, r) for (a, r) in self.sql("SELECT author, reply_to FROM chat_messages WHERE author!='user' ORDER BY seq")]
+        by_text = dict(self.sql("SELECT text, seq FROM chat_messages WHERE author='user'"))
+        self.assertIn(("claude", by_text["grăbește-te"]), replies)
+        self.assertIn(("claude", by_text["amândoi"]), replies)
+        self.assertIn(("codex", by_text["amândoi"]), replies)
+        self.assertIn(("codex", seq), replies)
+        self.assertNotIn("după", users)
         self.assertEqual(self.sql("SELECT count(*) FROM chat_messages WHERE status!='ok'"), [(0,)])
+        self.assertEqual(self.get_json(f"/api/thread?root={root}&after=2")["queued"], [])
 
     def test_live_steps_and_answer_slots(self):
         """While agents work the thread shows their steps; answers go under their question, @both side by side."""
@@ -661,6 +680,8 @@ class WebTest(unittest.TestCase):
         root = str(self.proj)
         status, body = self.post_json("/api/send", {"root": root, "text": "@claude ceva lung"})
         self.assertEqual(status, 200, body)
+        status, body = self.post_json("/api/send", {"root": root, "text": "@claude în coadă"})
+        self.assertTrue(body["queued"])
         time.sleep(1.5)
         status, _ = self.post_json("/api/stop", {})
         self.assertEqual(status, 200)
@@ -669,6 +690,7 @@ class WebTest(unittest.TestCase):
         self.assertEqual(reply["author"], "claude")
         self.assertIn("EȘUAT", reply["html"])
         self.assertIn("oprit de utilizator", reply["html"])
+        self.assertEqual(self.sql("SELECT count(*) FROM chat_messages WHERE text='în coadă'"), [(0,)])   # Stop emptied the queue
         status, body = self.post_json("/api/send", {"root": root, "text": "/new"})
         self.assertEqual(status, 200, body)
         self.assertEqual(self.sql("SELECT author FROM chat_messages WHERE seq=?", body["seq"]), [("system",)])

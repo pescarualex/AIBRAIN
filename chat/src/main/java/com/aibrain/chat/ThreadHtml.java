@@ -119,6 +119,17 @@ public final class ThreadHtml {
         return b.append("</div>").toString();
     }
 
+    /** A message waiting in the queue, as a faded bubble with a button that takes it out. */
+    public static String queued(ChatEngine.Queued q) {
+        String to = q.recipients().size() > 1 ? "both" : q.recipients().get(0);
+        String names = String.join(" și ", q.recipients().stream().map(ThreadHtml::name).toList());
+        return "<div class=\"msg user queued\" id=\"q-" + q.id() + "\"><div class=\"meta\">în coadă · "
+            + (q.starting() ? "pleacă acum" : "pleacă când e liber " + escape(names))
+            + (q.starting() ? "" : " <button class=\"act unqueue\" data-id=\"" + q.id() + "\">✕ Scoate</button>")
+            + "</div><div class=\"bubble\"><span class=\"to " + escape(to) + "\">@" + escape(to) + "</span> "
+            + escape(q.text()) + "</div></div>";
+    }
+
     /** Under an answer: its changes in the project (opens the diff) and a review by the other agent. */
     static String actions(Entry e, String agent) {
         ChatEngine.Changes ch = e.changes();
@@ -337,6 +348,8 @@ public final class ThreadHtml {
         .msg { margin:0 0 26px; }
         .user { display:flex; flex-direction:column; align-items:flex-end; }
         .user .meta { color:var(--dim); font-size:13px; margin-bottom:6px; }
+        .user.queued .bubble { opacity:.6; border:1px dashed var(--line2); }
+        .user.queued .meta .act { padding:2px 8px; margin-left:6px; font-size:12px; }
         .bubble { max-width:78%; background:var(--user); border-radius:16px 16px 4px 16px; padding:11px 16px;
                   white-space:pre-wrap; overflow-wrap:anywhere; }
         .to { font-weight:600; } .to.claude { color:var(--claude); } .to.codex { color:var(--codex); } .to.both { color:var(--both); }
