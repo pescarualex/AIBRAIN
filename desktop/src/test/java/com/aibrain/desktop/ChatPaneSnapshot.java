@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class ChatPaneSnapshot extends Application {
 
     @Override public void start(Stage stage) {
-        ChatPane pane = new ChatPane(getHostServices());
+        ChatPane pane = new ChatPane(getHostServices(), new PhoneAccess());
         Scene scene = new Scene(pane, 1280, 860);
         scene.getStylesheets().add(App.class.getResource("style.css").toExternalForm());
         stage.setScene(scene);

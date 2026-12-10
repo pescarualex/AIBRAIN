@@ -95,14 +95,61 @@ public final class ChatServer {
 
     // ---------------------------------------------------------------- start
 
+    /** An agent working on a turn started from the web: shown as "working" in the desktop tab too. */
+    public record Working(String agent, int seq, long elapsedMs) {}
+
+    /** A running server: the link for the phone, how it is reached, and stop. */
+    public static final class Handle {
+        private final HttpServer http;
+        private final java.util.concurrent.ExecutorService pool;
+        private final ChatServer server;
+        /** The login link with the token: what the QR code holds. */
+        public final String url;
+        /** Whether it is reached over HTTPS (tailscale serve): the phone can install it as an app. */
+        public final boolean https;
+        /** Romanian lines about how the phone reaches it. */
+        public final List<String> notes = new ArrayList<>();
+        public final Path tokenFile;
+        public final String address;
+
+        private Handle(HttpServer http, java.util.concurrent.ExecutorService pool, ChatServer server, String url,
+                       boolean https, Path tokenFile, String address) {
+            this.http = http;
+            this.pool = pool;
+            this.server = server;
+            this.url = url;
+            this.https = https;
+            this.tokenFile = tokenFile;
+            this.address = address;
+        }
+
+        /** Stop listening. A turn already running finishes and is stored. */
+        public void stop() {
+            http.stop(0);
+            pool.shutdownNow();
+        }
+
+        /** Agents working on web turns in the thread of {@code root}. */
+        public List<Working> working(String root) {
+            Project p = server.projects.get(root);
+            if (p == null) return List.of();
+            long now = System.currentTimeMillis();
+            List<Working> out = new ArrayList<>();
+            for (var e : new HashMap<>(p.running).entrySet())
+                out.add(new Working(e.getKey(), (int) e.getValue()[0], now - e.getValue()[1]));
+            return out;
+        }
+    }
+
     /**
+     * Start listening.
      * {@code bind}: an address, "lan", "tailscale", or null for Tailscale else localhost.
      * {@code https}: behind {@code tailscale serve} (HTTPS with a real certificate on the MagicDNS
      * name, which the phone can install as an app): listen on localhost only, link to that name.
      * {@code publicUrl}: the address the phone uses, when it is not this server's own.
      */
-    public static void serve(String bind, int port, boolean newToken, boolean https, String publicUrl,
-                             PrintStream out) throws Exception {
+    public static Handle start(String bind, int port, boolean newToken, boolean https, String publicUrl,
+                               PrintStream log) throws Exception {
         ChatEngine.migrate();
         Path tokenFile = tokenFile();
         String token = token(tokenFile, newToken);
@@ -118,50 +165,83 @@ public final class ChatServer {
             }
         }
         InetAddress addr = address(bind);
-        ChatServer server = new ChatServer(token, out, base != null && base.startsWith("https://"));
-        HttpServer http = HttpServer.create(new InetSocketAddress(addr, port), 0);
+        ChatServer server = new ChatServer(token, log, base != null && base.startsWith("https://"));
+        HttpServer http;
+        try {
+            http = HttpServer.create(new InetSocketAddress(addr, port), 0);
+        } catch (java.net.BindException e) {
+            throw new IllegalStateException("portul " + port + " e ocupat pe " + addr.getHostAddress()
+                + ": serverul web rulează probabil deja (din terminal sau serviciul aibrain-web)");
+        }
         http.createContext("/", server::handle);
-        http.setExecutor(Executors.newFixedThreadPool(16, r -> {
+        var pool = Executors.newFixedThreadPool(16, r -> {
             Thread t = new Thread(r, "aibrain-web");
             t.setDaemon(true);
             return t;
-        }));
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            ChatEngine.cancel();   // no agent keeps running without the server
-            http.stop(0);
-        }));
+        });
+        http.setExecutor(pool);
         http.start();
 
         String host = addr.getHostAddress();
         int bound = http.getAddress().getPort();
         String url = (base != null ? base : "http://" + host + ":" + bound) + "/login?t=" + token;
-        out.println("AIBRAIN web chat · ascult pe " + host + ":" + bound);
+        Handle h = new Handle(http, pool, server, url, base != null && base.startsWith("https://"), tokenFile,
+            host + ":" + bound);
         if (https) {
-            out.println("HTTPS prin tailscale serve: " + base + " (doar în rețeaua ta Tailscale).");
-            if (!servesPort(bound)) {
-                out.println("Atenție: tailscale serve nu trimite încă la portul " + bound + ". Rulează o dată:");
-                out.println("  sudo tailscale serve --bg " + bound);
-            }
-            out.println("Pe telefon, din Chrome: meniu → Instalează aplicația.");
+            h.notes.add("HTTPS prin tailscale serve: " + base + " (doar în rețeaua ta Tailscale).");
+            if (!servesPort(bound))
+                h.notes.add("Atenție: tailscale serve nu trimite încă la portul " + bound
+                    + ". Rulează o dată: sudo tailscale serve --bg " + bound);
+            h.notes.add("Pe telefon, din Chrome: meniu → Instalează aplicația.");
         } else if (addr.isLoopbackAddress()) {
-            out.println("Doar pe acest calculator (localhost): nu am găsit interfața Tailscale (tailscale0).");
-            out.println("Pentru telefon: instalează Tailscale pe PC și pe telefon, apoi repornește serverul.");
+            h.notes.add("Doar pe acest calculator (localhost): nu am găsit interfața Tailscale (tailscale0).");
+            h.notes.add("Pentru telefon: instalează Tailscale pe PC și pe telefon, apoi repornește serverul.");
         } else if (isTailscale(addr)) {
-            out.println("Prin Tailscale: telefonul trebuie să fie în aceeași rețea Tailscale (aplicația pornită).");
+            h.notes.add("Prin Tailscale: telefonul trebuie să fie în aceeași rețea Tailscale (aplicația pornită).");
         } else {
-            out.println("Atenție: adresă în afara Tailscale. Oricine din rețeaua aceasta ajunge la pagină;");
-            out.println("fără token nu vede nimic, dar folosește asta doar într-o rețea în care ai încredere.");
+            h.notes.add("Atenție: adresă în afara Tailscale. Oricine din rețeaua aceasta ajunge la pagină;");
+            h.notes.add("fără token nu vede nimic, dar folosește asta doar într-o rețea în care ai încredere.");
         }
+        return h;
+    }
+
+    /**
+     * The best way for the phone, for the desktop toggle: HTTPS behind {@code tailscale serve} when it
+     * forwards to this port, else plain HTTP on the Tailscale interface; never another network.
+     */
+    public static Handle startAuto(int port, PrintStream log) throws Exception {
+        String name = tailscaleName();
+        if (name != null && servesPort(port)) return start(null, port, false, true, null, log);
+        if (interfaceAddress("tailscale0") == null)
+            throw new IllegalStateException("Tailscale nu rulează pe acest PC (nu există interfața tailscale0). "
+                + "Pornește-l cu: sudo tailscale up");
+        Handle h = start("tailscale", port, false, false, null, log);
+        if (name != null)
+            h.notes.add("Pentru aplicație instalabilă pe telefon (HTTPS): rulează o dată sudo tailscale serve --bg "
+                + port + ", apoi pornește din nou accesul.");
+        return h;
+    }
+
+    /** The terminal server ({@code dual-cli --serve}): start, print the link and QR code, run until Ctrl+C. */
+    public static void serve(String bind, int port, boolean newToken, boolean https, String publicUrl,
+                             PrintStream out) throws Exception {
+        Handle h = start(bind, port, newToken, https, publicUrl, out);
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            ChatEngine.cancel();   // no agent keeps running without the server
+            h.stop();
+        }));
+        out.println("AIBRAIN web chat · ascult pe " + h.address);
+        h.notes.forEach(out::println);
         out.println();
         out.println("Deschide pe telefon (o singură dată; apoi rămâi autentificat):");
-        out.println(url);
+        out.println(h.url);
         out.println();
         try {
-            out.print(qr(url));
+            out.print(qr(h.url));
         } catch (Exception e) {
             out.println("(codul QR nu a putut fi generat: " + e.getMessage() + ")");
         }
-        out.println("Tokenul e în " + tokenFile + " · un token nou: --new-token · oprire: Ctrl+C");
+        out.println("Tokenul e în " + h.tokenFile + " · un token nou: --new-token · oprire: Ctrl+C");
         Thread.currentThread().join();
     }
 
@@ -265,16 +345,25 @@ public final class ChatServer {
         return b.length == 4 && (b[0] & 0xff) == 100 && (b[1] & 0xc0) == 64;
     }
 
-    /** The link as a QR code in the terminal, two modules per character row. */
-    static String qr(String text) throws Exception {
+    /** The QR code of {@code text}: true = dark module, with a 2-module light margin. */
+    public static boolean[][] qrModules(String text) throws Exception {
         BitMatrix m = new QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0,
             Map.of(EncodeHintType.MARGIN, 2));
+        boolean[][] out = new boolean[m.getHeight()][m.getWidth()];
+        for (int y = 0; y < m.getHeight(); y++)
+            for (int x = 0; x < m.getWidth(); x++) out[y][x] = m.get(x, y);
+        return out;
+    }
+
+    /** The link as a QR code in the terminal, two modules per character row. */
+    static String qr(String text) throws Exception {
+        boolean[][] m = qrModules(text);
         StringBuilder b = new StringBuilder();
-        for (int y = 0; y < m.getHeight(); y += 2) {
+        for (int y = 0; y < m.length; y += 2) {
             // White on black: a light background with dark modules, on dark and light terminals alike.
             b.append("\u001b[97;40m");
-            for (int x = 0; x < m.getWidth(); x++) {
-                boolean top = m.get(x, y), bottom = y + 1 < m.getHeight() && m.get(x, y + 1);
+            for (int x = 0; x < m[y].length; x++) {
+                boolean top = m[y][x], bottom = y + 1 < m.length && m[y + 1][x];
                 b.append(top ? (bottom ? ' ' : '▄') : (bottom ? '▀' : '█'));
             }
             b.append("\u001b[0m\n");

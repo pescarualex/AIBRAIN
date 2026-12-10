@@ -87,7 +87,12 @@ file), the session's turns and tokens (Claude also reports a list-price cost) an
 both (5-hour and weekly, with reset times). The same
 figures are in `/status` in the terminal. Answers
 render as Markdown (tables, code blocks with a copy button) in a WebView; raw HTML in answers is
-escaped and links open in the browser. "Sesiune nouă" is `/new`. The tab opens the database for
+escaped and links open in the browser. Every 3 seconds the tab picks up messages stored from
+elsewhere (the phone, the terminal), each shown once. The **Telefon** toggle runs the web chat
+(below) inside the app, without a terminal: HTTPS behind `tailscale serve` when that forwards to
+port 8765, else HTTP on the Tailscale interface, never another network. It shows the QR code to
+scan (**Cod QR** shows it again) and turns itself on at the next launch if it was on. Turns started
+from the phone show their "working" placeholders in the tab too. "Sesiune nouă" is `/new`. The tab opens the database for
 writing (the Memory tab stays read-only) and finds `claude`/`codex` also outside the menu's PATH
 (nvm, `~/.local/bin`); `AIBRAIN_CHAT_CLAUDE_BIN` / `AIBRAIN_CHAT_CODEX_BIN` override them.
 

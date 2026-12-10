@@ -33,6 +33,7 @@ public class App extends Application {
     private final Label stats=new Label(), status=new Label("Select a topic or search result."), pageInfo=new Label(), links=new Label();
     private final Button previous=new Button("← Previous"), next=new Button("Next →");
     private ChatPane chat;
+    private final PhoneAccess phone=new PhoneAccess();
     private String session; private int rangeStart,rangeEnd,lastSeq,firstSeq; private long selectionVersion=0,queryVersion=0;
 
     @Override public void start(Stage stage) {
@@ -76,7 +77,7 @@ public class App extends Application {
         // The Chat tab is built when first opened: it opens the database for writing and loads WebKit.
         Tab memoryTab=new Tab("Memorie",memoryView),chatTab=new Tab("Chat");
         memoryTab.setClosable(false);chatTab.setClosable(false);
-        chatTab.selectedProperty().addListener((o,a,on)->{if(on&&chat==null){chat=new ChatPane(getHostServices());chatTab.setContent(chat);}});
+        chatTab.selectedProperty().addListener((o,a,on)->{if(on&&chat==null){chat=new ChatPane(getHostServices(),phone);chatTab.setContent(chat);}});
         TabPane root=new TabPane(memoryTab,chatTab);root.getStyleClass().add("main-tabs");
         stage.setOnCloseRequest(e->{
             if(chat==null||!chat.isBusy())return;
@@ -90,6 +91,8 @@ public class App extends Application {
         stage.setTitle("AIBRAIN");stage.setMinWidth(780);stage.setMinHeight(500);
         for(String res:new String[]{"icon-256.png","icon-64.png"}){var in=getClass().getResourceAsStream(res);if(in!=null)stage.getIcons().add(new javafx.scene.image.Image(in));}
         stage.setScene(scene);stage.show();refresh();
+        // The phone access was on when the app was last closed: turn it on again (quietly if Tailscale is down).
+        if(phone.wanted())phone.start(h->{},ex->System.err.println("aibrain: accesul de pe telefon nu a pornit: "+ex.getMessage()));
     }
     private String selectedSource(){return switch(source.getValue()){case "Claude Code"->"claude_code";case "Claude AI"->"claude_ai";case "Codex"->"codex";case "AIBRAIN Chat"->"aibrain_chat";default->"";};}
     private static String sourceLabel(String s){return s==null?"":s.replace('_',' ');}
@@ -145,6 +148,6 @@ public class App extends Application {
     @FunctionalInterface private interface Checked<T>{T get() throws Exception;}
     private <T> void run(Checked<T> action,java.util.function.Consumer<T> success){Task<T> task=new Task<>(){@Override protected T call()throws Exception{return action.get();}};task.setOnSucceeded(e->success.accept(task.getValue()));task.setOnFailed(e->{Throwable x=task.getException();status.setText("Could not read memory: "+(x==null?"unknown error":x.getMessage()));});worker.submit(task);}
     static String shortProject(String project){if(project==null||project.isBlank())return "";String[] parts=project.split("-");for(int i=parts.length-1;i>=0;i--)if(!parts[i].isBlank())return parts[i];return project;}
-    @Override public void stop(){worker.shutdownNow();if(chat!=null)chat.close();}
+    @Override public void stop(){worker.shutdownNow();phone.stop(false);if(chat!=null)chat.close();}
     public static void main(String[] args){launch(args);}
 }

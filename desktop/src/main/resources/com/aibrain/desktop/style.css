@@ -327,3 +327,12 @@
 .send:disabled { -fx-opacity: .45; }
 .send.stop { -fx-background-color: #2A2F3B; }
 .send .icon-stop { -fx-fill: #E8EAF0; }
+
+/* Phone access: the QR code dialog */
+.phone-dialog { -fx-background-color: #12151C; }
+.phone-title { -fx-text-fill: #E8EAF0; -fx-font-size: 20px; -fx-font-weight: bold; }
+.phone-text { -fx-text-fill: #C9CDD6; -fx-font-size: 14px; }
+.phone-dim { -fx-text-fill: #8F96A6; -fx-font-size: 13px; }
+.phone-warn { -fx-text-fill: #E0A84E; -fx-font-size: 13px; }
+.phone-link { -fx-font-size: 13px; }
+.chat-bar .toggle-button.phone-on, .chat-bar .toggle-button.phone-on:selected { -fx-text-fill: #7BD88F; -fx-border-color: #2F5A3A; }

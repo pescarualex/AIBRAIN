@@ -96,6 +96,34 @@ final class ChatHtml {
           if (stick) window.scrollTo(0, document.body.scrollHeight);
           repaint();
         }
+        // An entry that may already be shown (live updates race with this app's own turn): added once.
+        // If its "working" placeholder is there it takes that place; otherwise it goes before the
+        // placeholders still working, so they stay last.
+        function upsert(id, ph, html) {
+          var p = ph ? document.getElementById(ph) : null;
+          if (document.getElementById(id)) { if (p) { p.remove(); repaint(); } return; }
+          removeId('empty');
+          if (p) { replaceId(ph, html); return; }
+          var first = document.querySelector('#log .pending');
+          if (!first) { add(html, false); return; }
+          var stick = nearBottom();
+          var t = document.createElement('div'); t.innerHTML = html;
+          while (t.firstChild) { var n = t.firstChild; first.parentNode.insertBefore(n, first); if (n.nodeType === 1) decorate(n); }
+          if (stick) window.scrollTo(0, document.body.scrollHeight);
+          repaint();
+        }
+        // "Working" placeholders of turns started from the phone: shown while running, removed after.
+        function remote(list) {
+          var want = {};
+          list.forEach(function (r) {
+            want[r.id] = true;
+            if (document.getElementById(r.id)) return;
+            add(r.html, false);
+            var n = document.getElementById(r.id);
+            if (n) { n.classList.add('remote'); var el = n.querySelector('.elapsed'); if (el) el.dataset.t0 = Date.now() - r.ms; }
+          });
+          document.querySelectorAll('#log .pending.remote').forEach(function (n) { if (!want[n.id]) n.remove(); });
+        }
         function clearLog(html) { var log = document.getElementById('log'); log.innerHTML = html || ''; decorate(log); repaint(); }
         document.addEventListener('click', function (e) {
           var a = e.target.closest ? e.target.closest('a') : null;
