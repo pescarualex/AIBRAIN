@@ -80,17 +80,29 @@ final class TurnGit {
      * Returns null when done, else why not (Romanian).
      */
     static String revert(Path root, String before, String after) throws Exception {
-        Out d = git(root, null, null, "diff", "--binary", "--no-ext-diff", "--no-renames", before, after);
-        if (d.exit() != 0) return "nu am putut citi modificările: " + d.text().strip();
-        if (d.text().isBlank()) return "turul nu a modificat nimic";
-        Out check = git(root, null, d.text(), "apply", "-R", "--check", "-");
+        // As bytes: a file that is not UTF-8 must reach git apply unchanged.
+        Raw d = raw(root, null, null, "diff", "--binary", "--no-ext-diff", "--no-renames", before, after);
+        if (d.exit() != 0) return "nu am putut citi modificările: " + d.err().strip();
+        if (d.out().length == 0) return "turul nu a modificat nimic";
+        Out check = out(raw(root, null, d.out(), "apply", "-R", "--check", "-"));
         if (check.exit() != 0)
             return "fișierele s-au schimbat între timp, nu pot anula automat:\n" + check.text().strip();
-        Out apply = git(root, null, d.text(), "apply", "-R", "-");
+        Out apply = out(raw(root, null, d.out(), "apply", "-R", "-"));
         return apply.exit() == 0 ? null : "anularea a eșuat: " + apply.text().strip();
     }
 
     static Out git(Path root, Map<String, String> env, String stdin, String... args) throws Exception {
+        return out(raw(root, env, stdin == null ? null : stdin.getBytes(StandardCharsets.UTF_8), args));
+    }
+
+    record Raw(int exit, byte[] out, String err) {}
+
+    private static Out out(Raw r) {
+        String o = new String(r.out(), StandardCharsets.UTF_8);
+        return new Out(r.exit(), r.exit() == 0 ? o : r.err() + o);
+    }
+
+    static Raw raw(Path root, Map<String, String> env, byte[] stdin, String... args) throws Exception {
         List<String> cmd = new ArrayList<>();
         cmd.add("git");
         cmd.add("-c");
@@ -101,7 +113,7 @@ final class TurnGit {
         Process p = pb.start();
         Thread writer = new Thread(() -> {
             try (OutputStream os = p.getOutputStream()) {
-                if (stdin != null) os.write(stdin.getBytes(StandardCharsets.UTF_8));
+                if (stdin != null) os.write(stdin);
             } catch (Exception ignore) {
                 // git closed stdin
             }
@@ -118,11 +130,10 @@ final class TurnGit {
         try (InputStream in = p.getInputStream()) { out = in.readAllBytes(); }
         if (!p.waitFor(120, TimeUnit.SECONDS)) {
             p.destroyForcibly();
-            return new Out(-1, "git nu a răspuns în 120 s");
+            return new Raw(-1, new byte[0], "git nu a răspuns în 120 s");
         }
         errReader.join(2000);
-        String o = new String(out, StandardCharsets.UTF_8);
-        return new Out(p.exitValue(), p.exitValue() == 0 ? o : err.toString(StandardCharsets.UTF_8) + o);
+        return new Raw(p.exitValue(), out, err.toString(StandardCharsets.UTF_8));
     }
 
     private TurnGit() {}

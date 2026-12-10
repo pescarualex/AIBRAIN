@@ -152,9 +152,14 @@ public final class ChatServer {
         }
         InetAddress addr = address(bind);
         ChatServer server = new ChatServer(token, log, base != null && base.startsWith("https://"));
-        server.push = new WebPush(tokenFile.toAbsolutePath().getParent(), log);
+        try {
+            server.push = new WebPush(tokenFile.toAbsolutePath().getParent(), log);
+        } catch (Exception e) {
+            // A broken key file must not keep the chat from starting: only notifications are off.
+            log.println("[web] notificările nu sunt disponibile: " + e);
+        }
         WebPush push = server.push;
-        server.unwatch = ChatEngine.onFinished((engine, reply) -> {
+        if (push != null) server.unwatch = ChatEngine.onFinished((engine, reply) -> {
             String who = reply.author().equals("codex") ? "Codex" : "Claude";
             String project = engine.root().getFileName().toString()
                 + (engine.topic().isEmpty() ? "" : " · " + engine.topic());
@@ -607,7 +612,13 @@ public final class ChatServer {
 
     // ---------------------------------------------------------------- notifications
 
+    private WebPush push() throws BadRequest {
+        if (push == null) throw new BadRequest(503, "notificările nu sunt disponibile pe acest server (vezi jurnalul)");
+        return push;
+    }
+
     private void pushInfo(HttpExchange x) throws Exception {
+        WebPush push = push();
         ObjectNode o = M.createObjectNode();
         o.put("key", push.publicKey());
         o.put("count", push.count());
@@ -615,6 +626,7 @@ public final class ChatServer {
     }
 
     private void pushSubscribe(HttpExchange x) throws Exception {
+        WebPush push = push();
         try {
             push.subscribe(body(x));
         } catch (IllegalArgumentException e) {
@@ -625,11 +637,13 @@ public final class ChatServer {
     }
 
     private void pushUnsubscribe(HttpExchange x) throws Exception {
+        WebPush push = push();
         push.unsubscribe(body(x).path("endpoint").asText(""));
         pushInfo(x);
     }
 
     private void pushTest(HttpExchange x) throws Exception {
+        WebPush push = push();
         push.notifyAll("AIBRAIN", "Notificările merg: vei afla aici când termină un agent.", "aibrain-test", null, null);
         pushInfo(x);
     }

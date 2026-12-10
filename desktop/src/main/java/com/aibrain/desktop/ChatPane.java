@@ -166,6 +166,10 @@ final class ChatPane extends BorderPane {
             if (k.getCode() == KeyCode.ENTER && !k.isShiftDown()) {
                 k.consume();
                 submit();
+            } else if (k.getCode() == KeyCode.ENTER) {
+                // JavaFX's TextArea binds plain Enter to a new line, not Shift+Enter: insert it here.
+                k.consume();
+                input.replaceSelection("\n");
             } else if (k.getCode() == KeyCode.TAB && !k.isControlDown()) {
                 String done = complete(input.getText(), !k.isShiftDown());
                 if (done != null) {

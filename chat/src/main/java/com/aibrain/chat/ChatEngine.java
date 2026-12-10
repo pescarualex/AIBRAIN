@@ -305,6 +305,12 @@ public final class ChatEngine implements AutoCloseable {
      */
     private static final Map<Long, Map<String, Run>> WORKING = new HashMap<>();
 
+    /**
+     * The project directory of each thread in WORKING: the threads of one project (topics) share
+     * its files, so their turns overlap and undoing changes waits for all of them.
+     */
+    private static final Map<Long, Path> ROOTS = new HashMap<>();
+
     /** Most steps kept per turn; a long turn keeps its first ones and says how many came after. */
     static final int MAX_STEPS = 400;
 
@@ -341,17 +347,27 @@ public final class ChatEngine implements AutoCloseable {
         }
     }
 
-    private static synchronized void claim(long thread, List<String> agents) throws BusyException {
+    private static synchronized void claim(long thread, Path root, List<String> agents) throws BusyException {
         Map<String, Run> working = WORKING.computeIfAbsent(thread, k -> new HashMap<>());
         String why = busyMessage(working.keySet(), agents);
         if (why != null) throw new BusyException(why);
-        boolean together = !working.isEmpty() || agents.size() > 1;
-        if (together) for (Run r : working.values()) r.overlap = true;
+        ROOTS.put(thread, root);
+        List<Run> project = projectRuns(root);
+        boolean together = !project.isEmpty() || agents.size() > 1;
+        if (together) for (Run r : project) r.overlap = true;
         for (String a : agents) {
             Run r = new Run();
             r.overlap = together;
             working.put(a, r);
         }
+    }
+
+    /** Turns in progress in any thread of the project at {@code root} (this process only). */
+    private static synchronized List<Run> projectRuns(Path root) {
+        List<Run> out = new ArrayList<>();
+        for (Map.Entry<Long, Map<String, Run>> e : WORKING.entrySet())
+            if (root.equals(ROOTS.get(e.getKey()))) out.addAll(e.getValue().values());
+        return out;
     }
 
     private static synchronized void release(long thread, String agent) {
@@ -418,7 +434,7 @@ public final class ChatEngine implements AutoCloseable {
      */
     public void send(Route route, Listener listener) throws Exception {
         List<String> recipients = route.recipients();
-        claim(thread, recipients);
+        claim(thread, root, recipients);
         try {
             sendClaimed(route, listener);
         } finally {
@@ -573,7 +589,8 @@ public final class ChatEngine implements AutoCloseable {
     public Entry revert(int seq) throws Exception {
         Changes ch = stored(seq);
         if (ch.reverted()) throw new IllegalStateException("modificările turului #" + seq + " au fost deja anulate");
-        if (!working().isEmpty()) throw new BusyException("Așteaptă să termine agenții înainte de a anula modificări.");
+        if (!projectRuns(root).isEmpty())
+            throw new BusyException("Așteaptă să termine agenții (de pe toate firele proiectului) înainte de a anula modificări.");
         String why = TurnGit.revert(root, ch.before(), ch.after());
         if (why != null) throw new IllegalStateException(why);
         store.markReverted(thread, seq);

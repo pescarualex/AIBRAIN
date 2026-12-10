@@ -349,7 +349,8 @@ class WebTest(unittest.TestCase):
             return r.stdout
         shutil.rmtree(self.proj / ".git")
         git("init", "-q"); git("config", "user.email", "t@example.com"); git("config", "user.name", "t")
-        (self.proj / "README.md").write_text("proiect\n")
+        original = "proiect vechi: été\n".encode("latin-1")   # not UTF-8: undo must keep the bytes
+        (self.proj / "README.md").write_bytes(original)
         git("add", "-A"); git("commit", "-qm", "start")
         self.chat("@claude salut")
         self.serve(MOCK_EDIT_CLAUDE="README.md")
@@ -367,10 +368,10 @@ class WebTest(unittest.TestCase):
         self.assertIn("README.md", d["html"])
         self.assertIn("+claude: scrie în README", d["html"])
         self.assertIn("revert-btn", d["html"])
-        self.assertIn("claude: scrie în README", (self.proj / "README.md").read_text())
+        self.assertIn("claude: scrie în README".encode(), (self.proj / "README.md").read_bytes())
         status, body = self.post_json("/api/revert", {"root": root, "seq": reply["seq"]})
         self.assertEqual(status, 200, body)
-        self.assertEqual((self.proj / "README.md").read_text(), "proiect\n")
+        self.assertEqual((self.proj / "README.md").read_bytes(), original)
         status, body = self.post_json("/api/revert", {"root": root, "seq": reply["seq"]})
         self.assertEqual(status, 409)
         self.assertIn("deja anulate", body["error"])
@@ -467,6 +468,46 @@ class WebTest(unittest.TestCase):
         self.login()
         self.assertEqual(self.get_json("/api/push")["key"], before)
         self.assertEqual(self.get_json("/api/push")["count"], 1)
+
+    def test_turns_of_two_threads_of_one_project_overlap(self):
+        """Two topics of a project share its files: their turns are marked, undo waits for both."""
+        import subprocess
+        def git(*args):
+            r = subprocess.run(["git", *args], cwd=self.proj, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        shutil.rmtree(self.proj / ".git")
+        git("init", "-q"); git("config", "user.email", "t@example.com"); git("config", "user.name", "t")
+        (self.proj / "README.md").write_text("proiect\n")
+        git("add", "-A"); git("commit", "-qm", "start")
+        self.chat("@claude salut")
+        self.serve(MOCK_EDIT_CLAUDE="A.txt", MOCK_EDIT_CODEX="B.txt", MOCK_DELAY_CLAUDE="1", MOCK_DELAY_CODEX="4")
+        self.login()
+        root = str(self.proj)
+        self.assertEqual(self.post_json("/api/topic", {"root": root, "topic": "ui"})[0], 200)
+        status, main = self.post_json("/api/send", {"root": root, "text": "@claude pe firul principal"})
+        self.assertEqual(status, 200, main)
+        status, ui = self.post_json("/api/send", {"root": root, "topic": "ui", "text": "@codex pe firul ui"})
+        self.assertEqual(status, 200, ui)
+        entries = self.wait_idle(root, main["seq"])
+        reply = next(e for e in entries if e.get("replyTo") == main["seq"])
+        # Claude finished first; Codex (other thread) still works: no undo yet.
+        status, body = self.post_json("/api/revert", {"root": root, "seq": reply["seq"]})
+        self.assertEqual(status, 409, body)
+        self.assertIn("toate firele", body["error"])
+        end = time.time() + 30
+        while time.time() < end and self.sql("SELECT count(*) FROM chat_changes")[0][0] < 2:
+            time.sleep(0.2)
+        self.assertEqual({r[0] for r in self.sql("SELECT overlap FROM chat_changes")}, {1})
+        self.assertIn("⚠", reply["html"])
+
+    def test_broken_push_key_keeps_the_server_up(self):
+        self.chat("@claude salut")
+        self.tmp.joinpath("web-push-key").write_text("nu e o cheie")
+        self.serve()
+        self.login()
+        status, _, body = self.req("/api/push")
+        self.assertEqual(status, 503, body)
+        self.assertEqual(self.get_json(f"/api/thread?root={self.proj}")["count"], 2)
 
     def test_threads_by_topic(self):
         """The picker lists every thread; a new topic of a known project; messages stay in their thread."""
