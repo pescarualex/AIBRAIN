@@ -422,6 +422,31 @@ class ChatTest(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-qm", "start")
 
+    def test_plan_mode(self):
+        """/plan @agent: the agent only proposes (read-only CLI mode, told so); its answer can be approved."""
+        self.chat("/plan @claude cum facem cache-ul?")
+        c = self.calls()[-1]
+        self.assertEqual(c["argv"][c["argv"].index("--permission-mode") + 1], "plan")
+        self.assertIn("[PLAN MODE] Do not change any file", c["stdin"])
+        self.assertIn("cum facem cache-ul?", c["stdin"])
+        self.assertEqual(self.sql("SELECT text FROM chat_messages WHERE author='user'"), [("cum facem cache-ul?",)])
+        self.assertEqual(self.sql("SELECT seq FROM chat_plans"), [(1,)])
+        # The plan from the ExitPlanMode call is the answer, before the final text.
+        self.assertEqual(self.sql("SELECT text FROM chat_messages WHERE author='claude'"),
+                         [("PLANUL: 1. citesc 2. schimb\n\nPlanul e gata pentru aprobare.",)])
+        # Codex: a read-only sandbox, for a new session and a resumed one.
+        self.chat("/plan @codex și tu", "/plan @codex încă o dată")
+        for c in self.calls()[-2:]:
+            self.assertIn('sandbox_mode="read-only"', c["argv"])
+            self.assertEqual(c["argv"][c["argv"].index("-c") + 1], 'sandbox_mode="read-only"')
+        self.assertIn("resume", self.calls()[-1]["argv"])
+        # A message without /plan: the usual mode.
+        self.chat("@claude implementează")
+        self.assertNotIn("--permission-mode", self.calls()[-1]["argv"])
+        self.assertNotIn("[PLAN MODE]", self.calls()[-1]["stdin"].split("New message #")[-1])
+        self.assertNotIn('sandbox_mode="read-only"', self.calls()[-1]["argv"])
+        self.assertEqual(len(self.sql("SELECT seq FROM chat_plans")), 3)
+
     def checks(self):
         return [t for (t,) in self.sql("SELECT text FROM chat_messages WHERE recipients='check' ORDER BY seq")]
 

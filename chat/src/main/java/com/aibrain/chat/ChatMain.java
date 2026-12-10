@@ -137,6 +137,7 @@ public final class ChatMain {
           /new              sesiuni noi pentru Claude și Codex (firul rămâne; primesc
                             ultimele schimburi și memoria AIBRAIN); la pornire: --new
           /history [N]      ultimele N mesaje (implicit 20)
+          /plan @agent MSG  mod plan: agentul doar propune (fără modificări), apoi îl aprobi
           /check [CMD|off]  comanda de verificare a proiectului (ex. ./gradlew test), rulată
                             în folderul firului după fiecare tur care schimbă fișiere
           !CMD              rulează CMD acum în folderul firului; rezultatul intră în fir
@@ -190,7 +191,7 @@ public final class ChatMain {
             for (Entry e : engine.after(before)) printMessage(e);
             return true;
         }
-        if (input.startsWith("/")) return command(input);
+        if (input.startsWith("/") && !input.startsWith("/plan")) return command(input);
         Route route = ChatEngine.parse(input);
         if (route == null) {
             out.println("Alege cine răspunde: @claude, @codex sau @both, urmat de mesaj.");

@@ -114,6 +114,11 @@ if agent == "claude":
                                                   "cache_creation_input_tokens": 0, "output_tokens": 40}]}
     model_usage = {"claude-haiku-mock": {"outputTokens": 5, "contextWindow": 200000, "costUSD": 0.001},
                    "claude-mock-5": {"outputTokens": 40, "contextWindow": 1000000, "costUSD": 0.05}}
+    # Plan mode: as Claude Code does, the plan goes in an ExitPlanMode call; the final text only says so.
+    if "--permission-mode" in args and args[args.index("--permission-mode") + 1] == "plan":
+        print(json.dumps({"type": "assistant", "session_id": sid, "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "p1", "name": "ExitPlanMode", "input": {"plan": "PLANUL: 1. citesc 2. schimb"}}]}}))
+        text = "Planul e gata pentru aprobare."
     # stream-json --verbose, as Claude Code writes it: the final message, the plan limits, the result.
     print(json.dumps({"type": "assistant", "session_id": sid,
                       "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}))

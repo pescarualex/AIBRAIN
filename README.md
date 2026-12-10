@@ -220,6 +220,12 @@ a conflict stays in the worktree, for an agent to resolve) and **Merge în main*
 checkout; on a conflict it is aborted and nothing changes there). Each action leaves a line in the
 thread, which the agents get. A deleted worktree is made again on its branch.
 
+**Plan mode.** `/plan @claude …` (or `@codex`, `@both`) asks for a plan only: the agent is told not
+to change anything, and its CLI runs read-only (Claude Code with `--permission-mode plan`, whose plan
+from the ExitPlanMode call becomes the answer; Codex with `-c sandbox_mode="read-only"`). The message
+is tagged "plan"; its answer has **Aprobă planul**, which writes "@agent Aprobat: implementează
+planul din răspunsul #N." in the box, to send as it is or with changes.
+
 **Queue.** A message to an agent that still works (or that has a message waiting already) is not
 refused: it waits in the thread's queue, shown as a faded bubble ("în coadă") with **✕ Scoate**, and
 goes by itself as soon as its agents are free, in the order it was written. Stop empties the queue

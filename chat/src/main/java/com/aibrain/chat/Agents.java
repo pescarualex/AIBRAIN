@@ -93,7 +93,13 @@ final class Agents {
          * gets what the agent does while it works (tools, commands), from the CLI's event stream.
          */
         Result run(String sessionId, String prompt, Path cwd, Consumer<String> onSession,
-                   Consumer<ChatEngine.Step> onStep) throws Exception;
+                   Consumer<ChatEngine.Step> onStep, boolean plan) throws Exception;
+
+        /** A turn that may change files. */
+        default Result run(String sessionId, String prompt, Path cwd, Consumer<String> onSession,
+                           Consumer<ChatEngine.Step> onStep) throws Exception {
+            return run(sessionId, prompt, cwd, onSession, onStep, false);
+        }
     }
 
     static Agent byName(String name) {
@@ -148,9 +154,11 @@ final class Agents {
         public String display() { return "Claude"; }
 
         public Result run(String sessionId, String prompt, Path cwd, Consumer<String> onSession,
-                          Consumer<ChatEngine.Step> onStep) throws Exception {
+                          Consumer<ChatEngine.Step> onStep, boolean plan) throws Exception {
             List<String> cmd = new ArrayList<>(List.of(bin("AIBRAIN_CHAT_CLAUDE_BIN", "claude"),
                 "-p", "--output-format", "stream-json", "--verbose"));
+            // Plan mode: Claude Code's own (read only; the plan comes in its ExitPlanMode call).
+            if (plan) cmd.addAll(List.of("--permission-mode", "plan"));
             String sid = sessionId;
             if (sid == null) {
                 // Choose the id up front: it is excluded from import before the transcript exists.
@@ -163,13 +171,21 @@ final class Agents {
             onSession.accept(sid);
             // stream-json (not json): only the stream carries rate_limit_event, the plan limits.
             JsonNode[] rate = {null};
+            String[] proposed = {null};
             Proc p = Proc.run(cmd, cwd, prompt, line -> {
                 boolean limits = line.contains("\"rate_limit_event\"");
                 if (!limits && !line.contains("\"assistant\"")) return;
                 try {
                     JsonNode n = JSON.readTree(line);
                     if (limits && "rate_limit_event".equals(n.path("type").asText())) rate[0] = n.path("rate_limit_info");
-                    else for (ChatEngine.Step st : AgentSteps.claude(n, cwd)) onStep.accept(st);
+                    else {
+                        if (plan) {
+                            for (JsonNode c : n.path("message").path("content"))
+                                if ("ExitPlanMode".equals(c.path("name").asText()) && c.path("input").hasNonNull("plan"))
+                                    proposed[0] = c.path("input").path("plan").asText();
+                        }
+                        for (ChatEngine.Step st : AgentSteps.claude(n, cwd)) onStep.accept(st);
+                    }
                 } catch (Exception ignore) {
                     // not JSON
                 }
@@ -201,6 +217,9 @@ final class Agents {
                 return new Result(false, returned, null, text.isBlank()
                     ? "Claude a terminat fără răspuns (" + result.path("subtype").asText("?") + ")" : text, false);
             }
+            // In plan mode the plan itself is in the ExitPlanMode call; the final text may only say it is ready.
+            if (proposed[0] != null && !proposed[0].isBlank() && !text.contains(proposed[0].strip()))
+                text = proposed[0].strip() + (text.isBlank() ? "" : "\n\n" + text.strip());
             // A successful turn with no text (e.g. "don't answer") is still a turn: the session saw the history.
             return new Result(true, returned, text.isBlank() ? EMPTY : text.strip(), null, false, claudeUsage(result, rate[0]));
         }
@@ -333,12 +352,14 @@ final class Agents {
         public String display() { return "Codex"; }
 
         public Result run(String sessionId, String prompt, Path cwd, Consumer<String> onSession,
-                          Consumer<ChatEngine.Step> onStep) throws Exception {
+                          Consumer<ChatEngine.Step> onStep, boolean plan) throws Exception {
             Path last = Files.createTempFile("aibrain-chat-codex", ".txt");
             AgentSteps.Codex steps = new AgentSteps.Codex(cwd);
             try {
                 List<String> cmd = new ArrayList<>(List.of(bin("AIBRAIN_CHAT_CODEX_BIN", "codex"), "exec"));
                 if (sessionId != null) cmd.add("resume");
+                // Plan mode: a read-only sandbox (-c works for a new session and for resume alike).
+                if (plan) cmd.addAll(List.of("-c", "sandbox_mode=\"read-only\""));
                 cmd.addAll(List.of("--json", "-o", last.toString()));
                 if (sessionId != null) cmd.add(sessionId);
                 cmd.add("-");

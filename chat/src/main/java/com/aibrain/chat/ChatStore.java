@@ -62,6 +62,9 @@ final class ChatStore implements AutoCloseable {
           files INTEGER NOT NULL, added INTEGER NOT NULL, removed INTEGER NOT NULL,
           overlap INTEGER NOT NULL DEFAULT 0, reverted INTEGER NOT NULL DEFAULT 0,
           PRIMARY KEY(thread_id, seq))""",
+        // v7: user messages sent in plan mode (the agent only proposes; its answer can be approved).
+        """
+        CREATE TABLE IF NOT EXISTS chat_plans(thread_id INTEGER NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY(thread_id, seq))""",
         // v7: per-project settings (key "check": the command run after a turn that changed files).
         """
         CREATE TABLE IF NOT EXISTS chat_settings(
@@ -151,6 +154,26 @@ final class ChatStore implements AutoCloseable {
                 return r.next() ? new String[]{r.getString(1), r.getString(2)} : new String[]{null, null};
             }
         }
+    }
+
+    synchronized void markPlan(long thread, int seq) throws SQLException {
+        try (PreparedStatement p = c.prepareStatement("INSERT OR IGNORE INTO chat_plans(thread_id, seq) VALUES(?,?)")) {
+            p.setLong(1, thread);
+            p.setInt(2, seq);
+            p.executeUpdate();
+        }
+    }
+
+    /** The thread's messages sent in plan mode. */
+    synchronized java.util.Set<Integer> plans(long thread) throws SQLException {
+        java.util.Set<Integer> out = new java.util.HashSet<>();
+        try (PreparedStatement p = c.prepareStatement("SELECT seq FROM chat_plans WHERE thread_id=?")) {
+            p.setLong(1, thread);
+            try (ResultSet r = p.executeQuery()) {
+                while (r.next()) out.add(r.getInt(1));
+            }
+        }
+        return out;
     }
 
     /** A project's setting, or null. */

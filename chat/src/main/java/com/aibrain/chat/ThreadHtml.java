@@ -73,7 +73,8 @@ public final class ThreadHtml {
         if (e.isUser()) {
             String to = e.isBoth() ? "both" : e.recipients();
             StringBuilder b = new StringBuilder("<div class=\"msg user\" id=\"m" + e.seq() + "\"><div class=\"meta\">#" + e.seq()
-                + " · tu</div><div class=\"bubble\"><span class=\"to " + escape(to) + "\">@" + escape(to) + "</span> "
+                + " · tu" + (ChatEngine.PLAN.equals(e.note()) ? " · <span class=\"plan-tag\">plan</span>" : "")
+                + "</div><div class=\"bubble\"><span class=\"to " + escape(to) + "\">@" + escape(to) + "</span> "
                 + escape(e.text()) + "</div></div>");
             List<String> agents = recipients(e);
             b.append("<div class=\"turn").append(agents.size() > 1 ? " pair" : "").append("\" id=\"t-").append(e.seq()).append("\">");
@@ -135,6 +136,11 @@ public final class ThreadHtml {
         ChatEngine.Changes ch = e.changes();
         if (ch == null && !e.ok()) return "";
         StringBuilder b = new StringBuilder("<div class=\"acts\">");
+        // An answer in plan mode: approving writes the message that has the agent implement it.
+        if (e.ok() && e.note() != null && e.note().startsWith(ChatEngine.PLAN))
+            b.append("<button class=\"act review-btn approve\" data-text=\"")
+             .append(escape("@" + agent + " Aprobat: implementează planul din răspunsul #" + e.seq() + "."))
+             .append("\">Aprobă planul</button>");
         if (ch != null) {
             String label = "Modificări: " + ch.files() + (ch.files() == 1 ? " fișier" : " fișiere")
                 + " · +" + ch.added() + " −" + ch.removed()
@@ -348,6 +354,8 @@ public final class ThreadHtml {
         .msg { margin:0 0 26px; }
         .user { display:flex; flex-direction:column; align-items:flex-end; }
         .user .meta { color:var(--dim); font-size:13px; margin-bottom:6px; }
+        .plan-tag { color:#D9A84A; font-weight:600; }
+        .act.approve { color:#D9A84A; border-color:#5A4A26; }
         .user.queued .bubble { opacity:.6; border:1px dashed var(--line2); }
         .user.queued .meta .act { padding:2px 8px; margin-left:6px; font-size:12px; }
         .bubble { max-width:78%; background:var(--user); border-radius:16px 16px 4px 16px; padding:11px 16px;

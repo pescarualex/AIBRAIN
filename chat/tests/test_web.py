@@ -592,6 +592,25 @@ class WebTest(unittest.TestCase):
         self.assertIn("<<<<<<<", (Path(workdir) / "README.md").read_text())
         self.assertNotIn("<<<<<<<", (self.proj / "README.md").read_text())
 
+    def test_plan_from_the_page(self):
+        """A plan message is tagged; its answer has "Aprobă planul", which writes the approval."""
+        self.chat("@claude salut")
+        self.serve()
+        self.login()
+        root = str(self.proj)
+        status, body = self.post_json("/api/send", {"root": root, "text": "/plan @claude cum facem?"})
+        self.assertEqual(status, 200, body)
+        entries = self.wait_idle(root, 2)
+        user = next(e for e in entries if e["seq"] == body["seq"])
+        self.assertIn('<span class="plan-tag">plan</span>', user["html"])
+        reply = next(e for e in entries if e.get("replyTo") == body["seq"])
+        self.assertIn("PLANUL: 1. citesc", reply["html"])
+        self.assertIn("· plan", reply["html"])
+        self.assertIn(f'data-text="@claude Aprobat: implementează planul din răspunsul #{reply["seq"]}."', reply["html"])
+        self.assertIn(">Aprobă planul</button>", reply["html"])
+        # A usual answer has no approval.
+        self.assertNotIn("Aprobă planul", self.get_json(f"/api/thread?root={root}")["entries"][1]["html"])
+
     def test_checks_from_the_page(self):
         """/check and !cmd from the page: a check shows as running, then its line; Stop ends it."""
         def git(*args):

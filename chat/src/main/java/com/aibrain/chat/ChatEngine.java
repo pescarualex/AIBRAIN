@@ -126,12 +126,25 @@ public final class ChatEngine implements AutoCloseable {
     public record Live(String agent, int seq, long elapsedMs, List<Step> steps) {}
 
     /** Who a message goes to, and its text without the @prefix. */
-    public record Route(List<String> recipients, String text) {
+    /** Who gets a message, its text, and whether it is in plan mode (the agent only proposes). */
+    public record Route(List<String> recipients, String text, boolean plan) {
+        public Route(List<String> recipients, String text) {
+            this(recipients, text, false);
+        }
+
         public static Route to(String target, String text) {
             String t = target.toLowerCase(Locale.ROOT);
             return new Route(t.equals("both") ? AGENTS : List.of(t), text.strip());
         }
     }
+
+    /** Note of a message in plan mode and of its answers. */
+    public static final String PLAN = "plan";
+
+    /** What the agent gets with a message in plan mode, before the message itself. */
+    static final String PLAN_NOTE = "[PLAN MODE] Do not change any file and do not run anything that changes state:"
+        + " read and investigate as needed, then answer with a concrete plan (what to change, in which files, in what"
+        + " order, how to check it, risks and open questions). The user approves it before you implement it.\n\n";
 
     public record AgentStatus(String agent, String sessionId, int deliveredSeq) {
         /** Romanian, one line, as /status prints it. */
@@ -298,9 +311,13 @@ public final class ChatEngine implements AutoCloseable {
 
     /** "@claude text" → Route; null when there is no valid @target or no text. */
     public static Route parse(String input) {
-        Matcher m = ROUTE.matcher(input.strip());
+        String t = input.strip();
+        boolean plan = t.startsWith("/plan ") || t.startsWith("/plan\n");
+        if (plan) t = t.substring("/plan".length()).strip();
+        Matcher m = ROUTE.matcher(t);
         if (!m.matches() || m.group(2).isBlank()) return null;
-        return Route.to(m.group(1), m.group(2));
+        Route r = Route.to(m.group(1), m.group(2));
+        return plan ? new Route(r.recipients(), r.text(), true) : r;
     }
 
     public String project() { return project; }
@@ -329,12 +346,14 @@ public final class ChatEngine implements AutoCloseable {
         int from = msgs.get(0).seq() - 1, to = msgs.get(msgs.size() - 1).seq();
         Map<Integer, List<Step>> steps = store.steps(thread, from, to);
         Map<Integer, Changes> changes = store.changes(thread, from, to);
+        java.util.Set<Integer> plans = store.plans(thread);
         for (Message m : msgs) {
-            Entry e = entry(m, null);
+            boolean plan = plans.contains(m.seq()) || (m.replyTo() != null && plans.contains(m.replyTo()));
+            Entry e = entry(m, plan ? PLAN : null);
             List<Step> s = steps.getOrDefault(m.seq(), List.of());
             Changes ch = saved(m.seq(), changes.get(m.seq()));
             out.add(s.isEmpty() && ch == null ? e
-                : new Entry(e.seq(), e.author(), e.recipients(), e.replyTo(), e.ok(), e.text(), null, s, ch));
+                : new Entry(e.seq(), e.author(), e.recipients(), e.replyTo(), e.ok(), e.text(), e.note(), s, ch));
         }
         return out;
     }
@@ -676,7 +695,13 @@ public final class ChatEngine implements AutoCloseable {
     private void sendClaimed(Route route, Listener listener, Map<String, Run> runs) throws Exception {
         List<String> recipients = route.recipients();
         String text = route.text();
-        int seq = store.append(thread, "user", String.join(",", recipients), null, "ok", text, null);
+        // Marked with the message: every screen shows it as a plan from the start.
+        int seq = store.atomically(() -> {
+            int s = store.append(thread, "user", String.join(",", recipients), null, "ok", text, null);
+            if (route.plan()) store.markPlan(thread, s);
+            return s;
+        });
+        String asked = route.plan() ? PLAN_NOTE + text : text;
         for (String name : recipients) {
             Run r = run(thread, name);
             if (r != null) r.seq = seq;
@@ -688,11 +713,11 @@ public final class ChatEngine implements AutoCloseable {
                 Agent agent = Agents.byName(name);
                 AgentState state = store.state(thread, name);
                 boolean fresh = state.sessionId() == null;
-                Prompts.Built built = Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, seq, text,
+                Prompts.Built built = Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, seq, asked,
                     recipients, fresh, state.deliveredSeq());
                 Run mine = runs.get(name);
                 tasks.add(() -> {
-                    Entry reply = runAgent(agent, seq, text, recipients, state, built);
+                    Entry reply = runAgent(agent, seq, asked, recipients, state, built, route.plan());
                     // Counted as running before the agent is free: "nobody works" comes with the check's line.
                     Runnable check = reply.changes() != null && reply.seq() > 0 ? checkAfter(reply.seq()) : null;
                     // Shown first, then free: a message to this agent sent right after its answer is accepted.
@@ -708,7 +733,7 @@ public final class ChatEngine implements AutoCloseable {
         } catch (Exception e) {
             failed = e;
         }
-        listener.sent(new Entry(seq, "user", String.join(",", recipients), null, true, text, null));
+        listener.sent(new Entry(seq, "user", String.join(",", recipients), null, true, text, route.plan() ? PLAN : null));
         if (failed != null) {
             // The message is stored: answer it with a failure per agent, so the thread never has a silent gap.
             String why = "nu am putut pregăti mesajul pentru agent: " + failed.getMessage();
@@ -734,7 +759,8 @@ public final class ChatEngine implements AutoCloseable {
         }
     }
 
-    private Entry runAgent(Agent agent, int seq, String text, List<String> recipients, AgentState state, Prompts.Built built) {
+    private Entry runAgent(Agent agent, int seq, String text, List<String> recipients, AgentState state, Prompts.Built built,
+                           boolean plan) {
         String name = agent.name();
         String note = null;
         Result r;
@@ -743,13 +769,13 @@ public final class ChatEngine implements AutoCloseable {
         Consumer<Step> onStep = steps::add;
         TurnGit.Snap before = TurnGit.snapshot(workdir);
         try {
-            r = agent.run(state.sessionId(), built.text(), workdir, sid -> exclude(name, sid), onStep);
+            r = agent.run(state.sessionId(), built.text(), workdir, sid -> exclude(name, sid), onStep, plan);
             if (!r.ok() && r.sessionMissing()) {
                 // The CLI no longer knows the stored session: start a new one with a limited recent history.
                 note = "sesiune nouă (cea veche nu mai există)";
                 Prompts.Built again = Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, seq, text,
                     recipients, true, 0);
-                r = agent.run(null, again.text(), workdir, sid -> exclude(name, sid), onStep);
+                r = agent.run(null, again.text(), workdir, sid -> exclude(name, sid), onStep, plan);
             }
         } catch (Exception e) {
             r = new Result(false, null, null, String.valueOf(e.getMessage()), false);
@@ -780,7 +806,8 @@ public final class ChatEngine implements AutoCloseable {
             });
             int reply = (Integer) saved[0];
             changes = (Changes) saved[1];
-            return new Entry(reply, name, "user", seq, r.ok(), r.ok() ? r.text() : r.error(), note, done, changes);
+            String shown = plan ? (note == null ? PLAN : PLAN + " · " + note) : note;
+            return new Entry(reply, name, "user", seq, r.ok(), r.ok() ? r.text() : r.error(), shown, done, changes);
         } catch (Exception e) {
             return new Entry(0, name, "user", seq, false, "nu am putut salva răspunsul: " + e.getMessage()
                 + (r.ok() ? "\n" + r.text() : ""), note);

@@ -410,12 +410,15 @@ final class ChatPane extends BorderPane {
 
     /** The live "→ Claude" tag and the hint under the message box. */
     private void showRoute(String text) {
-        String t = target(text.stripLeading());
+        String s = text.stripLeading();
+        boolean plan = s.startsWith("/plan ");
+        String t = target(plan ? s.substring(6).stripLeading() : s);
         route.getStyleClass().removeAll("route-claude", "route-codex", "route-both");
         route.setVisible(t != null);
         route.setManaged(t != null);
         if (t != null) {
-            route.setText(t.equals("both") ? "→ Claude + Codex, în paralel" : "→ " + ChatHtml.name(t));
+            route.setText((t.equals("both") ? "→ Claude + Codex, în paralel" : "→ " + ChatHtml.name(t))
+                + (plan ? " · doar plan, fără modificări" : ""));
             route.getStyleClass().add("route-" + t);
         }
         hint.getStyleClass().remove("warn");
