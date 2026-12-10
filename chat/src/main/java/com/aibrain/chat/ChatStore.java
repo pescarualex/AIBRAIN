@@ -325,7 +325,7 @@ final class ChatStore implements AutoCloseable {
             try (ResultSet r = p.executeQuery()) {
                 while (r.next())
                     out.put(r.getInt(1), new ChatEngine.Changes(r.getString(2), r.getString(3), r.getInt(4), r.getInt(5),
-                        r.getInt(6), r.getInt(7) != 0, r.getInt(8) != 0));
+                        r.getInt(6), r.getInt(7) != 0, r.getInt(8) != 0, null, List.of()));
             }
         }
         return out;

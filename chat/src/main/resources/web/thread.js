@@ -35,6 +35,11 @@ var AIBRAIN = (function () {
       if (p) p.remove();
       nodes.forEach(function (n) { log.appendChild(n); });
     }
+    // An undo line (from any screen): the answer it undid shows it too.
+    nodes.forEach(function (n) {
+      var r = n.getAttribute && n.getAttribute('data-reverts');
+      if (r) markReverted(log, r);
+    });
     return true;
   }
 

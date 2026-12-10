@@ -434,14 +434,43 @@ class ChatTest(unittest.TestCase):
         # Only Claude's turn changed something (one new file, one line); the user's edit is not counted.
         self.assertEqual(rows, [("claude", 1, 1, 0, 0)])
         before, after = self.sql("SELECT before_tree, after_tree FROM chat_changes")[0]
-        diff = self.git("diff", before, after)
+        # The trees live in the snapshot store (which reads the project's objects as an alternate).
+        diff = subprocess.run(["git", "diff", before, after], cwd=self.proj, capture_output=True, text=True, check=True,
+                              env=dict(os.environ, GIT_OBJECT_DIRECTORY=str(self.proj / ".git/aibrain-objects"),
+                                       GIT_ALTERNATE_OBJECT_DIRECTORIES=str(self.proj / ".git/objects"))).stdout
         self.assertIn("+++ b/src/B.txt", diff)
         self.assertIn("+claude: adaugă ceva", diff)
         self.assertNotIn("A.txt", diff)
+        # Saved with the answer, and the snapshots' objects are not in the project's own store.
+        thread, seq = self.sql("SELECT thread_id, seq FROM chat_changes")[0]
+        saved = (self.home / ".aibrain/turns" / str(thread) / f"{seq}.diff").read_text()
+        self.assertIn("+claude: adaugă ceva", saved)
+        blob = self.git("hash-object", "src/B.txt").strip()
+        self.assertNotEqual(subprocess.run(["git", "cat-file", "-e", blob], cwd=self.proj).returncode, 0)
+        self.assertEqual(subprocess.run(["git", "cat-file", "-e", blob], cwd=self.proj,
+                                        env=dict(os.environ, GIT_OBJECT_DIRECTORY=str(self.proj / ".git/aibrain-objects"))).returncode, 0)
         # The user's index (staged edit) and branch are as they were; B.txt is just a new file.
         self.assertEqual(self.git("diff", "--cached"), index_before)
         self.assertEqual(self.git("log", "--oneline").count("\n"), 1)
         self.assertIn("?? src/B.txt", self.git("status", "--porcelain"))
+
+    def test_big_untracked_files_are_left_out(self):
+        """Untracked files over the limit are not snapshotted; the ones a turn makes big are listed."""
+        self.git_repo()
+        (self.proj / "date.bin").write_bytes(b"x" * 100)          # big before the turn: not the turn's
+        self.chat("@claude mic", MOCK_EDIT_CLAUDE="src/C.txt", AIBRAIN_TURN_MAX_FILE="30")
+        self.chat("@claude scrie un rând destul de lung", MOCK_EDIT_CLAUDE="src/mare.txt", AIBRAIN_TURN_MAX_FILE="30")
+        rows = self.sql("SELECT seq, files, added FROM chat_changes ORDER BY seq")
+        self.assertEqual(rows, [(2, 1, 1), (4, 0, 0)])
+        thread = self.sql("SELECT id FROM chat_threads")[0][0]
+        turns = self.home / ".aibrain/turns" / str(thread)
+        self.assertIn("src/C.txt", (turns / "2.diff").read_text())
+        self.assertNotIn("date.bin", (turns / "2.diff").read_text())
+        self.assertFalse((turns / "2.big").exists())
+        self.assertEqual((turns / "4.big").read_text(), "src/mare.txt\n")
+        store = self.proj / ".git/aibrain-objects"
+        big = self.git("hash-object", "date.bin").strip()
+        self.assertFalse((store / big[:2] / big[2:]).exists())
 
     def test_both_turn_changes_are_marked_as_overlapping(self):
         self.git_repo()

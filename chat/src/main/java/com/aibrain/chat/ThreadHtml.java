@@ -59,9 +59,16 @@ public final class ThreadHtml {
      * wide screen), so every answer stays under its question even when the agents finish out of order.
      */
     public static String entry(Entry e) {
-        if (e.isSystem())
-            return "<div class=\"marker\" id=\"m" + e.seq() + "\"><span>#" + e.seq() + " · " + escape(e.text())
+        if (e.isSystem()) {
+            // An undo line names the answer it undid: every screen that receives it marks that answer.
+            String reverts = "";
+            if (ChatEngine.REVERT.equals(e.recipients())) {
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("#(\\d+)").matcher(e.text());
+                if (m.find()) reverts = " data-reverts=\"" + m.group(1) + "\"";
+            }
+            return "<div class=\"marker\" id=\"m" + e.seq() + "\"" + reverts + "><span>#" + e.seq() + " · " + escape(e.text())
                 + "</span></div>";
+        }
         if (e.isUser()) {
             String to = e.isBoth() ? "both" : e.recipients();
             StringBuilder b = new StringBuilder("<div class=\"msg user\" id=\"m" + e.seq() + "\"><div class=\"meta\">#" + e.seq()
@@ -89,7 +96,9 @@ public final class ThreadHtml {
         StringBuilder b = new StringBuilder("<div class=\"acts\">");
         if (ch != null) {
             String label = "Modificări: " + ch.files() + (ch.files() == 1 ? " fișier" : " fișiere")
-                + " · +" + ch.added() + " −" + ch.removed() + (ch.reverted() ? " · anulate" : "");
+                + " · +" + ch.added() + " −" + ch.removed()
+                + (ch.big().isEmpty() ? "" : " · " + ch.big().size() + (ch.big().size() == 1 ? " fișier mare" : " fișiere mari"))
+                + (ch.reverted() ? " · anulate" : "");
             b.append("<button class=\"act diff-btn").append(ch.reverted() ? " reverted" : "").append("\" data-seq=\"")
              .append(e.seq()).append("\"").append(ch.overlap()
                  ? " title=\"Celălalt agent a lucrat în același timp: diff-ul poate include și modificările lui.\"" : "")
@@ -108,12 +117,12 @@ public final class ThreadHtml {
         StringBuilder t = new StringBuilder("@" + other + " Fă review la răspunsul #" + e.seq() + " al lui " + name(agent)
             + " (la mesajul #" + e.replyTo() + ").");
         ChatEngine.Changes ch = e.changes();
-        if (ch != null && !ch.reverted()) {
-            // 12 characters name a git tree unambiguously in practice, and keep the message readable.
-            t.append(" Verifică și modificările lui din proiect: `git diff ").append(ch.before(), 0, Math.min(12, ch.before().length()))
-             .append(' ').append(ch.after(), 0, Math.min(12, ch.after().length()))
-             .append("` (").append(ch.files()).append(ch.files() == 1 ? " fișier" : " fișiere").append(", +").append(ch.added())
+        if (ch != null && !ch.reverted() && ch.file() != null) {
+            t.append(" Verifică și modificările lui din proiect: diff-ul turului e în ").append(ch.file())
+             .append(" (").append(ch.files()).append(ch.files() == 1 ? " fișier" : " fișiere").append(", +").append(ch.added())
              .append(" −").append(ch.removed()).append(").");
+            if (!ch.big().isEmpty())
+                t.append(" Fișiere mari create sau mărite de el, care nu sunt în diff: ").append(String.join(", ", ch.big())).append('.');
             if (ch.overlap()) t.append(" Ați lucrat în paralel, deci diff-ul poate include și modificări de-ale tale.");
         }
         t.append(" Spune ce e greșit, riscant sau lipsește; nu modifica fișierele.");
@@ -131,6 +140,9 @@ public final class ThreadHtml {
         StringBuilder b = new StringBuilder("<div class=\"diff-box\" id=\"d-" + seq + "\"><div class=\"diff-head\">");
         if (ch != null && ch.overlap())
             b.append("<span class=\"warn\">⚠ Celălalt agent a lucrat în același timp: pot apărea și modificările lui.</span>");
+        if (ch != null && !ch.big().isEmpty())
+            b.append("<span class=\"warn\">Neincluse (fișiere mari, peste ").append(TurnGit.maxFile() / 1_000_000)
+             .append(" MB): ").append(escape(String.join(", ", ch.big()))).append(". Nu apar în diff și nu se anulează.</span>");
         if (ch != null && !ch.reverted())
             b.append("<button class=\"act revert-btn\" data-seq=\"").append(seq).append("\">Anulează modificările</button>");
         else if (ch != null) b.append("<span class=\"dim\">Modificările acestui tur au fost anulate.</span>");

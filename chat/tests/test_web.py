@@ -363,7 +363,11 @@ class WebTest(unittest.TestCase):
         reply = next(e for e in entries if e.get("replyTo") == seq)
         self.assertIn("Modificări: 1 fișier · +1 −0", reply["html"])
         self.assertIn("Cere review lui Codex", reply["html"])
-        self.assertIn("git diff ", reply["html"])
+        saved = self.home / ".aibrain/turns" / str(self.sql("SELECT id FROM chat_threads")[0][0]) / f"{reply['seq']}.diff"
+        self.assertIn(f"diff-ul turului e în {saved}", reply["html"])
+        # The diff is saved with the answer: git gc and an emptied snapshot store change nothing.
+        git("gc", "-q", "--prune=now")
+        shutil.rmtree(self.proj / ".git/aibrain-objects")
         d = self.get_json(f"/api/diff?root={root}&seq={reply['seq']}")
         self.assertIn("README.md", d["html"])
         self.assertIn("+claude: scrie în README", d["html"])
@@ -371,6 +375,9 @@ class WebTest(unittest.TestCase):
         self.assertIn("claude: scrie în README".encode(), (self.proj / "README.md").read_bytes())
         status, body = self.post_json("/api/revert", {"root": root, "seq": reply["seq"]})
         self.assertEqual(status, 200, body)
+        # The undo line names the answer, so every open screen marks it.
+        marker = self.get_json(f"/api/thread?root={root}&after={body['seq'] - 1}")["entries"][0]
+        self.assertIn(f'data-reverts="{reply["seq"]}"', marker["html"])
         self.assertEqual((self.proj / "README.md").read_bytes(), original)
         status, body = self.post_json("/api/revert", {"root": root, "seq": reply["seq"]})
         self.assertEqual(status, 409)

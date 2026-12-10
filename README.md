@@ -213,13 +213,19 @@ thread as its own sessions.
 
 **Each turn's changes.** Before and after an agent's turn the project's working tree is written as a
 git tree through a temporary index (untracked files included, `.gitignore` respected; the real
-index, branch and files are untouched). An answer that changed something shows
-"Modificări: N fișiere · +a −r": it opens the turn's diff, a foldable block per file, in the desktop
-tab and on the phone. A turn that ran alongside the other agent is marked ⚠, since its diff can hold
-the other's changes too. "Anulează modificările" applies the diff in reverse, only if those files did
-not change since; a system line records it and the agents get it with their next message.
-"Cere review lui Codex/Claude" puts in the message box a review request for that answer, with the
-turn's `git diff <before> <after>`; edit it or send it as is.
+index, branch and files are untouched). The snapshots' objects go to `.git/aibrain-objects`, which
+reads the project's objects but never writes to them (so `.git/objects` does not grow; objects there
+are dropped after two days). Untracked files over 5 MB (`AIBRAIN_TURN_MAX_FILE`, bytes) are left out;
+the ones a turn creates or makes that big are listed with it. The turn's diff is saved with the
+answer in `~/.aibrain/turns/<thread>/<seq>.diff` (kept 90 days, independent of `git gc`).
+
+An answer that changed something shows "Modificări: N fișiere · +a −r": it opens the turn's diff, a
+foldable block per file, in the desktop tab and on the phone. A turn that ran alongside another
+agent of the project (any of its threads) is marked ⚠, since its diff can hold the other's changes
+too. "Anulează modificările" applies the saved diff in reverse, only if those files did not change
+since; a system line records it, every open screen marks the answer as undone, and the agents get
+it with their next message. "Cere review lui Codex/Claude" puts in the message box a review request
+for that answer, with the path of the turn's saved diff; edit it or send it as is.
 
 **Notifications.** On HTTPS (`--https` or the desktop's Telefon toggle) the 🔔 button in the header
 turns on notifications on that device: one per answer, "Claude a terminat · Simbo" with the start of
