@@ -36,7 +36,7 @@ header select { flex:1; min-width:0; font:inherit; font-size:15px; color:var(--f
 .bar i { display:block; height:100%; background:#5B8EF0; }
 .bar i.claude { background:#E0656F; } .bar i.plan { background:var(--accent); }
 .bar i.warn { background:#E0A84E; } .bar i.high { background:var(--err); }
-main { flex:1 1 auto; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; }
+main { flex:1 1 auto; overflow-y:auto; overflow-x:hidden; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; }
 #older { display:none; margin:14px auto 0; }
 #older.show { display:block; }
 footer { flex:0 0 auto; border-top:1px solid var(--line); background:#12151C;
@@ -99,6 +99,7 @@ textarea:focus { border-color:#4A5060; }
     <button id="send">Trimite</button>
   </div>
 </footer>
+<script src="/thread.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

@@ -8,7 +8,9 @@ Codex: JSONL events plus -o FILE), keeps sessions in $MOCK_STATE, rejects unknow
 resumed ids with the real error text, writes native transcripts under $HOME in the
 format AIBRAIN's ingest reads, and logs every call to $MOCK_LOG.
 Knobs: MOCK_FAIL_<AGENT>=1 fails the turn, MOCK_DELAY_<AGENT>=seconds delays it,
-MOCK_EMPTY_<AGENT>=1 ends the turn normally with an empty answer.
+MOCK_EMPTY_<AGENT>=1 ends the turn normally with an empty answer. While it "works" it streams
+tool events as the real CLIs do (Claude: tool_use/thinking blocks; Codex: command, reasoning and
+file_change items), half of them at the start and half midway through the delay.
 """
 import json
 import os
@@ -50,8 +52,12 @@ def reply_text():
     return text
 
 
-time.sleep(float(os.environ.get(f"MOCK_DELAY_{agent.upper()}", "0")))
+delay = float(os.environ.get(f"MOCK_DELAY_{agent.upper()}", "0"))
 fail = os.environ.get(f"MOCK_FAIL_{agent.upper()}") == "1"
+
+
+def emit(obj):
+    print(json.dumps(obj, ensure_ascii=False), flush=True)
 
 if agent == "claude":
     sid = None
@@ -65,6 +71,16 @@ if agent == "claude":
             log(session=sid, result="missing")
             sys.exit(1)
     (state / sid).touch()
+    emit({"type": "system", "subtype": "init", "session_id": sid})
+    emit({"type": "assistant", "session_id": sid, "parent_tool_use_id": None, "message": {"role": "assistant", "content": [
+        {"type": "thinking", "thinking": "Citesc întâi README-ul proiectului."},
+        {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": os.path.join(cwd, "README.md")}}]}})
+    time.sleep(delay / 2)
+    emit({"type": "assistant", "session_id": sid, "parent_tool_use_id": None, "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "mvn -q test", "description": "teste"}}]}})
+    emit({"type": "assistant", "session_id": sid, "parent_tool_use_id": "t9", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "t3", "name": "Read", "input": {"file_path": "/subagent/only.txt"}}]}})
+    time.sleep(delay / 2)
     if fail:
         print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
                           "result": "simulated Claude failure", "session_id": sid}))
@@ -86,8 +102,7 @@ if agent == "claude":
                                                   "cache_creation_input_tokens": 0, "output_tokens": 40}]}
     model_usage = {"claude-haiku-mock": {"outputTokens": 5, "contextWindow": 200000, "costUSD": 0.001},
                    "claude-mock-5": {"outputTokens": 40, "contextWindow": 1000000, "costUSD": 0.05}}
-    # stream-json --verbose, as Claude Code writes it: init, the message, the plan limits, the result.
-    print(json.dumps({"type": "system", "subtype": "init", "session_id": sid}))
+    # stream-json --verbose, as Claude Code writes it: the final message, the plan limits, the result.
     print(json.dumps({"type": "assistant", "session_id": sid,
                       "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}))
     print(json.dumps({"type": "rate_limit_event", "session_id": sid, "rate_limit_info": {
@@ -114,6 +129,15 @@ else:
     (state / sid).touch()
     print(json.dumps({"type": "thread.started", "thread_id": sid}), flush=True)
     print(json.dumps({"type": "turn.started"}), flush=True)
+    emit({"type": "item.completed", "item": {"id": "item_r", "type": "reasoning", "text": "**Verific structura proiectului**\n\nDetalii."}})
+    emit({"type": "item.started", "item": {"id": "item_c", "type": "command_execution", "command": "bash -lc 'rg -n cache src'",
+                                          "status": "in_progress"}})
+    time.sleep(delay / 2)
+    emit({"type": "item.completed", "item": {"id": "item_c", "type": "command_execution", "command": "bash -lc 'rg -n cache src'",
+                                            "exit_code": 0, "status": "completed"}})
+    emit({"type": "item.completed", "item": {"id": "item_f", "type": "file_change", "status": "completed",
+                                            "changes": [{"path": os.path.join(cwd, "src/Cache.java"), "kind": "update"}]}})
+    time.sleep(delay / 2)
     if fail:
         print(json.dumps({"type": "turn.failed", "error": {"message": "simulated Codex failure"}}))
         log(session=sid, result="fail")

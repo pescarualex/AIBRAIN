@@ -90,8 +90,13 @@ file), the session's turns and tokens (Claude also reports a list-price cost) an
 both (5-hour and weekly, with reset times). The same
 figures are in `/status` in the terminal. Answers
 render as Markdown (tables, code blocks with a copy button) in a WebView; raw HTML in answers is
-escaped and links open in the browser. Every 3 seconds the tab picks up messages stored from
-elsewhere (the phone, the terminal), each shown once. The **Telefon** toggle runs the web chat
+escaped and links open in the browser. Every 1.5 seconds the tab picks up messages stored from
+elsewhere (the phone, the terminal), each shown once. While an agent works, its "working" line
+shows its last steps, read from the CLI's own event stream (Claude's `stream-json` tool_use and
+thinking blocks, Codex's `exec --json` items): files read or edited, commands run, short thoughts.
+They are kept with the answer (`chat_steps`), folded as "N pași". Every answer sits under its
+question; the two answers to an `@both` stand side by side on a wide window (stacked on a phone).
+The page logic for this is shared with the web chat (`web/thread.js`). The **Telefon** toggle runs the web chat
 (below) inside the app, without a terminal: HTTPS behind `tailscale serve` when that forwards to
 port 8765, else HTTP on the Tailscale interface, never another network. It shows the QR code to
 scan (**Cod QR** shows it again) and turns itself on at the next launch if it was on. Turns started

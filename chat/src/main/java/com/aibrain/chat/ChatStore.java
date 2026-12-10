@@ -21,7 +21,7 @@ import java.util.List;
  */
 final class ChatStore implements AutoCloseable {
 
-    static final int SCHEMA_VERSION = 2;
+    static final int SCHEMA_VERSION = 3;
 
     /** Author of thread markers such as "new session"; shown in the thread, never sent as history. */
     static final String SYSTEM = "system";
@@ -50,6 +50,11 @@ final class ChatStore implements AutoCloseable {
           session_turns INTEGER NOT NULL DEFAULT 0, session_input INTEGER NOT NULL DEFAULT 0,
           session_output INTEGER NOT NULL DEFAULT 0, session_cost REAL NOT NULL DEFAULT 0,
           updated_at TEXT NOT NULL, PRIMARY KEY(thread_id, agent))""",
+        // v3: the steps of an agent's turn (tools used, commands run), as a JSON array, keyed by the answer's seq.
+        """
+        CREATE TABLE IF NOT EXISTS chat_steps(
+          thread_id INTEGER NOT NULL, seq INTEGER NOT NULL, json TEXT NOT NULL,
+          PRIMARY KEY(thread_id, seq))""",
     };
 
     /** One thread line. status is "ok" or "error" (a failed agent turn, shown but never sent as history). */
@@ -236,6 +241,44 @@ final class ChatStore implements AutoCloseable {
      * Record a turn's usage. Session totals restart when the agent's session changes
      * (a new session, /new, or a session the CLI no longer knew).
      */
+    /** The steps of the turn answered by #seq. */
+    synchronized void saveSteps(long thread, int seq, List<ChatEngine.Step> steps) throws SQLException {
+        if (steps.isEmpty()) return;
+        com.fasterxml.jackson.databind.node.ArrayNode a = JSON.createArrayNode();
+        for (ChatEngine.Step st : steps) a.addObject().put("k", st.kind()).put("t", st.text());
+        try (PreparedStatement p = c.prepareStatement(
+                "INSERT OR REPLACE INTO chat_steps(thread_id,seq,json) VALUES(?,?,?)")) {
+            p.setLong(1, thread);
+            p.setInt(2, seq);
+            p.setString(3, a.toString());
+            p.executeUpdate();
+        }
+    }
+
+    /** Steps of the answers with {@code from < seq <= to}, by seq. */
+    synchronized java.util.Map<Integer, List<ChatEngine.Step>> steps(long thread, int from, int to) throws SQLException {
+        java.util.Map<Integer, List<ChatEngine.Step>> out = new java.util.HashMap<>();
+        try (PreparedStatement p = c.prepareStatement(
+                "SELECT seq,json FROM chat_steps WHERE thread_id=? AND seq>? AND seq<=?")) {
+            p.setLong(1, thread);
+            p.setInt(2, from);
+            p.setInt(3, to);
+            try (ResultSet r = p.executeQuery()) {
+                while (r.next()) {
+                    List<ChatEngine.Step> list = new ArrayList<>();
+                    try {
+                        for (com.fasterxml.jackson.databind.JsonNode n : JSON.readTree(r.getString(2)))
+                            list.add(new ChatEngine.Step(n.path("k").asText("tool"), n.path("t").asText("")));
+                    } catch (Exception e) {
+                        continue;   // unreadable: show the answer without its steps
+                    }
+                    out.put(r.getInt(1), list);
+                }
+            }
+        }
+        return out;
+    }
+
     synchronized void saveUsage(long thread, String agent, String sessionId, ChatEngine.Usage u) throws SQLException {
         ChatEngine.AgentUsage prev = usage(thread, agent);
         boolean same = prev != null && sessionId != null && sessionId.equals(prev.sessionId());

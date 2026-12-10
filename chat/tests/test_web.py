@@ -310,6 +310,36 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.sql("SELECT count(*) FROM chat_messages WHERE author='user'"), [(3,)])
         self.assertEqual(self.sql("SELECT count(*) FROM chat_messages WHERE status!='ok'"), [(0,)])
 
+    def test_live_steps_and_answer_slots(self):
+        """While agents work the thread shows their steps; answers go under their question, @both side by side."""
+        self.chat("@claude salut")
+        self.serve(MOCK_DELAY_CLAUDE="6", MOCK_DELAY_CODEX="6")
+        self.login()
+        root = str(self.proj)
+        status, body = self.post_json("/api/send", {"root": root, "text": "@both verifică"})
+        self.assertEqual(status, 200, body)
+        seq = body["seq"]
+        time.sleep(1.5)
+        now = self.get_json(f"/api/thread?root={root}&after=2")
+        by = {r["agent"]: r for r in now["running"]}
+        self.assertEqual(sorted(by), ["claude", "codex"])
+        self.assertGreaterEqual(by["claude"]["n"], 2)
+        self.assertIn("citește", by["claude"]["html"])
+        self.assertIn("README.md", by["claude"]["html"])
+        self.assertIn("rg -n cache src", by["codex"]["html"])
+        user = next(e for e in now["entries"] if e["seq"] == seq)
+        self.assertIn(f'class="turn pair" id="t-{seq}"', user["html"])
+        self.assertIn(f'id="s-claude-{seq}"', user["html"])
+        self.assertIn(f'id="s-codex-{seq}"', user["html"])
+        entries = self.wait_idle(root, seq, timeout=60)
+        replies = {e["author"]: e for e in entries if e.get("replyTo") == seq}
+        self.assertIn("3 pași", replies["claude"]["html"])
+        self.assertIn('class="steps-done"', replies["codex"]["html"])
+        # The shared page script is served (CSP: scripts only from the server).
+        status, _, js = self.req("/thread.js")
+        self.assertEqual(status, 200)
+        self.assertIn("placeEntry", js)
+
     def test_stop_and_new(self):
         self.chat("@claude salut")
         self.serve(MOCK_DELAY_CLAUDE="40")

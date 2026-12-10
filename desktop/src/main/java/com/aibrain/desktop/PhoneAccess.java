@@ -69,12 +69,6 @@ final class PhoneAccess {
         if (remember) prefs.putBoolean(PREF, false);
     }
 
-    /** Agents working on turns started from the phone in the thread of {@code root}. */
-    List<ChatServer.Working> working(String root) {
-        ChatServer.Handle h = handle;
-        return h == null ? List.of() : h.working(root);
-    }
-
     /** 8765, or AIBRAIN_WEB_PORT (tests, or another tailscale serve target). */
     static int port() {
         try {

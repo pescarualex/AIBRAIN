@@ -4,7 +4,6 @@ import com.aibrain.chat.ChatEngine;
 import com.aibrain.chat.ChatEngine.Entry;
 import com.aibrain.chat.ChatEngine.Route;
 import com.aibrain.chat.ChatEngine.ThreadInfo;
-import com.aibrain.chat.ChatServer;
 import javafx.animation.Animation;
 import javafx.animation.KeyFrame;
 import javafx.animation.Timeline;
@@ -55,7 +54,7 @@ final class ChatPane extends BorderPane {
     private static final int INITIAL_HISTORY = 200;
     private static final double WHEEL_FACTOR = 2.5;
     /** How often the thread is checked for messages from elsewhere (phone, terminal). */
-    private static final Duration LIVE_EVERY = Duration.seconds(3);
+    private static final Duration LIVE_EVERY = Duration.millis(1500);
 
     private final HostServices host;
     private final PhoneAccess phone;
@@ -64,8 +63,6 @@ final class ChatPane extends BorderPane {
     private final Timeline live = new Timeline(new KeyFrame(LIVE_EVERY, e -> pollLive()));
     /** Highest seq shown in the thread; live updates fetch what came after it. */
     private int shown;
-    /** "agent:seq" of answers already shown, so a phone turn's placeholder is not put back. */
-    private final Set<String> answered = new HashSet<>();
     private boolean polling;
     private final ExecutorService db = Executors.newSingleThreadExecutor(daemon("aibrain-chat-db"));
     /** Several turns at once: one agent can get a message while the other still works. */
@@ -257,30 +254,27 @@ final class ChatPane extends BorderPane {
     // ---- live updates ----
 
     /**
-     * Messages stored from elsewhere (the phone, the terminal) since the last look, and the agents
-     * working on phone turns. Runs every few seconds; each entry is shown once (see upsert in the page).
+     * Messages stored from elsewhere (the phone, the terminal) since the last look, and what the
+     * working agents (turns of this app: this tab or the phone) have done so far. Runs every 1.5 s;
+     * each entry is shown once and goes under its question (see thread.js).
      */
     private void pollLive() {
         ChatEngine e = engine;
         if (e == null || polling || !pageReady) return;
         polling = true;
         int after = shown;
-        String root = e.root().toString();
         db.submit(() -> {
             try {
                 List<Entry> fresh = e.count() > after ? e.after(after) : List.of();
-                List<ChatServer.Working> working = phone.working(root);
+                List<ChatEngine.Live> working = e.live();
+                // Rendered here, off the UI thread (the steps can be long).
+                List<String> items = new ArrayList<>();
+                for (ChatEngine.Live w : working) items.add(item(w.agent(), w.seq(), w.elapsedMs(), w.steps()));
                 Platform.runLater(() -> {
                     polling = false;
                     if (engine != e) return;
-                    for (Entry m : fresh) show(m);
-                    List<String> items = new ArrayList<>();
-                    for (ChatServer.Working w : working) {
-                        if (answered.contains(w.agent() + ":" + w.seq())) continue;
-                        items.add("{id:" + ChatHtml.js("p-" + w.agent() + "-" + w.seq()) + ",ms:" + w.elapsedMs()
-                            + ",html:" + ChatHtml.js(ChatHtml.pending(w.agent(), w.seq())) + "}");
-                    }
-                    script("remote([" + String.join(",", items) + "])");
+                    for (Entry m : fresh) show(m, false);
+                    script("running([" + String.join(",", items) + "])");
                     if (stop.isVisible() != isBusy()) updateBusy();
                     if (!fresh.isEmpty()) {
                         refreshStatus();
@@ -293,20 +287,22 @@ final class ChatPane extends BorderPane {
         });
     }
 
-    /** Show an entry once, in place of its "working" placeholder if there is one. */
-    private void show(Entry m) {
+    /** A working agent for the page's running()/pending(): {agent, seq, ms, n, html}. */
+    private static String item(String agent, int seq, long ms, List<ChatEngine.Step> steps) {
+        return "{agent:" + ChatHtml.js(agent) + ",seq:" + seq + ",ms:" + ms + ",n:" + steps.size()
+            + ",html:" + ChatHtml.js(ChatHtml.pending(agent, seq, steps)) + "}";
+    }
+
+    /** Show an entry once: an answer in the slot under its question (replacing its placeholder). */
+    private void show(Entry m, boolean scroll) {
         if (m.seq() <= 0) {
             add(ChatHtml.entry(m), false);
             return;
         }
         shown = Math.max(shown, m.seq());
-        String ph = null;
-        if (!m.isUser() && !m.isSystem() && m.replyTo() != null) {
-            ph = "p-" + m.author() + "-" + m.replyTo();
-            answered.add(m.author() + ":" + m.replyTo());
-        }
-        script("upsert(" + ChatHtml.js("m" + m.seq()) + "," + (ph == null ? "null" : ChatHtml.js(ph)) + ","
-            + ChatHtml.js(ChatHtml.entry(m)) + ")");
+        boolean answer = !m.isUser() && !m.isSystem() && m.replyTo() != null;
+        script("upsert(" + m.seq() + "," + (answer ? m.replyTo() : "null") + "," + ChatHtml.js(m.author()) + ","
+            + ChatHtml.js(ChatHtml.entry(m)) + "," + scroll + ")");
     }
 
     private static java.util.concurrent.ThreadFactory daemon(String name) {
@@ -462,7 +458,7 @@ final class ChatPane extends BorderPane {
             if (count > entries.size())
                 html.append("<div class=\"marker\"><span>").append(count - entries.size())
                     .append(" mesaje mai vechi nu sunt afișate</span></div>");
-            for (Entry m : entries) html.append(ChatHtml.entry(m));
+            html.append(ChatHtml.thread(entries));
             if (entries.isEmpty())
                 html.append("<div class=\"empty\" id=\"empty\">Fir nou pentru ").append(ChatHtml.escape(e.root().toString()))
                     .append(".<br>Scrie @claude, @codex sau @both și primul mesaj.</div>");
@@ -470,9 +466,6 @@ final class ChatPane extends BorderPane {
         }, o -> {
             engine = o.engine();
             shown = o.count();
-            answered.clear();
-            for (Entry m : o.entries())
-                if (!m.isUser() && !m.isSystem() && m.replyTo() != null) answered.add(m.author() + ":" + m.replyTo());
             script("clearLog(" + ChatHtml.js(o.html()) + ");window.scrollTo(0,document.body.scrollHeight)");
             setEnabled(true);
             refreshStatus();
@@ -511,14 +504,12 @@ final class ChatPane extends BorderPane {
                 e.send(r, new ChatEngine.Listener() {
                     @Override public void sent(Entry m) {
                         Platform.runLater(() -> {
-                            show(m);
-                            StringBuilder html = new StringBuilder();
-                            for (String a : r.recipients()) html.append(ChatHtml.pending(a, m.seq()));
-                            add(html.toString(), true);
+                            show(m, true);
+                            for (String a : r.recipients()) script("pending(" + item(a, m.seq(), 0, List.of()) + ")");
                         });
                     }
                     @Override public void reply(Entry reply) {
-                        Platform.runLater(() -> show(reply));
+                        Platform.runLater(() -> show(reply, false));
                     }
                 });
             } catch (ChatEngine.BusyException ex) {
@@ -545,7 +536,7 @@ final class ChatPane extends BorderPane {
         if (isBusy() || engine == null) return;
         ChatEngine e = engine;
         background(e::newSessions, marker -> {
-            show(marker);
+            show(marker, true);
             refreshStatus();
         });
     }

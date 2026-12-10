@@ -78,9 +78,11 @@ final class Agents {
         /**
          * Run one turn. {@code sessionId == null} starts a new session. {@code onSession}
          * is called as soon as the session id is known (before the CLI writes its
-         * transcript where possible), so it can be excluded from import early.
+         * transcript where possible), so it can be excluded from import early. {@code onStep}
+         * gets what the agent does while it works (tools, commands), from the CLI's event stream.
          */
-        Result run(String sessionId, String prompt, Path cwd, Consumer<String> onSession) throws Exception;
+        Result run(String sessionId, String prompt, Path cwd, Consumer<String> onSession,
+                   Consumer<ChatEngine.Step> onStep) throws Exception;
     }
 
     static Agent byName(String name) {
@@ -134,7 +136,8 @@ final class Agents {
         public String name() { return "claude"; }
         public String display() { return "Claude"; }
 
-        public Result run(String sessionId, String prompt, Path cwd, Consumer<String> onSession) throws Exception {
+        public Result run(String sessionId, String prompt, Path cwd, Consumer<String> onSession,
+                          Consumer<ChatEngine.Step> onStep) throws Exception {
             List<String> cmd = new ArrayList<>(List.of(bin("AIBRAIN_CHAT_CLAUDE_BIN", "claude"),
                 "-p", "--output-format", "stream-json", "--verbose"));
             String sid = sessionId;
@@ -150,10 +153,12 @@ final class Agents {
             // stream-json (not json): only the stream carries rate_limit_event, the plan limits.
             JsonNode[] rate = {null};
             Proc p = Proc.run(cmd, cwd, prompt, line -> {
-                if (!line.contains("\"rate_limit_event\"")) return;
+                boolean limits = line.contains("\"rate_limit_event\"");
+                if (!limits && !line.contains("\"assistant\"")) return;
                 try {
                     JsonNode n = JSON.readTree(line);
-                    if ("rate_limit_event".equals(n.path("type").asText())) rate[0] = n.path("rate_limit_info");
+                    if (limits && "rate_limit_event".equals(n.path("type").asText())) rate[0] = n.path("rate_limit_info");
+                    else for (ChatEngine.Step st : AgentSteps.claude(n, cwd)) onStep.accept(st);
                 } catch (Exception ignore) {
                     // not JSON
                 }
@@ -316,8 +321,10 @@ final class Agents {
         public String name() { return "codex"; }
         public String display() { return "Codex"; }
 
-        public Result run(String sessionId, String prompt, Path cwd, Consumer<String> onSession) throws Exception {
+        public Result run(String sessionId, String prompt, Path cwd, Consumer<String> onSession,
+                          Consumer<ChatEngine.Step> onStep) throws Exception {
             Path last = Files.createTempFile("aibrain-chat-codex", ".txt");
+            AgentSteps.Codex steps = new AgentSteps.Codex(cwd);
             try {
                 List<String> cmd = new ArrayList<>(List.of(bin("AIBRAIN_CHAT_CODEX_BIN", "codex"), "exec"));
                 if (sessionId != null) cmd.add("resume");
@@ -332,6 +339,11 @@ final class Agents {
                     JsonNode n;
                     try { n = JSON.readTree(line); } catch (Exception e) { return; }
                     if (n == null) return;
+                    try {
+                        for (ChatEngine.Step st : steps.line(n)) onStep.accept(st);
+                    } catch (Exception ignore) {
+                        // an unexpected item shape: no step for it
+                    }
                     switch (n.path("type").asText()) {
                         case "thread.started" -> {
                             String id = n.path("thread_id").asText(null);

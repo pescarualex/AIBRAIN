@@ -65,11 +65,9 @@ public final class ChatServer {
     private static final long WAIT_MS = 25_000;
     private static final int PAGE = 60;
 
-    /** A project thread opened by the server, and the agents working on turns started here. */
+    /** A project thread opened by the server. */
     private static final class Project {
         final ChatEngine engine;
-        /** agent → [seq, start millis] while that agent works on a turn started here. */
-        final Map<String, long[]> running = new ConcurrentHashMap<>();
 
         Project(ChatEngine engine) { this.engine = engine; }
     }
@@ -87,9 +85,6 @@ public final class ChatServer {
     }
 
     // ---------------------------------------------------------------- start
-
-    /** An agent working on a turn started from the web: shown as "working" in the desktop tab too. */
-    public record Working(String agent, int seq, long elapsedMs) {}
 
     /** A running server: the link for the phone, how it is reached, and stop. */
     public static final class Handle {
@@ -120,17 +115,6 @@ public final class ChatServer {
         public void stop() {
             http.stop(0);
             pool.shutdownNow();
-        }
-
-        /** Agents working on web turns in the thread of {@code root}. */
-        public List<Working> working(String root) {
-            Project p = server.projects.get(root);
-            if (p == null) return List.of();
-            long now = System.currentTimeMillis();
-            List<Working> out = new ArrayList<>();
-            for (var e : new HashMap<>(p.running).entrySet())
-                out.add(new Working(e.getKey(), (int) e.getValue()[0], now - e.getValue()[1]));
-            return out;
         }
     }
 
@@ -385,6 +369,7 @@ public final class ChatServer {
             switch (method + " " + path) {
                 case "GET /" -> page(x);
                 case "GET /app.js" -> resource(x, "app.js", "text/javascript; charset=utf-8");
+                case "GET /thread.js" -> resource(x, "thread.js", "text/javascript; charset=utf-8");
                 case "GET /api/threads" -> threads(x);
                 case "GET /api/thread" -> thread(x);
                 case "GET /api/older" -> older(x);
@@ -491,14 +476,15 @@ public final class ChatServer {
         o.put("count", p.engine.count());
         o.set("entries", entries(entries));
         o.put("sig", signature(p));
+        // Every turn of this app (web and desktop tab), with what the agent has done so far.
         ArrayNode running = o.putArray("running");
-        long now = System.currentTimeMillis();
-        for (var e : new HashMap<>(p.running).entrySet()) {
+        for (ChatEngine.Live l : p.engine.live()) {
             ObjectNode r = running.addObject();
-            r.put("agent", e.getKey());
-            r.put("seq", (int) e.getValue()[0]);
-            r.put("elapsedMs", now - e.getValue()[1]);
-            r.put("html", ThreadHtml.pending(e.getKey(), (int) e.getValue()[0]));
+            r.put("agent", l.agent());
+            r.put("seq", l.seq());
+            r.put("elapsedMs", l.elapsedMs());
+            r.put("n", l.steps().size());
+            r.put("html", ThreadHtml.pending(l.agent(), l.seq(), l.steps()));
         }
         o.set("usage", usage(p.engine));
         json(x, 200, o);
@@ -531,24 +517,15 @@ public final class ChatServer {
             try {
                 p.engine.send(route, new ChatEngine.Listener() {
                     @Override public void sent(Entry message) {
-                        long now = System.currentTimeMillis();
-                        for (String a : route.recipients()) p.running.put(a, new long[]{message.seq(), now});
                         stored.complete(message.seq());
                         log.println("[web] #" + message.seq() + " → " + String.join(", ", route.recipients())
                             + " · " + p.engine.root().getFileName());
                     }
-                    @Override public void reply(Entry reply) {
-                        p.running.remove(reply.author());
-                    }
+                    @Override public void reply(Entry reply) {}
                 });
             } catch (Exception e) {
                 stored.completeExceptionally(e);
                 if (!(e instanceof ChatEngine.BusyException)) log.println("[web] tur eșuat: " + e);
-            } finally {
-                // Only this turn's agents: the other one may be working on a later message.
-                Integer seq = stored.isDone() && !stored.isCompletedExceptionally() ? stored.join() : null;
-                for (String a : route.recipients())
-                    p.running.computeIfPresent(a, (k, v) -> seq != null && v[0] == seq ? null : v);
             }
         }, "aibrain-web-turn");
         turn.setDaemon(true);
@@ -611,7 +588,7 @@ public final class ChatServer {
 
     private static String signature(Project p) {
         List<String> parts = new ArrayList<>();
-        for (var e : p.running.entrySet()) parts.add(e.getKey() + ":" + e.getValue()[0]);
+        for (ChatEngine.Live l : p.engine.live()) parts.add(l.agent() + ":" + l.seq() + ":" + l.steps().size());
         Collections.sort(parts);
         return String.join(",", parts);
     }

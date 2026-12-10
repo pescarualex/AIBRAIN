@@ -40,12 +40,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function nearBottom() { return main.scrollTop + main.clientHeight >= main.scrollHeight - 140; }
 function toBottom() { main.scrollTop = main.scrollHeight; }
 
-function nodes(html) {
-  const t = document.createElement('template');
-  t.innerHTML = html;
-  t.content.querySelectorAll('a[href]').forEach((a) => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
-  t.content.querySelectorAll('pre').forEach(codeBox);
-  return t.content;
+// Links open outside the app, code blocks get a copy button.
+function prepare(el) {
+  el.querySelectorAll('a[href]').forEach((a) => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
+  el.querySelectorAll('pre').forEach(codeBox);
 }
 
 function codeBox(pre) {
@@ -76,33 +74,17 @@ function fallbackCopy(text) {
   t.remove();
 }
 
-function addEntry(e, stick) {
-  if (!e.seq || document.getElementById('m' + e.seq)) return;
-  const frag = nodes(e.html);
-  // Messages stay in order and the "working" placeholders at the bottom: an answer removes its own
-  // placeholder and goes above the others (the other agent may still work on an earlier message).
-  const ph = e.replyTo != null ? document.getElementById('p-' + e.author + '-' + e.replyTo) : null;
-  if (ph) ph.remove();
-  const firstPending = log.querySelector('.pending');
-  if (firstPending) log.insertBefore(frag, firstPending); else log.appendChild(frag);
+// An answer goes under its question (thread.js), so agents finishing out of order keep the thread readable.
+function addEntry(e) {
+  if (!e.seq) return;
+  AIBRAIN.placeEntry(log, e.html, e.seq, e.replyTo, e.author, prepare);
   S.last = Math.max(S.last, e.seq);
   if (S.first == null || e.seq < S.first) S.first = e.seq;
-  if (stick) toBottom();
 }
 
-function setRunning(running, stick) {
-  const want = new Set(running.map((r) => 'p-' + r.agent + '-' + r.seq));
-  log.querySelectorAll('.pending').forEach((n) => { if (!want.has(n.id)) n.remove(); });
-  for (const r of running) {
-    const id = 'p-' + r.agent + '-' + r.seq;
-    if (document.getElementById(id)) continue;
-    const frag = nodes(r.html);
-    const el = frag.firstElementChild;
-    const t0 = Date.now() - (r.elapsedMs || 0);
-    frag.querySelectorAll('.elapsed').forEach((x) => { x.dataset.t0 = t0; });
-    log.appendChild(frag);
-    if (el && stick) toBottom();
-  }
+// Working agents and what they have done so far.
+function setRunning(running) {
+  AIBRAIN.syncRunning(log, running.map((r) => ({ agent: r.agent, seq: r.seq, ms: r.elapsedMs, n: r.n, html: r.html })), prepare);
   setBusy(running.length > 0);
 }
 
@@ -112,20 +94,13 @@ function setBusy(b) {
   stopBtn.hidden = !b;
 }
 
-setInterval(() => {
-  document.querySelectorAll('.pending .elapsed').forEach((el) => {
-    const s = Math.max(0, Math.floor((Date.now() - Number(el.dataset.t0 || Date.now())) / 1000));
-    el.textContent = Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
-  });
-}, 1000);
-
 function apply(r) {
   const stick = nearBottom();
   const opt = [...$('proj').options].find((o) => o.value === S.root);
   if (opt && r.count != null) opt.textContent = opt.textContent.replace(/ · \d+ mesaje$/, '') + ' · ' + r.count + ' mesaje';
-  for (const e of r.entries) addEntry(e, false);
+  for (const e of r.entries) addEntry(e);
   S.sig = r.sig;
-  setRunning(r.running, false);
+  setRunning(r.running);
   renderUsage(r.usage);
   if (stick) toBottom();
   if (!log.children.length) log.innerHTML = '<div class="empty">Niciun mesaj încă. Începe cu @claude, @codex sau @both.</div>';
@@ -177,12 +152,15 @@ $('older').addEventListener('click', async () => {
   try {
     const r = await api('/api/older?' + q({ root: S.root, before: S.first }));
     const h = main.scrollHeight;
-    const frag = document.createDocumentFragment();
+    // Placed in a detached box first (answers into their questions' slots), then put on top.
+    const box = document.createElement('div');
     for (const e of r.entries) {
       if (document.getElementById('m' + e.seq)) continue;
-      frag.appendChild(nodes(e.html));
+      AIBRAIN.placeEntry(box, e.html, e.seq, e.replyTo, e.author, prepare);
       if (S.first == null || e.seq < S.first) S.first = e.seq;
     }
+    const frag = document.createDocumentFragment();
+    while (box.firstChild) frag.appendChild(box.firstChild);
     log.insertBefore(frag, log.firstChild);
     main.scrollTop += main.scrollHeight - h;   // keep the view where it was
     $('older').classList.toggle('show', S.first > 1 && r.entries.length > 0);

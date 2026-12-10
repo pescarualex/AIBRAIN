@@ -391,15 +391,31 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
+    def test_steps_are_stored_with_each_answer(self):
+        """What each agent did (from the CLI's event stream) is kept with its answer, paths relative."""
+        # "propune" makes a two-line answer: the final text step must still be recognized and dropped.
+        self.chat("@both propune ceva pentru cache")
+        rows = dict(self.sql("SELECT m.author, s.json FROM chat_steps s JOIN chat_messages m "
+                             "ON m.thread_id=s.thread_id AND m.seq=s.seq"))
+        claude = [(x["k"], x["t"]) for x in json.loads(rows["claude"])]
+        codex = [(x["k"], x["t"]) for x in json.loads(rows["codex"])]
+        # Claude: its thinking, the file it read and the command, not its subagent's read; the final
+        # text is the answer itself, so it is not repeated as a step.
+        self.assertEqual(claude, [("think", "Citesc întâi README-ul proiectului."), ("read", "README.md"),
+                                  ("run", "mvn -q test")])
+        # Codex: the reasoning title, the command without its shell wrapper (once), the edited file.
+        self.assertEqual(codex, [("think", "Verific structura proiectului"), ("run", "rg -n cache src"),
+                                 ("edit", "src/Cache.java")])
+
     def test_migration_is_repeatable(self):
         for _ in range(2):
             r = subprocess.run(["java", "-jar", str(CHAT_JAR), "--migrate"], env=self.env,
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("chat schema v2 ok", r.stdout)
+            self.assertIn("chat schema v3 ok", r.stdout)
         tables = {r[0] for r in self.sql("SELECT name FROM sqlite_master WHERE type='table'")}
-        self.assertTrue({"chat_threads", "chat_messages", "chat_agent_state", "chat_agent_usage", "sessions", "messages"} <= tables)
-        self.assertEqual(self.sql("SELECT value FROM meta WHERE key='chat_schema_version'"), [("2",)])
+        self.assertTrue({"chat_threads", "chat_messages", "chat_agent_state", "chat_agent_usage", "chat_steps", "sessions", "messages"} <= tables)
+        self.assertEqual(self.sql("SELECT value FROM meta WHERE key='chat_schema_version'"), [("3",)])
 
 
 if __name__ == "__main__":

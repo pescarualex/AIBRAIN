@@ -18,6 +18,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -32,12 +33,28 @@ public final class ChatEngine implements AutoCloseable {
 
     public static final List<String> AGENTS = ChatStore.AGENTS;
 
-    /** One thread line, as shown to the user. author: user, claude, codex or system. */
-    public record Entry(int seq, String author, String recipients, Integer replyTo, boolean ok, String text, String note) {
+    /**
+     * One thread line, as shown to the user. author: user, claude, codex or system. {@code steps}: what
+     * the agent did for this answer (tools, commands), oldest first; empty for other lines.
+     */
+    public record Entry(int seq, String author, String recipients, Integer replyTo, boolean ok, String text, String note,
+                        List<Step> steps) {
+        public Entry(int seq, String author, String recipients, Integer replyTo, boolean ok, String text, String note) {
+            this(seq, author, recipients, replyTo, ok, text, note, List.of());
+        }
         public boolean isUser() { return author.equals("user"); }
         public boolean isSystem() { return author.equals(ChatStore.SYSTEM); }
         public boolean isBoth() { return recipients.contains(","); }
     }
+
+    /**
+     * One thing an agent did during a turn. kind: read, edit, write, run, search, web, agent, plan,
+     * think, note or tool; text: its object (a path, a command, a short thought), already shortened.
+     */
+    public record Step(String kind, String text) {}
+
+    /** An agent working on #seq right now, with the steps so far. */
+    public record Live(String agent, int seq, long elapsedMs, List<Step> steps) {}
 
     /** Who a message goes to, and its text without the @prefix. */
     public record Route(List<String> recipients, String text) {
@@ -159,9 +176,15 @@ public final class ChatEngine implements AutoCloseable {
         return entries(store.range(thread, Math.max(0, seq - n - 1), seq));
     }
 
-    private static List<Entry> entries(List<Message> msgs) {
+    private List<Entry> entries(List<Message> msgs) throws Exception {
         List<Entry> out = new ArrayList<>();
-        for (Message m : msgs) out.add(entry(m, null));
+        if (msgs.isEmpty()) return out;
+        Map<Integer, List<Step>> steps = store.steps(thread, msgs.get(0).seq() - 1, msgs.get(msgs.size() - 1).seq());
+        for (Message m : msgs) {
+            Entry e = entry(m, null);
+            List<Step> s = steps.get(m.seq());
+            out.add(s == null ? e : new Entry(e.seq(), e.author(), e.recipients(), e.replyTo(), e.ok(), e.text(), null, s));
+        }
         return out;
     }
 
@@ -210,34 +233,85 @@ public final class ChatEngine implements AutoCloseable {
      * Agents working, per thread, across every engine of this process (the desktop tab and the web
      * server it runs share it). Another agent of the same thread can take a message meanwhile.
      */
-    private static final Map<Long, Set<String>> WORKING = new HashMap<>();
+    private static final Map<Long, Map<String, Run>> WORKING = new HashMap<>();
+
+    /** Most steps kept per turn; a long turn keeps its first ones and says how many came after. */
+    static final int MAX_STEPS = 400;
+
+    /** A turn in progress: its message (0 until stored), start time and steps so far. */
+    private static final class Run {
+        volatile int seq;
+        final long start = System.currentTimeMillis();
+        final List<Step> steps = new ArrayList<>();
+        int dropped;
+
+        synchronized void add(Step s) {
+            if (steps.size() < MAX_STEPS) steps.add(s); else dropped++;
+        }
+
+        synchronized List<Step> snapshot() {
+            List<Step> out = new ArrayList<>(steps);
+            if (dropped > 0) out.add(new Step("note", "încă " + dropped + " pași, neafișați"));
+            return out;
+        }
+
+        /** The steps to keep with the answer: without a last note that is the answer's own beginning. */
+        synchronized List<Step> finished(String answer) {
+            List<Step> out = snapshot();
+            if (!out.isEmpty() && answer != null) {
+                Step last = out.get(out.size() - 1);
+                String t = last.text().endsWith("…") ? last.text().substring(0, last.text().length() - 1) : last.text();
+                // Steps are one line: compare with the answer's whitespace collapsed the same way.
+                String a = answer.strip().replaceAll("\\s+", " ");
+                if (last.kind().equals("note") && !t.isBlank() && a.startsWith(t.strip())) out.remove(out.size() - 1);
+            }
+            return out;
+        }
+    }
 
     private static synchronized void claim(long thread, List<String> agents) throws BusyException {
-        Set<String> working = WORKING.computeIfAbsent(thread, k -> new HashSet<>());
-        String why = busyMessage(working, agents);
+        Map<String, Run> working = WORKING.computeIfAbsent(thread, k -> new HashMap<>());
+        String why = busyMessage(working.keySet(), agents);
         if (why != null) throw new BusyException(why);
-        working.addAll(agents);
+        for (String a : agents) working.put(a, new Run());
     }
 
     private static synchronized void release(long thread, String agent) {
-        Set<String> working = WORKING.get(thread);
+        Map<String, Run> working = WORKING.get(thread);
         if (working != null) working.remove(agent);
+    }
+
+    private static synchronized Run run(long thread, String agent) {
+        Map<String, Run> working = WORKING.get(thread);
+        return working == null ? null : working.get(agent);
     }
 
     /** Agents of this thread working on a turn started in this process. */
     public List<String> working() {
         synchronized (ChatEngine.class) {
-            Set<String> w = WORKING.get(thread);
+            Map<String, Run> w = WORKING.get(thread);
             List<String> out = new ArrayList<>();
-            for (String a : AGENTS) if (w != null && w.contains(a)) out.add(a);
+            for (String a : AGENTS) if (w != null && w.containsKey(a)) out.add(a);
             return out;
         }
+    }
+
+    /** What the working agents of this thread have done so far (turns started in this process). */
+    public List<Live> live() {
+        List<Live> out = new ArrayList<>();
+        long now = System.currentTimeMillis();
+        for (String a : AGENTS) {
+            Run r = run(thread, a);
+            if (r != null && r.seq > 0) out.add(new Live(a, r.seq, now - r.start, r.snapshot()));
+        }
+        return out;
     }
 
     /** Why a message to {@code recipients} cannot go now (Romanian), or null when it can. */
     public String busyMessage(List<String> recipients) {
         synchronized (ChatEngine.class) {
-            return busyMessage(WORKING.getOrDefault(thread, Set.of()), recipients);
+            Map<String, Run> w = WORKING.get(thread);
+            return busyMessage(w == null ? Set.of() : w.keySet(), recipients);
         }
     }
 
@@ -278,6 +352,10 @@ public final class ChatEngine implements AutoCloseable {
         List<String> recipients = route.recipients();
         String text = route.text();
         int seq = store.append(thread, "user", String.join(",", recipients), null, "ok", text, null);
+        for (String name : recipients) {
+            Run r = run(thread, name);
+            if (r != null) r.seq = seq;
+        }
         List<Runnable> tasks = new ArrayList<>();
         Exception failed = null;
         try {
@@ -328,21 +406,26 @@ public final class ChatEngine implements AutoCloseable {
         String name = agent.name();
         String note = null;
         Result r;
+        Run live = run(thread, name);
+        Run steps = live != null ? live : new Run();
+        Consumer<Step> onStep = steps::add;
         try {
-            r = agent.run(state.sessionId(), built.text(), root, sid -> exclude(name, sid));
+            r = agent.run(state.sessionId(), built.text(), root, sid -> exclude(name, sid), onStep);
             if (!r.ok() && r.sessionMissing()) {
                 // The CLI no longer knows the stored session: start a new one with a limited recent history.
                 note = "sesiune nouă (cea veche nu mai există)";
                 Prompts.Built again = Prompts.build(store, thread, name, project, root.toString(), seq, text,
                     recipients, true, 0);
-                r = agent.run(null, again.text(), root, sid -> exclude(name, sid));
+                r = agent.run(null, again.text(), root, sid -> exclude(name, sid), onStep);
             }
         } catch (Exception e) {
             r = new Result(false, null, null, String.valueOf(e.getMessage()), false);
         }
+        List<Step> done = steps.finished(r.ok() ? r.text() : null);
         try {
             if (r.ok()) {
                 int reply = store.append(thread, name, "user", seq, "ok", r.text(), r.sessionId());
+                saveSteps(reply, done);
                 // Advance only after a successful turn: the session now holds everything up to #seq.
                 store.saveState(thread, name, r.sessionId(), seq);
                 if (r.usage() != null) {
@@ -352,13 +435,22 @@ public final class ChatEngine implements AutoCloseable {
                         System.err.println("aibrain-chat: consumul nu a fost salvat: " + e.getMessage());
                     }
                 }
-                return new Entry(reply, name, "user", seq, true, r.text(), note);
+                return new Entry(reply, name, "user", seq, true, r.text(), note, done);
             }
             int reply = store.append(thread, name, "user", seq, "error", r.error(), r.sessionId());
-            return new Entry(reply, name, "user", seq, false, r.error(), note);
+            saveSteps(reply, done);
+            return new Entry(reply, name, "user", seq, false, r.error(), note, done);
         } catch (Exception e) {
             return new Entry(0, name, "user", seq, false, "nu am putut salva răspunsul: " + e.getMessage()
                 + (r.ok() ? "\n" + r.text() : ""), note);
+        }
+    }
+
+    private void saveSteps(int reply, List<Step> steps) {
+        try {
+            store.saveSteps(thread, reply, steps);
+        } catch (Exception e) {
+            System.err.println("aibrain-chat: pașii nu au fost salvați: " + e.getMessage());
         }
     }
 

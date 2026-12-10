@@ -19,8 +19,13 @@ final class ChatHtml {
     /** One thread entry as an HTML block. */
     static String entry(Entry e) { return ThreadHtml.entry(e); }
 
-    /** "working" placeholder shown until an agent's answer arrives; the page counts the elapsed time. */
-    static String pending(String agent, int seq) { return ThreadHtml.pending(agent, seq); }
+    /** "working" placeholder with the agent's latest steps; the page counts the elapsed time. */
+    static String pending(String agent, int seq, java.util.List<com.aibrain.chat.ChatEngine.Step> steps) {
+        return ThreadHtml.pending(agent, seq, steps);
+    }
+
+    /** Entries with each answer under its question (side by side for @both on a wide window). */
+    static String thread(java.util.List<Entry> entries) { return ThreadHtml.thread(entries); }
 
     /** A JavaScript string literal. */
     static String js(String s) {
@@ -45,6 +50,7 @@ final class ChatHtml {
         <!doctype html><html><head><meta charset="utf-8"><style>
         """ + ThreadHtml.CSS + """
         </style></head><body><div id="log"></div><script>
+        """ + ThreadHtml.SCRIPT + """
         function decorate(root) {
           root.querySelectorAll('pre').forEach(function (pre) {
             if (pre.parentNode.className === 'code') return;
@@ -60,20 +66,13 @@ final class ChatHtml {
             pre.parentNode.insertBefore(box, pre); box.appendChild(head); box.appendChild(pre);
           });
         }
-        // Elapsed time on the "working" placeholders.
-        setInterval(function () {
-          document.querySelectorAll('.pending .elapsed').forEach(function (el) {
-            if (!el.dataset.t0) el.dataset.t0 = Date.now();
-            var s = Math.floor((Date.now() - el.dataset.t0) / 1000);
-            el.textContent = Math.floor(s / 60) + ':' + ('0' + s % 60).slice(-2);
-          });
-        }, 1000);
         function nearBottom() { return window.innerHeight + window.scrollY >= document.body.scrollHeight - 120; }
+        function toBottom() { window.scrollTo(0, document.body.scrollHeight); }
         function add(html, force) {
           var stick = force || nearBottom();
           var t = document.createElement('div'); t.innerHTML = html;
           while (t.firstChild) { var n = t.firstChild; document.getElementById('log').appendChild(n); if (n.nodeType === 1) decorate(n); }
-          if (stick) window.scrollTo(0, document.body.scrollHeight);
+          if (stick) toBottom();
           repaint();
         }
         // JavaFX WebView can leave stale or blank areas where the DOM changed. Force a full
@@ -85,45 +84,29 @@ final class ChatHtml {
         }
         function repaint() { repaintNow(); setTimeout(repaintNow, 60); }
         function removeId(id) { var n = document.getElementById(id); if (n) n.remove(); repaint(); }
-        // Put an answer where its "working" placeholder is, so nothing jumps; append if there is none.
-        function replaceId(id, html) {
-          var old = document.getElementById(id);
-          if (!old) { add(html, false); return; }
-          var stick = nearBottom();
-          var t = document.createElement('div'); t.innerHTML = html;
-          while (t.firstChild) { var n = t.firstChild; old.parentNode.insertBefore(n, old); if (n.nodeType === 1) decorate(n); }
-          old.remove();
-          if (stick) window.scrollTo(0, document.body.scrollHeight);
+        // An entry shown once (live updates race with this tab's own turn): an answer goes into the
+        // slot under its question, in place of its "working" placeholder (thread.js).
+        function upsert(seq, replyTo, author, html, force) {
+          var stick = force || nearBottom();
+          var e = document.getElementById('empty'); if (e) e.remove();
+          if (!AIBRAIN.placeEntry(document.getElementById('log'), html, seq, replyTo, author, decorate)) return;
+          if (stick) toBottom();
           repaint();
         }
-        // An entry that may already be shown (live updates race with this app's own turn): added once.
-        // If its "working" placeholder is there it takes that place; otherwise it goes before the
-        // placeholders still working, so they stay last.
-        function upsert(id, ph, html) {
-          var p = ph ? document.getElementById(ph) : null;
-          if (document.getElementById(id)) { if (p) { p.remove(); repaint(); } return; }
-          removeId('empty');
-          // In order, placeholders kept at the bottom: the answer drops its own and goes above the rest.
-          if (p) p.remove();
-          var first = document.querySelector('#log .pending');
-          if (!first) { add(html, false); return; }
+        // One working agent now (this tab's own turn, as soon as it starts).
+        function pending(r) {
           var stick = nearBottom();
-          var t = document.createElement('div'); t.innerHTML = html;
-          while (t.firstChild) { var n = t.firstChild; first.parentNode.insertBefore(n, first); if (n.nodeType === 1) decorate(n); }
-          if (stick) window.scrollTo(0, document.body.scrollHeight);
+          AIBRAIN.placePending(document.getElementById('log'), r, decorate);
+          if (stick) toBottom();
           repaint();
         }
-        // "Working" placeholders of turns started from the phone: shown while running, removed after.
-        function remote(list) {
-          var want = {};
-          list.forEach(function (r) {
-            want[r.id] = true;
-            if (document.getElementById(r.id)) return;
-            add(r.html, false);
-            var n = document.getElementById(r.id);
-            if (n) { n.classList.add('remote'); var el = n.querySelector('.elapsed'); if (el) el.dataset.t0 = Date.now() - r.ms; }
-          });
-          document.querySelectorAll('#log .pending.remote').forEach(function (n) { if (!want[n.id]) n.remove(); });
+        // All working agents (this tab or the phone) with their steps; finished ones lose their placeholder.
+        function running(list) {
+          var log = document.getElementById('log'), before = log.innerHTML.length, stick = nearBottom();
+          AIBRAIN.syncRunning(log, list, decorate);
+          if (log.innerHTML.length === before) return;
+          if (stick) toBottom();
+          repaint();
         }
         function clearLog(html) { var log = document.getElementById('log'); log.innerHTML = html || ''; decorate(log); repaint(); }
         document.addEventListener('click', function (e) {
