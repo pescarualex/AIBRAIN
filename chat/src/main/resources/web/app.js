@@ -199,6 +199,64 @@ log.addEventListener('click', async (ev) => {
   }
 });
 
+// ------------------------------------------------------------------ notifications
+// Through the installed app's service worker and the browser's push service (HTTPS only).
+
+const pushBtn = $('pushBtn');
+let pushReg = null;
+
+function b64url(s) {
+  const b = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - s.length % 4) % 4));
+  return Uint8Array.from(b, (c) => c.charCodeAt(0));
+}
+
+async function pushState() {
+  const sub = pushReg && await pushReg.pushManager.getSubscription();
+  pushBtn.classList.toggle('on', !!sub && Notification.permission === 'granted');
+  return sub;
+}
+
+if ('serviceWorker' in navigator && 'PushManager' in window && window.isSecureContext) {
+  navigator.serviceWorker.register('/sw.js').then(async (reg) => {
+    pushReg = reg;
+    pushBtn.hidden = false;
+    const sub = await pushState();
+    // Keep the server's list in step (a reinstalled server, a renewed subscription).
+    if (sub && Notification.permission === 'granted') api('/api/push/subscribe', sub.toJSON()).catch(() => {});
+  }).catch(() => {});
+  navigator.serviceWorker.addEventListener('message', (ev) => {
+    const root = ev.data && ev.data.open;
+    const sel = $('proj');
+    if (root && root !== S.root && [...sel.options].some((o) => o.value === root)) { sel.value = root; openThread(root); }
+  });
+}
+
+pushBtn.addEventListener('click', async () => {
+  if (!pushReg) return;
+  try {
+    const sub = await pushReg.pushManager.getSubscription();
+    if (sub && Notification.permission === 'granted') {
+      if (!confirm('Opresc notificările pe acest dispozitiv?')) return;
+      await api('/api/push/unsubscribe', { endpoint: sub.endpoint });
+      await sub.unsubscribe();
+      showHint('Notificările sunt oprite pe acest dispozitiv.', false);
+    } else {
+      if (await Notification.requestPermission() !== 'granted') {
+        showHint('Notificările nu sunt permise: activează-le din setările aplicației.', true);
+        return;
+      }
+      const info = await api('/api/push');
+      const s = sub || await pushReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64url(info.key) });
+      await api('/api/push/subscribe', s.toJSON());
+      await api('/api/push/test', {});
+      showHint('Notificări pornite: ar trebui să vină una de test.', false);
+    }
+  } catch (e) {
+    showHint('Notificările nu au pornit: ' + e.message, true);
+  }
+  pushState();
+});
+
 // ------------------------------------------------------------------ usage
 
 function bar(share, kind) {
@@ -327,6 +385,9 @@ $('proj').addEventListener('change', (e) => openThread(e.target.value));
       o.value = t.root; o.textContent = t.name + ' · ' + t.messages + ' mesaje';
       sel.appendChild(o);
     }
+    // A notification's tap opens its project (/?root=…), then the address is cleaned.
+    const asked = new URLSearchParams(location.search).get('root');
+    if (asked) { localStorage.setItem('aibrain.root', asked); history.replaceState(null, '', '/'); }
     const saved = localStorage.getItem('aibrain.root');
     const root = threads.some((t) => t.root === saved) ? saved : threads[0].root;
     sel.value = root;

@@ -78,6 +78,10 @@ public final class ChatServer {
     /** Reached through HTTPS (tailscale serve): the cookie is marked Secure. */
     private final boolean secure;
 
+    /** Phone notifications (set by start). */
+    WebPush push;
+    AutoCloseable unwatch = () -> { };
+
     ChatServer(String token, PrintStream log, boolean secure) {
         this.token = token.getBytes(StandardCharsets.UTF_8);
         this.log = log;
@@ -115,6 +119,11 @@ public final class ChatServer {
         public void stop() {
             http.stop(0);
             pool.shutdownNow();
+            try {
+                server.unwatch.close();
+            } catch (Exception ignore) {
+                // nothing to undo
+            }
         }
     }
 
@@ -143,6 +152,17 @@ public final class ChatServer {
         }
         InetAddress addr = address(bind);
         ChatServer server = new ChatServer(token, log, base != null && base.startsWith("https://"));
+        server.push = new WebPush(tokenFile.toAbsolutePath().getParent(), log);
+        WebPush push = server.push;
+        server.unwatch = ChatEngine.onFinished((engine, reply) -> {
+            String who = reply.author().equals("codex") ? "Codex" : "Claude";
+            String project = engine.root().getFileName().toString();
+            String text = reply.text() == null ? "" : reply.text().strip().replaceAll("\\s+", " ");
+            if (text.length() > 160) text = text.substring(0, 159) + "…";
+            push.notifyAll(who + (reply.ok() ? " a terminat" : " a eșuat") + " · " + project,
+                "#" + reply.seq() + (text.isEmpty() ? "" : " · " + text), "aibrain-" + project + "-" + reply.author(),
+                engine.root().toString());
+        });
         HttpServer http;
         try {
             http = HttpServer.create(new InetSocketAddress(addr, port), 0);
@@ -357,6 +377,8 @@ public final class ChatServer {
             if (path.equals("/login") && method.equals("GET")) { login(x); return; }
             if (path.equals("/manifest.webmanifest")) { resource(x, "manifest.webmanifest", "application/manifest+json"); return; }
             if (path.equals("/icon.svg")) { resource(x, "icon.svg", "image/svg+xml"); return; }
+            // The service worker that shows notifications (static, nothing private in it).
+            if (path.equals("/sw.js")) { resource(x, "sw.js", "text/javascript; charset=utf-8"); return; }
             if (path.equals("/icon-192.png") || path.equals("/icon-512.png")) {
                 send(x, 200, "image/png", bytes(path.substring(1)));
                 return;
@@ -377,6 +399,10 @@ public final class ChatServer {
                 case "POST /api/new" -> newSessions(x);
                 case "POST /api/stop" -> stop(x);
                 case "GET /api/diff" -> diff(x);
+                case "GET /api/push" -> pushInfo(x);
+                case "POST /api/push/subscribe" -> pushSubscribe(x);
+                case "POST /api/push/unsubscribe" -> pushUnsubscribe(x);
+                case "POST /api/push/test" -> pushTest(x);
                 case "POST /api/revert" -> revert(x);
                 default -> json(x, 404, error("nu există: " + method + " " + path));
             }
@@ -558,6 +584,35 @@ public final class ChatServer {
         ObjectNode o = M.createObjectNode();
         o.put("seq", marker.seq());
         json(x, 200, o);
+    }
+
+    // ---------------------------------------------------------------- notifications
+
+    private void pushInfo(HttpExchange x) throws Exception {
+        ObjectNode o = M.createObjectNode();
+        o.put("key", push.publicKey());
+        o.put("count", push.count());
+        json(x, 200, o);
+    }
+
+    private void pushSubscribe(HttpExchange x) throws Exception {
+        try {
+            push.subscribe(body(x));
+        } catch (IllegalArgumentException e) {
+            throw new BadRequest(400, e.getMessage());
+        }
+        log.println("[web] notificări pornite pe un dispozitiv (" + push.count() + " în total)");
+        pushInfo(x);
+    }
+
+    private void pushUnsubscribe(HttpExchange x) throws Exception {
+        push.unsubscribe(body(x).path("endpoint").asText(""));
+        pushInfo(x);
+    }
+
+    private void pushTest(HttpExchange x) throws Exception {
+        push.notifyAll("AIBRAIN", "Notificările merg: vei afla aici când termină un agent.", "aibrain-test", null);
+        pushInfo(x);
     }
 
     /** The diff of what the turn answered by #seq changed in the project, as HTML. */

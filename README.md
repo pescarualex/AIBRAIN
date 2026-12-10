@@ -205,6 +205,23 @@ stay on this computer; the phone only sends messages and shows the thread (one p
 Chat tab, project picker, `@claude`/`@codex`/`@both` chips, Stop, `/new`, the Consum cards, live updates
 by long polling). It can be added to the home screen.
 
+**Each turn's changes.** Before and after an agent's turn the project's working tree is written as a
+git tree through a temporary index (untracked files included, `.gitignore` respected; the real
+index, branch and files are untouched). An answer that changed something shows
+"Modificări: N fișiere · +a −r": it opens the turn's diff, a foldable block per file, in the desktop
+tab and on the phone. A turn that ran alongside the other agent is marked ⚠, since its diff can hold
+the other's changes too. "Anulează modificările" applies the diff in reverse, only if those files did
+not change since; a system line records it and the agents get it with their next message.
+"Cere review lui Codex/Claude" puts in the message box a review request for that answer, with the
+turn's `git diff <before> <after>`; edit it or send it as is.
+
+**Notifications.** On HTTPS (`--https` or the desktop's Telefon toggle) the 🔔 button in the header
+turns on notifications on that device: one per answer, "Claude a terminat · Simbo" with the start of
+the answer, also for turns started from the desktop tab while the server runs; a tap opens that
+project. They go through the browser's own push service (Web Push), encrypted for that browser
+(RFC 8291) and signed with this server's key (VAPID), so the push service cannot read them. The key
+and the subscribed devices are in `~/.aibrain/web-push-*` (owner-only); 🔔 again turns them off.
+
 ```
 dual-cli --serve --https               # behind `tailscale serve`: HTTPS on the MagicDNS name (recommended)
 dual-cli --serve                       # plain HTTP on the Tailscale interface (tailscale0), else localhost only

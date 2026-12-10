@@ -381,6 +381,93 @@ class WebTest(unittest.TestCase):
         last = [json.loads(l) for l in self.log.read_text().splitlines()][-1]
         self.assertIn("Utilizatorul a anulat modificările", last["stdin"])
 
+    @unittest.skipUnless(shutil.which("node"), "node lipsește (verifică criptarea notificărilor)")
+    def test_push_notification_when_an_agent_finishes(self):
+        """A subscribed browser gets an encrypted, VAPID-signed notification for each answer; gone ones are dropped."""
+        import base64, http.server, threading
+        check = str(Path(__file__).with_name("push_check.mjs"))
+        got, lock = [], threading.Lock()
+
+        class Push(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                with lock:
+                    got.append((self.path, dict(self.headers), body))
+                self.send_response(410 if self.path == "/gone" else 201)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        push = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Push)
+        threading.Thread(target=push.serve_forever, daemon=True).start()
+        self.addCleanup(push.server_close)
+        self.addCleanup(push.shutdown)
+        origin = f"http://127.0.0.1:{push.server_address[1]}"
+
+        def keys():
+            return json.loads(subprocess.run(["node", check, "keys"], capture_output=True, text=True, check=True).stdout)
+
+        self.chat("@claude salut")
+        first = self.serve()
+        self.login()
+        root = str(self.proj)
+        info = self.get_json("/api/push")
+        self.assertEqual(info["count"], 0)
+        k = keys()
+        status, body = self.post_json("/api/push/subscribe",
+                                      {"endpoint": origin + "/sub/1", "keys": {"p256dh": k["p256dh"], "auth": k["auth"]}})
+        self.assertEqual(status, 200, body)
+        gone = keys()
+        self.post_json("/api/push/subscribe", {"endpoint": origin + "/gone", "keys": {"p256dh": gone["p256dh"], "auth": gone["auth"]}})
+        self.assertEqual(self.get_json("/api/push")["count"], 2)
+        # Bad subscriptions are refused.
+        status, _ = self.post_json("/api/push/subscribe", {"endpoint": "ftp://x/y", "keys": {"p256dh": k["p256dh"], "auth": k["auth"]}})
+        self.assertEqual(status, 400)
+        status, _ = self.post_json("/api/push/subscribe", {"endpoint": origin + "/x", "keys": {"p256dh": "AAAA", "auth": k["auth"]}})
+        self.assertEqual(status, 400)
+        # Key and subscriptions: only the user can read them.
+        key_file = self.token_file.parent / "web-push-key"
+        self.assertEqual(oct(key_file.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(oct((self.token_file.parent / "web-push-subscriptions.json").stat().st_mode & 0o777), "0o600")
+
+        status, body = self.post_json("/api/send", {"root": root, "text": "@claude gata?"})
+        self.assertEqual(status, 200, body)
+        self.wait_idle(root, body["seq"])
+        end = time.time() + 20
+        while time.time() < end and len(got) < 2:
+            time.sleep(0.1)
+        mine = [g for g in got if g[0] == "/sub/1"]
+        self.assertEqual(len(mine), 1, got)
+        _, headers, raw = mine[0]
+        self.assertEqual(headers["Content-Encoding"], "aes128gcm")
+        self.assertIn("TTL", headers)
+        opened = subprocess.run(["node", check, "open"], capture_output=True, text=True, input=json.dumps({
+            "priv": k["priv"], "auth": k["auth"], "body": base64.b64encode(raw).decode(),
+            "authorization": headers["Authorization"], "audience": origin}))
+        self.assertEqual(opened.returncode, 0, opened.stderr)
+        note = json.loads(opened.stdout)
+        self.assertEqual(note["title"], f"Claude a terminat · {self.proj.name}")
+        self.assertIn("claude răspunde la: gata?", note["body"])
+        self.assertEqual(note["root"], root)
+        # The push service said 410 for the other one: it is forgotten.
+        end = time.time() + 10
+        while time.time() < end and self.get_json("/api/push")["count"] != 1:
+            time.sleep(0.1)
+        self.assertEqual(self.get_json("/api/push")["count"], 1)
+        # The server's key survives a restart (subscriptions are bound to it).
+        status, _, page = self.req("/sw.js", auth=False)
+        self.assertEqual(status, 200)
+        self.assertIn("showNotification", page)
+        before = self.get_json("/api/push")["key"]
+        first.terminate()
+        first.wait(30)
+        self.serve()
+        self.login()
+        self.assertEqual(self.get_json("/api/push")["key"], before)
+        self.assertEqual(self.get_json("/api/push")["count"], 1)
+
     def test_stop_and_new(self):
         self.chat("@claude salut")
         self.serve(MOCK_DELAY_CLAUDE="40")

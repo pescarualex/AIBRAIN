@@ -108,6 +108,32 @@ public final class ChatEngine implements AutoCloseable {
     /** A project thread, for pickers. */
     public record ThreadInfo(String project, String root, String updatedAt, int messages) {}
 
+    /**
+     * Told about every answer of every thread in this process (desktop tab or web server), after it
+     * is stored and shown: the web server sends the phone notification from here.
+     */
+    public interface Finished {
+        void finished(ChatEngine engine, Entry reply);
+    }
+
+    private static final List<Finished> FINISHED = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /** Watch every answer; close the returned handle to stop. */
+    public static AutoCloseable onFinished(Finished f) {
+        FINISHED.add(f);
+        return () -> FINISHED.remove(f);
+    }
+
+    private void finished(Entry reply) {
+        for (Finished f : FINISHED) {
+            try {
+                f.finished(this, reply);
+            } catch (RuntimeException e) {
+                System.err.println("aibrain-chat: " + e);
+            }
+        }
+    }
+
     public interface Listener {
         /** The user message is stored as #seq and the agents start. */
         default void sent(Entry message) {}
@@ -401,6 +427,7 @@ public final class ChatEngine implements AutoCloseable {
                     } finally {
                         release(thread, name);
                     }
+                    finished(reply);
                 });
             }
         } catch (Exception e) {
@@ -412,7 +439,9 @@ public final class ChatEngine implements AutoCloseable {
             String why = "nu am putut pregăti mesajul pentru agent: " + failed.getMessage();
             for (String name : recipients) {
                 int reply = store.append(thread, name, "user", seq, "error", why, null);
-                listener.reply(new Entry(reply, name, "user", seq, false, why, null));
+                Entry e = new Entry(reply, name, "user", seq, false, why, null);
+                listener.reply(e);
+                finished(e);
             }
             return;
         }
