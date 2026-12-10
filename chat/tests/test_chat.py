@@ -422,6 +422,60 @@ class ChatTest(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-qm", "start")
 
+    def checks(self):
+        return [t for (t,) in self.sql("SELECT text FROM chat_messages WHERE recipients='check' ORDER BY seq")]
+
+    def test_check_runs_after_a_turn_that_changed_files(self):
+        """/check sets the project's command; it runs after each turn with changes, in the thread's folder."""
+        self.git_repo()
+        out = self.chat("/check grep -q claude src/A.txt && echo verificat")
+        self.assertIn("Verificarea după tururi: grep -q claude src/A.txt && echo verificat", out)
+        # A turn without changes: no check.
+        self.chat("@codex doar întreb")
+        self.assertEqual(self.checks(), [])
+        # A turn that changed files: the check passes, in one line.
+        out = self.chat("@claude scrie", MOCK_EDIT_CLAUDE="src/A.txt")
+        reply = self.sql("SELECT max(seq) FROM chat_messages WHERE author='claude'")[0][0]
+        self.assertEqual(len(self.checks()), 1)
+        self.assertTrue(self.checks()[0].startswith(f"Verificare după #{reply}: ✅ trece · grep -q claude"), self.checks())
+        self.assertNotIn("\n", self.checks()[0])
+        self.assertIn("✅ trece", out)                                              # the terminal shows it too
+        saved = Path(self.checks()[0].split(" · ieșirea: ")[1])
+        self.assertEqual(saved.read_text(), "verificat\n")
+        self.assertEqual(saved, self.home / ".aibrain/turns" / str(self.sql("SELECT id FROM chat_threads")[0][0]) / f"{reply}.check")
+        # A failing check: its code and last lines; the next prompt carries them to the agents.
+        self.chat("/check echo boom; echo 'linia a doua' >&2; exit 3")
+        self.chat("@claude iar", MOCK_EDIT_CLAUDE="src/A.txt")
+        failed = self.checks()[-1]
+        self.assertIn("❌ pică (cod 3)", failed)
+        self.assertTrue(failed.endswith("\nboom\nlinia a doua"), failed)
+        self.chat("@codex vezi ce a picat")
+        self.assertIn("❌ pică (cod 3)", self.calls()[-1]["stdin"])
+        self.assertIn("linia a doua", self.calls()[-1]["stdin"])
+        # Too long: stopped at the timeout.
+        self.chat("/check sleep 20")
+        self.chat("@claude încă", MOCK_EDIT_CLAUDE="src/A.txt", AIBRAIN_CHECK_TIMEOUT="1")
+        self.assertIn("❌ oprită (timeout după 1 s)", self.checks()[-1])
+        # Off: no more checks.
+        self.assertIn("e oprită", self.chat("/check off"))
+        n = len(self.checks())
+        self.chat("@claude gata", MOCK_EDIT_CLAUDE="src/A.txt")
+        self.assertEqual(len(self.checks()), n)
+        self.assertEqual(self.sql("SELECT count(*) FROM chat_settings"), [(0,)])
+
+    def test_command_by_hand_runs_in_the_threads_folder(self):
+        """!cmd runs now, in the thread's folder (a topic thread's worktree); its output goes in the thread."""
+        self.git_repo()
+        out = self.chat("!pwd; echo salut")
+        self.assertIn("Comanda pwd; echo salut: ✅ cod 0", out)
+        self.assertTrue(self.checks()[-1].endswith(f"\n{self.proj.resolve()}\nsalut"), self.checks()[-1])
+        self.chat("@claude pe subiect", cmd=["java", "-jar", str(CHAT_JAR), "--thread", "ui"])
+        self.chat("!pwd", cmd=["java", "-jar", str(CHAT_JAR), "--thread", "ui"])
+        workdir = self.sql("SELECT workdir FROM chat_threads WHERE topic='ui'")[0][0]
+        self.assertTrue(self.checks()[-1].endswith("\n" + str(Path(workdir).resolve())), self.checks()[-1])
+        self.assertIn("❌ eșuată (cod 1)", self.chat("!false"))
+        self.assertIn("Scrie comanda după !", self.chat("!"))
+
     def test_turn_changes_are_recorded_without_touching_git_state(self):
         self.git_repo()
         (self.proj / "src/A.txt").write_text("unu\nschimbat de mine\n")   # the user's own pending edit
@@ -603,10 +657,10 @@ class ChatTest(unittest.TestCase):
             r = subprocess.run(["java", "-jar", str(CHAT_JAR), "--migrate"], env=self.env,
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("chat schema v6 ok", r.stdout)
+            self.assertIn("chat schema v7 ok", r.stdout)
         tables = {r[0] for r in self.sql("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertTrue({"chat_threads", "chat_messages", "chat_agent_state", "chat_agent_usage", "chat_steps", "chat_changes", "sessions", "messages"} <= tables)
-        self.assertEqual(self.sql("SELECT value FROM meta WHERE key='chat_schema_version'"), [("6",)])
+        self.assertEqual(self.sql("SELECT value FROM meta WHERE key='chat_schema_version'"), [("7",)])
 
 
 if __name__ == "__main__":

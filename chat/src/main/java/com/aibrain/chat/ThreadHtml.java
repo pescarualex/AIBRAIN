@@ -59,6 +59,7 @@ public final class ThreadHtml {
      * wide screen), so every answer stays under its question even when the agents finish out of order.
      */
     public static String entry(Entry e) {
+        if (e.isSystem() && ChatEngine.CHECK.equals(e.recipients())) return check(e);
         if (e.isSystem()) {
             // An undo line names the answer it undid: every screen that receives it marks that answer.
             String reverts = "";
@@ -87,6 +88,35 @@ public final class ThreadHtml {
         return "<div class=\"msg reply " + agent + "\" id=\"m" + e.seq() + "\">" + avatar(agent)
             + "<div class=\"body\"><div class=\"head\"><span class=\"name\">" + name(agent) + "</span><span class=\"meta\">"
             + escape(meta) + "</span></div>" + done(e.steps()) + body + actions(e, agent) + "</div></div>";
+    }
+
+    /**
+     * A check's line: its verdict, the last lines of its output (open for a command run by hand) and,
+     * when it failed, a button per agent that writes the message asking to fix it.
+     */
+    static String check(Entry e) {
+        String text = e.text();
+        int nl = text.indexOf('\n');
+        String head = nl < 0 ? text : text.substring(0, nl);
+        String rest = nl < 0 ? "" : text.substring(nl + 1);
+        boolean failed = head.contains("❌");
+        StringBuilder b = new StringBuilder("<div class=\"check-line " + (failed ? "fail" : "pass") + "\" id=\"m" + e.seq() + "\">"
+            + "<div class=\"marker\"><span>#" + e.seq() + " · " + escape(head) + "</span></div>");
+        if (!rest.isBlank())
+            b.append("<details class=\"check-out\"").append(head.startsWith("Comanda ") ? " open" : "")
+             .append("><summary>Ultimele linii</summary><pre>").append(escape(rest)).append("</pre></details>");
+        if (failed) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile(" · ieșirea: (.+)$").matcher(head);
+            String file = m.find() ? " Ieșirea completă e în " + m.group(1) + "." : "";
+            String what = head.startsWith("Verificare după #") ? "Verificarea de la #" + e.seq() + " pică." : "Comanda de la #" + e.seq() + " a eșuat.";
+            b.append("<div class=\"acts\">");
+            for (String a : ChatEngine.AGENTS)
+                b.append("<button class=\"act review-btn\" data-text=\"")
+                 .append(escape("@" + a + " " + what + file + " Găsește cauza și repar-o."))
+                 .append("\">Trimite eroarea lui ").append(name(a)).append("</button>");
+            b.append("</div>");
+        }
+        return b.append("</div>").toString();
     }
 
     /** Under an answer: its changes in the project (opens the diff) and a review by the other agent. */
@@ -273,6 +303,11 @@ public final class ThreadHtml {
 
     /** The placeholder with the last steps the agent took so far. */
     public static String pending(String agent, int seq, List<Step> steps) {
+        if (agent.equals(ChatEngine.CHECK)) {
+            String what = steps.isEmpty() ? "verificare" : steps.get(0).text();
+            return "<div class=\"marker pending check\" id=\"p-check-" + seq + "\" data-n=\"" + steps.size() + "\"><span>"
+                + "<span class=\"dots\"><i></i><i></i><i></i></span> " + escape(what) + " · <span class=\"elapsed\">0:00</span></span></div>";
+        }
         return "<div class=\"msg reply " + agent + " pending\" id=\"p-" + agent + "-" + seq + "\" data-n=\"" + steps.size() + "\">"
             + avatar(agent) + "<div class=\"body\"><div class=\"head\"><span class=\"name\">" + name(agent) + "</span>"
             + "<span class=\"dots\"><i></i><i></i><i></i></span><span class=\"meta\">lucrează la #" + seq
@@ -344,6 +379,18 @@ public final class ThreadHtml {
                   margin:4px 0 26px; text-align:center; }
         .marker::before, .marker::after { content:""; flex:1; height:1px; background:var(--line); }
         .empty { color:var(--dim); text-align:center; margin-top:90px; }
+        .check-line { margin:4px 0 26px; }
+        .check-line .marker { margin-bottom:8px; }
+        .check-line .marker > span, .marker.pending > span { min-width:0; overflow-wrap:anywhere; }
+        .check-line.fail .marker { color:var(--err); }
+        .check-out { margin:0 auto; max-width:900px; font-size:13px; color:#9AA1B1; }
+        .check-out summary { cursor:pointer; text-align:center; }
+        .check-out pre { white-space:pre-wrap; overflow-wrap:anywhere; background:#12151C; border:1px solid var(--line);
+                         border-radius:10px; padding:10px 12px; margin:8px 0 0;
+                         font:12.5px/1.5 "JetBrains Mono","Fira Code","DejaVu Sans Mono",monospace; color:#C9CDD6; }
+        .check-line .acts { justify-content:center; }
+        .check .dots i { background:#D9A84A; }
+        .marker.pending .dots { display:inline-flex; vertical-align:middle; margin-right:4px; }
         .turn.pair { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:28px;
                      width:min(1320px, calc(100vw - 56px)); position:relative; left:50%; transform:translateX(-50%); }
         .turn.pair > .slot { min-width:0; }

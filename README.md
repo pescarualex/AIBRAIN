@@ -220,6 +220,15 @@ a conflict stays in the worktree, for an agent to resolve) and **Merge în main*
 checkout; on a conflict it is aborted and nothing changes there). Each action leaves a line in the
 thread, which the agents get. A deleted worktree is made again on its branch.
 
+**Checks.** `/check ./gradlew :app:testDebugUnitTest` (in the message box, on desktop, phone or
+terminal) sets the project's check command; `/check` shows it, `/check off` removes it. After every
+turn that changed files it runs with `sh -c` in the thread's folder (one at a time per folder, at
+most `AIBRAIN_CHECK_TIMEOUT` seconds, 600 by default; Stop ends it). The thread shows it running,
+then a line: ✅ in one line, or ❌ with the exit code, the last 40 lines and a "Trimite eroarea lui
+Claude/Codex" button that writes the message asking to fix it. The whole output is kept in
+`~/.aibrain/turns/<fir>/<seq>.check` (90 days, like the diffs); the agents get the line as history.
+`!cmd` runs a command now, the same way, and puts its output in the thread.
+
 **Each turn's changes.** Before and after an agent's turn the project's working tree is written as a
 git tree through a temporary index (untracked files included, `.gitignore` respected; the real
 index, branch and files are untouched). The snapshots' objects go to `.git/aibrain-objects`, which

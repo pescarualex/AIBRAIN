@@ -51,6 +51,17 @@ final class Agents {
         p.destroy();
     }
 
+    /** Stop one process on purpose, with the reason to show. */
+    static void stop(Process p, String why) {
+        STOPPED.put(p, why);
+        kill(p);
+    }
+
+    /** Why the process was stopped on purpose (and forget it), or null. */
+    static String stopped(Process p) {
+        return STOPPED.remove(p);
+    }
+
     /** Stop every running agent turn; each ends as a failed answer saying it was stopped. */
     static void cancelAll() {
         for (Process p : LIVE) {

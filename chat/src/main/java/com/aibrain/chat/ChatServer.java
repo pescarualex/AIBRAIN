@@ -552,6 +552,20 @@ public final class ChatServer {
             newSessions(x, p);
             return;
         }
+        if (ChatEngine.isCommand(text)) {
+            // /check sets the project's check; !cmd runs a command in the thread's folder (its line comes when it ends).
+            Entry line;
+            try {
+                line = p.engine.command(text);
+            } catch (IllegalArgumentException e) {
+                throw new BadRequest(400, e.getMessage());
+            }
+            log.println("[web] " + (line == null ? "comandă" : "setare") + " · " + p.engine.root().getFileName());
+            ObjectNode o = M.createObjectNode();
+            o.put("seq", line == null ? 0 : line.seq());
+            json(x, 200, o);
+            return;
+        }
         Route route = ChatEngine.parse(text);
         if (route == null) throw new BadRequest(400, "Începe mesajul cu @claude, @codex sau @both, urmat de text.");
         // An agent still working on an earlier message cannot take this one; the other agent can.

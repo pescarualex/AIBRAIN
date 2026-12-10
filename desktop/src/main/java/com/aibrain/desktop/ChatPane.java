@@ -584,6 +584,25 @@ final class ChatPane extends BorderPane {
         if (engine == null) return;
         String raw = input.getText().strip();
         if (raw.isEmpty()) return;
+        if (ChatEngine.isCommand(raw)) {
+            // /check sets the project's check; !cmd runs in the thread's folder (its line comes when it ends).
+            ChatEngine e = engine;
+            input.clear();
+            db.submit(() -> {
+                try {
+                    Entry line = e.command(raw);
+                    Platform.runLater(() -> {
+                        if (line != null) show(line, true);
+                    });
+                } catch (Exception ex) {
+                    Platform.runLater(() -> {
+                        if (input.getText().isBlank()) input.setText(raw);
+                        warn(ex.getMessage());
+                    });
+                }
+            });
+            return;
+        }
         Route r = ChatEngine.parse(raw);
         if (r == null) {
             warn(target(raw) != null ? "După destinatar scrie și mesajul."

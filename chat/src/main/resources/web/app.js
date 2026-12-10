@@ -386,8 +386,9 @@ stopBtn.addEventListener('click', () => stop());
 async function submit() {
   const text = input.value.trim();
   if (!text || !S.root) return;
-  if (text !== '/new' && !ROUTE.test(text)) { showHint('Începe mesajul cu @claude, @codex sau @both.', true); return; }
-  if (text.replace(ROUTE, '').trim() === '') { showHint('Scrie și mesajul după destinatar.', true); return; }
+  const cmd = text === '/new' || text === '/check' || text.startsWith('/check ') || text.startsWith('!');
+  if (!cmd && !ROUTE.test(text)) { showHint('Începe mesajul cu @claude, @codex sau @both.', true); return; }
+  if (!cmd && text.replace(ROUTE, '').trim() === '') { showHint('Scrie și mesajul după destinatar.', true); return; }
   send.disabled = true;
   try {
     await api('/api/send', { root: S.root, topic: S.topic, text });

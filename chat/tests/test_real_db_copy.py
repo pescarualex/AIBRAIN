@@ -111,7 +111,7 @@ class RealDatabaseCopyTest(unittest.TestCase):
             core_tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master")}
             counts = {t: c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("sessions", "messages", "segments", "memories")}
         for _ in range(2):
-            self.assertIn("chat schema v6 ok", self.run_jar(CHAT_JAR, "--migrate"))
+            self.assertIn("chat schema v7 ok", self.run_jar(CHAT_JAR, "--migrate"))
         with closing(sqlite3.connect(self.db)) as c:
             names = {r[0] for r in c.execute("SELECT name FROM sqlite_master")}
             added = names - core_tables

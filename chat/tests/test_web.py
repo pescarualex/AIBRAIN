@@ -573,6 +573,59 @@ class WebTest(unittest.TestCase):
         self.assertIn("<<<<<<<", (Path(workdir) / "README.md").read_text())
         self.assertNotIn("<<<<<<<", (self.proj / "README.md").read_text())
 
+    def test_checks_from_the_page(self):
+        """/check and !cmd from the page: a check shows as running, then its line; Stop ends it."""
+        def git(*args):
+            r = subprocess.run(["git", *args], cwd=self.proj, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        shutil.rmtree(self.proj / ".git")
+        git("init", "-q"); git("config", "user.email", "t@example.com"); git("config", "user.name", "t")
+        (self.proj / "README.md").write_text("proiect\n")
+        git("add", "-A"); git("commit", "-qm", "start")
+        self.chat("@claude salut")
+        self.serve(MOCK_EDIT_CLAUDE="README.md")
+        self.login()
+        root = str(self.proj)
+        status, body = self.post_json("/api/send", {"root": root, "text": "/check sleep 2; echo rupt; exit 1"})
+        self.assertEqual(status, 200, body)
+        self.assertGreater(body["seq"], 0)
+        status, sent = self.post_json("/api/send", {"root": root, "text": "@claude schimbă"})
+        self.assertEqual(status, 200, sent)
+        # While the check runs, the thread says so (and the page keeps waiting for it).
+        seen = None
+        for _ in range(60):
+            r = self.get_json(f"/api/thread?root={root}&after=0")
+            seen = [x for x in r["running"] if x["agent"] == "check"]
+            if seen:
+                break
+            time.sleep(0.2)
+        self.assertTrue(seen, "verificarea nu apare ca în curs")
+        self.assertIn("verificare după #", seen[0]["html"])
+        self.assertIn('id="p-check-', seen[0]["html"])
+        entries = self.wait_idle(root, sent["seq"])
+        line = [e for e in entries if "check-line" in e["html"]]
+        self.assertEqual(len(line), 1, [e["html"][:80] for e in entries])
+        html = line[0]["html"]
+        self.assertIn("❌ pică (cod 1)", html)
+        self.assertIn("<pre>rupt</pre>", html)
+        self.assertIn("Trimite eroarea lui Claude", html)
+        self.assertIn("Trimite eroarea lui Codex", html)
+        self.assertIn(f"@claude Verificarea de la #{line[0]['seq']} pică.", html)
+        # By hand: answered at once, its line when it ends.
+        status, body = self.post_json("/api/send", {"root": root, "text": "!echo de mână"})
+        self.assertEqual((status, body), (200, {"seq": 0}))
+        entries = self.wait_idle(root, line[0]["seq"])
+        self.assertIn("Comanda echo de mână: ✅ cod 0", entries[-1]["html"])
+        self.assertIn("<details class=\"check-out\" open>", entries[-1]["html"])
+        status, body = self.post_json("/api/send", {"root": root, "text": "!"})
+        self.assertEqual(status, 400)
+        # Stop ends a check like an agent.
+        status, body = self.post_json("/api/send", {"root": root, "text": "!sleep 30"})
+        time.sleep(1.5)
+        self.assertEqual(self.post_json("/api/stop", {})[0], 200)
+        entries = self.wait_idle(root, entries[-1]["seq"], timeout=15)
+        self.assertIn("❌ oprită (oprit de utilizator)", entries[-1]["html"])
+
     def test_threads_by_topic(self):
         """The picker lists every thread; a new topic of a known project; messages stay in their thread."""
         self.chat("@claude salut")

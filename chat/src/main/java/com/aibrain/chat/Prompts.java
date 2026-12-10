@@ -105,7 +105,8 @@ final class Prompts {
     /** A revert marker: the agents must know their changes were undone. */
     static boolean isRevert(Message m) {
         return m.author().equals(ChatStore.SYSTEM)
-            && (ChatEngine.REVERT.equals(m.recipients()) || ChatEngine.GIT.equals(m.recipients()));
+            && (ChatEngine.REVERT.equals(m.recipients()) || ChatEngine.GIT.equals(m.recipients())
+                || ChatEngine.CHECK.equals(m.recipients()));
     }
 
     static String format(Message m) {

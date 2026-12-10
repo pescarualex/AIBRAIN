@@ -479,6 +479,10 @@ public final class ChatEngine implements AutoCloseable {
             Run r = run(thread, a);
             if (r != null && r.seq > 0) out.add(new Live(a, r.seq, now - r.start, r.snapshot()));
         }
+        synchronized (ChatEngine.class) {
+            for (CheckRun c : CHECKS.getOrDefault(thread, List.of()))
+                out.add(new Live(CHECK, c.id(), now - c.start(), List.of(new Step("note", c.label()))));
+        }
         return out;
     }
 
@@ -542,6 +546,8 @@ public final class ChatEngine implements AutoCloseable {
                     recipients, fresh, state.deliveredSeq());
                 tasks.add(() -> {
                     Entry reply = runAgent(agent, seq, text, recipients, state, built);
+                    // Counted as running before the agent is free: "nobody works" comes with the check's line.
+                    Runnable check = reply.changes() != null && reply.seq() > 0 ? checkAfter(reply.seq()) : null;
                     // Shown first, then free: a message to this agent sent right after its answer is accepted.
                     try {
                         listener.reply(reply);
@@ -549,6 +555,7 @@ public final class ChatEngine implements AutoCloseable {
                         release(thread, name);
                     }
                     finished(reply);
+                    if (check != null) CHECK_POOL.execute(check);
                 });
             }
         } catch (Exception e) {
@@ -744,6 +751,127 @@ public final class ChatEngine implements AutoCloseable {
 
     /** Keep `ingest` from re-importing the CLI's native transcript (it holds the injected history). */
     private String worktreeNote() { return workdir.equals(root) ? null : workdir.toString(); }
+
+    // ---- checks: the project's command after a turn that changed files, or one given with !cmd ----
+
+    /** Recipients of a check's line: the agents get it as history (what failed, its last lines). */
+    static final String CHECK = "check";
+    /** Recipients of a settings line: for the user only. */
+    static final String SETTING = "setting";
+    private static final String CHECK_KEY = "check";
+
+    /** A check started or waiting: its id (the answer's seq, or negative for !cmd) and what it runs. */
+    private record CheckRun(int id, String label, long start) {}
+
+    /** Checks of each thread (this process), guarded by ChatEngine.class. */
+    private static final Map<Long, List<CheckRun>> CHECKS = new HashMap<>();
+    private static final java.util.concurrent.atomic.AtomicInteger MANUAL = new java.util.concurrent.atomic.AtomicInteger();
+    private static final ExecutorService CHECK_POOL = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "aibrain-check");
+        t.setDaemon(true);
+        return t;
+    });
+
+    /** The project's check command, or null. */
+    public String checkCommand() throws Exception {
+        return store.setting(project, CHECK_KEY);
+    }
+
+    /** Whether {@code input} is a thread command: {@code /check …} or {@code !command}. */
+    public static boolean isCommand(String input) {
+        String t = input.strip();
+        return t.equals("/check") || t.startsWith("/check ") || t.startsWith("!");
+    }
+
+    /**
+     * {@code /check} shows the check command, {@code /check off} removes it, {@code /check CMD} sets it;
+     * {@code !CMD} runs CMD now in the thread's folder (its line comes when it ends, so this returns null).
+     */
+    public Entry command(String input) throws Exception {
+        String t = input.strip();
+        if (t.startsWith("!")) {
+            String cmd = t.substring(1).strip();
+            if (cmd.isEmpty()) throw new IllegalArgumentException("Scrie comanda după !, de exemplu !git status.");
+            CHECK_POOL.execute(check(cmd, null));
+            return null;
+        }
+        if (!isCommand(t)) throw new IllegalArgumentException("nu e o comandă: " + t);
+        String arg = t.substring("/check".length()).strip();
+        String text;
+        if (arg.isEmpty()) {
+            String c = checkCommand();
+            text = c == null ? "Nicio verificare după tururi. Setează una cu /check <comandă>, de exemplu /check ./gradlew test."
+                : "Verificarea după tururi: " + c + ". Rulează în folderul firului după fiecare tur care schimbă fișiere; /check off o oprește.";
+        } else if (arg.equals("off")) {
+            store.saveSetting(project, CHECK_KEY, null);
+            text = "Verificarea după tururi e oprită.";
+        } else {
+            store.saveSetting(project, CHECK_KEY, arg);
+            text = "Verificarea după tururi: " + arg + ". Rulează în folderul firului după fiecare tur care schimbă fișiere"
+                + " (pentru tot proiectul); /check off o oprește.";
+        }
+        int seq = store.append(thread, ChatStore.SYSTEM, SETTING, null, "ok", text, null);
+        return new Entry(seq, ChatStore.SYSTEM, SETTING, null, true, text, null);
+    }
+
+    /** The check after answer #reply, registered as running; null when the project has none. */
+    private Runnable checkAfter(int reply) {
+        try {
+            String cmd = checkCommand();
+            return cmd == null ? null : check(cmd, reply);
+        } catch (Exception e) {
+            System.err.println("aibrain-chat: verificarea nu a pornit: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /** Register a check (it shows as running from now) and return what runs it. */
+    private Runnable check(String cmd, Integer after) {
+        int id = after != null ? after : -MANUAL.incrementAndGet();
+        CheckRun c = new CheckRun(id, (after != null ? "verificare după #" + after : "comanda") + ": " + cmd,
+            System.currentTimeMillis());
+        synchronized (ChatEngine.class) {
+            CHECKS.computeIfAbsent(thread, k -> new ArrayList<>()).add(c);
+        }
+        return () -> {
+            try {
+                String text;
+                String name = after != null ? after + ".check" : "cmd-" + System.currentTimeMillis() + "-" + (-id) + ".check";
+                Path out = turnsDir().resolve(String.valueOf(thread)).resolve(name);
+                String head = after != null ? "Verificare după #" + after : "Comanda " + cmd;
+                try {
+                    TurnCheck.Outcome o = TurnCheck.run(workdir, cmd, out);
+                    String verdict = o.stopped() != null ? "❌ oprită (" + o.stopped() + ")"
+                        : o.ok() ? (after != null ? "✅ trece" : "✅ cod 0") : "❌ " + (after != null ? "pică" : "eșuată") + " (cod " + o.code() + ")";
+                    text = head + ": " + verdict + (after != null ? " · " + cmd : "") + " · " + TurnCheck.duration(o.ms())
+                        + " · ieșirea: " + out;
+                    // A check that passes says so in one line; anything else shows its last lines.
+                    if ((!o.ok() || after == null) && !o.tail().isBlank()) text += "\n" + o.tail();
+                } catch (Exception e) {
+                    text = head + ": ❌ nu a pornit: " + e.getMessage();
+                }
+                store.append(thread, ChatStore.SYSTEM, CHECK, null, "ok", text, null);
+            } catch (Exception e) {
+                System.err.println("aibrain-chat: rezultatul verificării nu a fost salvat: " + e.getMessage());
+            } finally {
+                synchronized (ChatEngine.class) {
+                    List<CheckRun> l = CHECKS.get(thread);
+                    if (l != null) {
+                        l.remove(c);
+                        if (l.isEmpty()) CHECKS.remove(thread);
+                    }
+                    ChatEngine.class.notifyAll();
+                }
+            }
+        };
+    }
+
+    /** Wait until no check of this thread runs (the terminal chat shows their lines in order). */
+    public void awaitChecks() throws InterruptedException {
+        synchronized (ChatEngine.class) {
+            while (CHECKS.containsKey(thread)) ChatEngine.class.wait();
+        }
+    }
 
     // ---- the topic thread's git (its own worktree and branch) ----
 

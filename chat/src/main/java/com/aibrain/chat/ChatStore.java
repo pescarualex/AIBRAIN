@@ -21,7 +21,7 @@ import java.util.List;
  */
 final class ChatStore implements AutoCloseable {
 
-    static final int SCHEMA_VERSION = 6;
+    static final int SCHEMA_VERSION = 7;
 
     /** Author of thread markers such as "new session"; shown in the thread, never sent as history. */
     static final String SYSTEM = "system";
@@ -62,6 +62,10 @@ final class ChatStore implements AutoCloseable {
           files INTEGER NOT NULL, added INTEGER NOT NULL, removed INTEGER NOT NULL,
           overlap INTEGER NOT NULL DEFAULT 0, reverted INTEGER NOT NULL DEFAULT 0,
           PRIMARY KEY(thread_id, seq))""",
+        // v7: per-project settings (key "check": the command run after a turn that changed files).
+        """
+        CREATE TABLE IF NOT EXISTS chat_settings(
+          project TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(project, key))""",
     };
 
     /** One thread line. status is "ok" or "error" (a failed agent turn, shown but never sent as history). */
@@ -146,6 +150,29 @@ final class ChatStore implements AutoCloseable {
             try (ResultSet r = p.executeQuery()) {
                 return r.next() ? new String[]{r.getString(1), r.getString(2)} : new String[]{null, null};
             }
+        }
+    }
+
+    /** A project's setting, or null. */
+    synchronized String setting(String project, String key) throws SQLException {
+        try (PreparedStatement p = c.prepareStatement("SELECT value FROM chat_settings WHERE project=? AND key=?")) {
+            p.setString(1, project);
+            p.setString(2, key);
+            try (ResultSet r = p.executeQuery()) {
+                return r.next() ? r.getString(1) : null;
+            }
+        }
+    }
+
+    /** Set a project's setting; null removes it. */
+    synchronized void saveSetting(String project, String key, String value) throws SQLException {
+        String sql = value == null ? "DELETE FROM chat_settings WHERE project=? AND key=?"
+            : "INSERT INTO chat_settings(project, key, value) VALUES(?,?,?) ON CONFLICT(project, key) DO UPDATE SET value=excluded.value";
+        try (PreparedStatement p = c.prepareStatement(sql)) {
+            p.setString(1, project);
+            p.setString(2, key);
+            if (value != null) p.setString(3, value);
+            p.executeUpdate();
         }
     }
 

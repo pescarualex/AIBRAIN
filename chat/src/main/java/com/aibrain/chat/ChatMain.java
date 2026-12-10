@@ -137,6 +137,9 @@ public final class ChatMain {
           /new              sesiuni noi pentru Claude și Codex (firul rămâne; primesc
                             ultimele schimburi și memoria AIBRAIN); la pornire: --new
           /history [N]      ultimele N mesaje (implicit 20)
+          /check [CMD|off]  comanda de verificare a proiectului (ex. ./gradlew test), rulată
+                            în folderul firului după fiecare tur care schimbă fișiere
+          !CMD              rulează CMD acum în folderul firului; rezultatul intră în fir
           /status           sesiunile agenților, istoricul livrat și consumul (context, tokeni, limite)
           /help, /quit
           O linie terminată cu \\ continuă pe linia următoare.
@@ -179,6 +182,14 @@ public final class ChatMain {
 
     /** One line of input; false ends the chat. */
     private boolean handle(String input) throws Exception {
+        if (ChatEngine.isCommand(input)) {
+            int before = engine.count();
+            Entry line = engine.command(input);
+            if (line == null) out.println("rulează: " + input.substring(1).strip() + " …");
+            engine.awaitChecks();
+            for (Entry e : engine.after(before)) printMessage(e);
+            return true;
+        }
         if (input.startsWith("/")) return command(input);
         Route route = ChatEngine.parse(input);
         if (route == null) {
@@ -192,6 +203,10 @@ public final class ChatMain {
             }
             @Override public void reply(Entry r) { printReply(r); }
         });
+        // The check after a turn that changed files: its line, before the next prompt.
+        int seen = engine.count();
+        engine.awaitChecks();
+        for (Entry e : engine.after(seen)) printMessage(e);
         return true;
     }
 
