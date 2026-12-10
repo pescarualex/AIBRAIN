@@ -3,12 +3,15 @@
 # chat/aibrain-chat in the MAIN checkout of this repository (never a temporary
 # worktree), so it keeps using that checkout's build after merges and rebuilds.
 #
-#   chat/install.sh [--bin-dir DIR] [--checkout DIR] [--name NAME] [--build]
+#   chat/install.sh [--bin-dir DIR] [--checkout DIR] [--name NAME] [--build] [--web-service [--unit-dir DIR]]
 #
 #   --bin-dir   where to put the command (default: ~/.local/bin)
 #   --checkout  repository checkout to use (default: the main checkout)
 #   --name      command name (default: dual-cli)
 #   --build     run `mvn -q package` in <checkout>/chat first
+#   --web-service  also write the systemd user service aibrain-web (the web chat for the
+#               phone, on Tailscale only) into --unit-dir (default: ~/.config/systemd/user);
+#               it is not started: see the printed commands
 set -eu
 
 here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
@@ -16,13 +19,17 @@ bin_dir="$HOME/.local/bin"
 name="dual-cli"
 checkout=""
 build=0
+web=0
+unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 while [ $# -gt 0 ]; do
     case "$1" in
         --bin-dir) bin_dir="$2"; shift 2 ;;
         --checkout) checkout="$2"; shift 2 ;;
         --name) name="$2"; shift 2 ;;
         --build) build=1; shift ;;
-        -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+        --web-service) web=1; shift ;;
+        --unit-dir) unit_dir="$2"; shift 2 ;;
+        -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
         *) echo "install.sh: argument necunoscut: $1" >&2; exit 2 ;;
     esac
 done
@@ -52,3 +59,28 @@ case ":$PATH:" in
     *":$bin_dir:"*) ;;
     *) echo "Atenție: $bin_dir nu e în PATH." ;;
 esac
+
+if [ "$web" = 1 ]; then
+    # The service gets this shell's PATH: claude and codex are often under nvm or ~/.local/bin,
+    # which a systemd user service does not see. Tailscale only: while tailscale0 is missing the
+    # server exits and systemd tries again, it never falls back to another interface.
+    mkdir -p "$unit_dir"
+    cat > "$unit_dir/aibrain-web.service" <<EOF
+[Unit]
+Description=AIBRAIN web chat (telefon, prin Tailscale)
+After=network-online.target
+
+[Service]
+ExecStart=$target --serve --bind tailscale
+Environment=PATH=$PATH
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target
+EOF
+    echo "Serviciu scris: $unit_dir/aibrain-web.service"
+    echo "Pornire (și la fiecare login): systemctl --user daemon-reload && systemctl --user enable --now aibrain-web"
+    echo "Linkul cu token și codul QR: journalctl --user -u aibrain-web -n 60"
+    echo "Și fără sesiune deschisă (după repornire): loginctl enable-linger \"\$USER\""
+fi

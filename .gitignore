@@ -13,3 +13,4 @@ target/
 
 # Compiled icon generator
 desktop/icon/*.class
+__pycache__/

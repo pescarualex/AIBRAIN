@@ -182,7 +182,36 @@ Tests (after `mvn package` in `chat/`):
 ```
 python3 chat/tests/test_chat.py           # routing, history, restart, failures, ingest, with mock CLIs
 python3 chat/tests/test_real_db_copy.py   # migration x2 on a COPY of ~/.aibrain/memory.db (pre-chat and already migrated)
+python3 chat/tests/test_web.py            # web chat: token, live turn, stop, /new, XSS escaping, only known threads
 ```
+
+### Web chat (phone)
+
+`dual-cli --serve` serves the same threads to a browser, for the phone. The agents, projects and memory
+stay on this computer; the phone only sends messages and shows the thread (one page, same look as the
+Chat tab, project picker, `@claude`/`@codex`/`@both` chips, Stop, `/new`, the Consum cards, live updates
+by long polling). It can be added to the home screen.
+
+```
+dual-cli --serve                       # Tailscale interface (tailscale0) if present, else localhost only
+dual-cli --serve --bind lan            # the Wi-Fi address (same network only; see below)
+dual-cli --serve --port 8765 --new-token
+chat/install.sh --web-service          # systemd user service aibrain-web (Tailscale only), not started
+```
+
+At start it prints the link with the token and its QR code; open it once on the phone, a cookie keeps
+the device signed in. Through the chat the agents can read and change files and run commands, so:
+
+- Reach it from outside the home network through **Tailscale** (private network between your devices,
+  WireGuard-encrypted); never forward a router port to it. `--bind lan` is only for a trusted Wi-Fi.
+- Every request needs the token (`~/.aibrain/web-token`, owner-only, 256 bits; `--new-token` replaces it
+  and signs out every device). The cookie is HttpOnly and SameSite=Strict, POSTs need an `X-AIBRAIN`
+  header, scripts are served only from the server (CSP, nothing inline), agent Markdown is escaped
+  as in the desktop tab.
+- Only threads that already exist can be opened, so a request cannot start the agents in another
+  directory: start a project's chat once on the PC (`dual-cli` or the Chat tab).
+- One turn at a time per project from the web; a turn started in the desktop app or the terminal shows
+  up when its answers are stored. Stopping the server stops its running agents.
 
 ## Data location
 

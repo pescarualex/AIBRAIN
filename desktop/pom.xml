@@ -101,6 +101,12 @@
             <artifactId>commonmark-ext-gfm-tables</artifactId>
             <version>0.22.0</version>
         </dependency>
+        <!-- Needed by the chat sources compiled in (the web chat's QR code). -->
+        <dependency>
+            <groupId>com.google.zxing</groupId>
+            <artifactId>core</artifactId>
+            <version>3.5.3</version>
+        </dependency>
         <!-- SQLite driver with FTS5, shared DB with the plugin core -->
         <dependency>
             <groupId>org.xerial</groupId>

@@ -150,6 +150,11 @@ public final class ChatEngine implements AutoCloseable {
 
     public List<Entry> after(int seq) throws Exception { return entries(store.range(thread, seq, Integer.MAX_VALUE)); }
 
+    /** Up to {@code n} entries older than {@code seq}, oldest first. */
+    public List<Entry> before(int seq, int n) throws Exception {
+        return entries(store.range(thread, Math.max(0, seq - n - 1), seq));
+    }
+
     private static List<Entry> entries(List<Message> msgs) {
         List<Entry> out = new ArrayList<>();
         for (Message m : msgs) out.add(entry(m, null));

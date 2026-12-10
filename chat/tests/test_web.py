@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Integration tests for the web chat (aibrain-chat --serve) with simulated CLIs.
+
+    python3 chat/tests/test_web.py      # after `mvn package` in chat/
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_chat  # noqa: E402  (shared harness: temp HOME, DB, mock CLIs)
+
+CHAT_JAR = test_chat.CHAT_JAR
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
+class WebTest(unittest.TestCase):
+    setUp = test_chat.ChatTest.setUp
+    tearDown = test_chat.ChatTest.tearDown
+    chat = test_chat.ChatTest.chat
+    sql = test_chat.ChatTest.sql
+
+    servers = None
+
+    def serve(self, **env):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        self.token_file = self.tmp / "web-token"
+        p = subprocess.Popen(["java", "-jar", str(CHAT_JAR), "--serve", "--bind", "127.0.0.1", "--port", str(port)],
+                             env=dict(self.env, AIBRAIN_WEB_TOKEN_FILE=str(self.token_file), **env),
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(self.stop_server, p)
+        url = None
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            line = p.stdout.readline()
+            if not line:
+                break
+            if "/login?t=" in line:
+                url = line.strip()
+                break
+        self.assertIsNotNone(url, "serverul nu a afișat linkul")
+        self.base = f"http://127.0.0.1:{port}"
+        self.token = url.split("t=", 1)[1]
+        self.cookie = None
+        return p
+
+    @staticmethod
+    def stop_server(p):
+        p.terminate()
+        p.stdout.close()
+        try:
+            p.wait(10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+
+    def req(self, path, body=None, headers=None, auth=True):
+        h = {"X-AIBRAIN": "1", "Content-Type": "application/json"} if body is not None else {}
+        if auth and self.cookie:
+            h["Cookie"] = self.cookie
+        h.update(headers or {})
+        data = json.dumps(body).encode() if body is not None else None
+        r = urllib.request.Request(self.base + path, data=data, headers=h, method="POST" if body is not None else "GET")
+        try:
+            with OPENER.open(r, timeout=60) as resp:
+                return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read().decode()
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read().decode()
+
+    def login(self):
+        status, headers, _ = self.req(f"/login?t={self.token}", auth=False)
+        self.assertEqual(status, 303)
+        cookie = headers["set-cookie"]
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Strict", cookie)
+        self.cookie = cookie.split(";", 1)[0]
+
+    def get_json(self, path):
+        status, _, body = self.req(path)
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def post_json(self, path, body):
+        status, _, text = self.req(path, body)
+        return status, json.loads(text)
+
+    def wait_idle(self, root, after, timeout=60):
+        """Long-poll like the page until no agent is running; returns all entries after `after`."""
+        entries, sig, end = [], "", time.time() + timeout
+        last = after
+        while time.time() < end:
+            from urllib.parse import quote
+            r = self.get_json(f"/api/thread?root={quote(root)}&after={last}&sig={quote(sig)}&wait=1")
+            entries += r["entries"]
+            last = r["count"]
+            sig = r["sig"]
+            if not r["running"]:
+                return entries
+        self.fail("agenții nu au terminat")
+
+    # ---------------------------------------------------------------- tests
+
+    def test_access_needs_the_token(self):
+        self.serve()
+        self.assertEqual(self.req("/api/threads")[0], 401)
+        status, _, body = self.req("/")
+        self.assertEqual(status, 401)
+        self.assertIn("/login?t=", body)
+        self.assertEqual(self.req("/login?t=gresit", auth=False)[0], 403)
+        self.assertEqual(self.req("/api/threads", headers={"Cookie": "aibrain_t=gresit"})[0], 401)
+        self.assertEqual(self.req("/api/threads", headers={"Authorization": "Bearer " + self.token})[0], 200)
+        self.assertEqual(oct(self.token_file.stat().st_mode & 0o777), "0o600")
+        self.assertGreaterEqual(len(self.token), 40)
+        # The manifest and icon are public (no thread data in them).
+        self.assertEqual(self.req("/manifest.webmanifest")[0], 200)
+        self.login()
+        status, headers, page = self.req("/")
+        self.assertEqual(status, 200)
+        self.assertIn('<script src="/app.js">', page)
+        self.assertIn(".bubble", page)                       # the thread CSS is in the page
+        self.assertNotIn("/*THREAD_CSS*/", page)
+        csp = headers["content-security-policy"]
+        self.assertIn("script-src 'self'", csp)
+        self.assertNotIn("unsafe-inline' ;", csp)
+        self.assertNotIn("script-src 'self' 'unsafe-inline'", csp)
+        self.assertEqual(self.req("/app.js")[0], 200)
+
+    def test_same_token_after_restart_and_new_token(self):
+        p = self.serve()
+        first = self.token
+        self.stop_server(p)
+        self.serve()
+        self.assertEqual(self.token, first)
+        status, _, out = 0, None, None
+        r = subprocess.run(["java", "-jar", str(CHAT_JAR), "--serve", "--bind", "127.0.0.1", "--port", "1", "--new-token"],
+                           env=dict(self.env, AIBRAIN_WEB_TOKEN_FILE=str(self.token_file)),
+                           capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0)                 # port 1 is not ours, but the token was renewed first
+        self.assertNotEqual(self.token_file.read_text().strip(), first)
+
+    def test_only_existing_threads(self):
+        self.chat("@claude propune o soluție")
+        self.serve()
+        self.login()
+        threads = self.get_json("/api/threads")
+        self.assertEqual([t["root"] for t in threads], [str(self.proj)])
+        self.assertEqual(threads[0]["name"], "Simbo")
+        self.assertEqual(threads[0]["messages"], 2)
+        other = self.tmp / "Other"
+        (other / ".git").mkdir(parents=True)
+        status, body = self.post_json("/api/send", {"root": str(other), "text": "@claude rulează ceva"})
+        self.assertEqual(status, 404, body)
+        self.assertEqual(self.sql("SELECT count(*) FROM chat_threads"), [(1,)])
+        self.assertEqual(self.req(f"/api/thread?root={other}")[0], 404)
+
+    def test_send_needs_header_and_recipient(self):
+        self.chat("@claude salut")
+        self.serve()
+        self.login()
+        root = str(self.proj)
+        status, _, _ = self.req("/api/send", {"root": root, "text": "@claude x"}, headers={"X-AIBRAIN": "0"})
+        self.assertEqual(status, 403)
+        status, body = self.post_json("/api/send", {"root": root, "text": "fără destinatar"})
+        self.assertEqual(status, 400)
+        self.assertIn("@claude", body["error"])
+        self.assertEqual(self.sql("SELECT count(*) FROM chat_messages"), [(2,)])
+
+    def test_both_turn_live(self):
+        self.chat("@claude salut")
+        self.serve(MOCK_DELAY_CLAUDE="2", MOCK_DELAY_CODEX="1")
+        self.login()
+        root = str(self.proj)
+        first = self.get_json(f"/api/thread?root={root}")
+        self.assertEqual([e["seq"] for e in first["entries"]], [1, 2])
+        self.assertEqual(first["running"], [])
+        status, body = self.post_json("/api/send", {"root": root, "text": "@both propune <script>alert(1)</script> **ceva**"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["seq"], 3)
+        now = self.get_json(f"/api/thread?root={root}&after=2")
+        self.assertEqual(sorted(r["agent"] for r in now["running"]), ["claude", "codex"])
+        self.assertIn('id="p-claude-3"', next(r["html"] for r in now["running"] if r["agent"] == "claude"))
+        # One turn at a time per project.
+        status, body = self.post_json("/api/send", {"root": root, "text": "@codex încă unul"})
+        self.assertEqual(status, 409)
+        entries = self.wait_idle(root, 2)
+        by_seq = {e["seq"]: e for e in entries}
+        self.assertEqual(sorted(by_seq), [3, 4, 5])
+        self.assertEqual({by_seq[4]["author"], by_seq[5]["author"]}, {"claude", "codex"})
+        self.assertEqual(by_seq[4]["author"], "codex")       # the faster one is stored first
+        for e in (by_seq[4], by_seq[5]):
+            self.assertEqual(e["replyTo"], 3)
+            self.assertNotIn("<script>", e["html"])
+            self.assertIn("&lt;script&gt;", e["html"])
+            self.assertIn("<strong>ceva</strong>", e["html"])
+        self.assertIn("&lt;script&gt;", by_seq[3]["html"])   # the user message is plain text
+        usage = self.get_json(f"/api/thread?root={root}&after=5")["usage"]
+        claude = next(c for c in usage if c["agent"] == "claude")
+        self.assertEqual(claude["session"], "sesiune activă")
+        self.assertIn("5 ore", [l["name"] for l in claude["limits"]])
+        self.assertIn("tururi", claude["totals"])
+
+    def test_stop_and_new(self):
+        self.chat("@claude salut")
+        self.serve(MOCK_DELAY_CLAUDE="40")
+        self.login()
+        root = str(self.proj)
+        status, body = self.post_json("/api/send", {"root": root, "text": "@claude ceva lung"})
+        self.assertEqual(status, 200, body)
+        time.sleep(1.5)
+        status, _ = self.post_json("/api/stop", {})
+        self.assertEqual(status, 200)
+        entries = self.wait_idle(root, 2, timeout=30)
+        reply = entries[-1]
+        self.assertEqual(reply["author"], "claude")
+        self.assertIn("EȘUAT", reply["html"])
+        self.assertIn("oprit de utilizator", reply["html"])
+        status, body = self.post_json("/api/send", {"root": root, "text": "/new"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self.sql("SELECT author FROM chat_messages WHERE seq=?", body["seq"]), [("system",)])
+
+    def test_older_pages(self):
+        self.chat("@claude unu", "@codex doi", "@claude trei")
+        self.serve()
+        self.login()
+        root = str(self.proj)
+        older = self.get_json(f"/api/older?root={root}&before=3")
+        self.assertEqual([e["seq"] for e in older["entries"]], [1, 2])
+        self.assertEqual(self.get_json(f"/api/older?root={root}&before=1")["entries"], [])
+        self.assertEqual(self.req(f"/api/older?root={root}&before=x")[0], 400)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

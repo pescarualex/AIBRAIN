@@ -1,0 +1,587 @@
+package com.aibrain.chat;
+
+import com.aibrain.chat.ChatEngine.AgentStatus;
+import com.aibrain.chat.ChatEngine.AgentUsage;
+import com.aibrain.chat.ChatEngine.Entry;
+import com.aibrain.chat.ChatEngine.Route;
+import com.aibrain.chat.ChatEngine.ThreadInfo;
+import com.aibrain.chat.ChatEngine.Window;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.google.zxing.BarcodeFormat;
+import com.google.zxing.EncodeHintType;
+import com.google.zxing.common.BitMatrix;
+import com.google.zxing.qrcode.QRCodeWriter;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.PrintStream;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * The chat in a browser (phone), served from this computer: the agents, projects and memory stay
+ * here, the browser only sends messages and shows the thread.
+ *
+ * <p>Access: every request needs the token from {@code ~/.aibrain/web-token} (created on first
+ * start), given once through the printed link ({@code /login?t=…}, which sets an HttpOnly,
+ * SameSite=Strict cookie) or as {@code Authorization: Bearer …}. Through the chat the agents can
+ * read and change files and run commands, so the server listens by default only on the Tailscale
+ * interface (private network between the user's devices), or on localhost when there is none.
+ * Only threads that already exist can be opened, so a request cannot point the agents at another
+ * directory.
+ */
+public final class ChatServer {
+
+    public static final int DEFAULT_PORT = 8765;
+    private static final ObjectMapper M = new ObjectMapper();
+    private static final String COOKIE = "aibrain_t";
+    private static final int MAX_BODY = 256 * 1024;
+    private static final long WAIT_MS = 25_000;
+    private static final int PAGE = 60;
+
+    /** A project thread opened by the server, and its turn in progress. */
+    private static final class Project {
+        final ChatEngine engine;
+        /** agent → [seq, start millis] while that agent works on a turn started here. */
+        final Map<String, long[]> running = new ConcurrentHashMap<>();
+        volatile boolean busy;
+
+        Project(ChatEngine engine) { this.engine = engine; }
+
+        synchronized boolean claim() {
+            if (busy) return false;
+            busy = true;
+            return true;
+        }
+    }
+
+    private final byte[] token;
+    private final Map<String, Project> projects = new ConcurrentHashMap<>();
+    private final PrintStream log;
+
+    ChatServer(String token, PrintStream log) {
+        this.token = token.getBytes(StandardCharsets.UTF_8);
+        this.log = log;
+    }
+
+    // ---------------------------------------------------------------- start
+
+    /** {@code bind}: an address, "lan", "tailscale", or null for Tailscale else localhost. */
+    public static void serve(String bind, int port, boolean newToken, PrintStream out) throws Exception {
+        ChatEngine.migrate();
+        Path tokenFile = tokenFile();
+        String token = token(tokenFile, newToken);
+        InetAddress addr = address(bind);
+        ChatServer server = new ChatServer(token, out);
+        HttpServer http = HttpServer.create(new InetSocketAddress(addr, port), 0);
+        http.createContext("/", server::handle);
+        http.setExecutor(Executors.newFixedThreadPool(16, r -> {
+            Thread t = new Thread(r, "aibrain-web");
+            t.setDaemon(true);
+            return t;
+        }));
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            ChatEngine.cancel();   // no agent keeps running without the server
+            http.stop(0);
+        }));
+        http.start();
+
+        String host = addr.getHostAddress();
+        String url = "http://" + host + ":" + http.getAddress().getPort() + "/login?t=" + token;
+        out.println("AIBRAIN web chat · ascult pe " + host + ":" + http.getAddress().getPort());
+        if (addr.isLoopbackAddress()) {
+            out.println("Doar pe acest calculator (localhost): nu am găsit interfața Tailscale (tailscale0).");
+            out.println("Pentru telefon: instalează Tailscale pe PC și pe telefon, apoi repornește serverul.");
+        } else if (isTailscale(addr)) {
+            out.println("Prin Tailscale: telefonul trebuie să fie în aceeași rețea Tailscale (aplicația pornită).");
+        } else {
+            out.println("Atenție: adresă în afara Tailscale. Oricine din rețeaua aceasta ajunge la pagină;");
+            out.println("fără token nu vede nimic, dar folosește asta doar într-o rețea în care ai încredere.");
+        }
+        out.println();
+        out.println("Deschide pe telefon (o singură dată; apoi rămâi autentificat):");
+        out.println(url);
+        out.println();
+        try {
+            out.print(qr(url));
+        } catch (Exception e) {
+            out.println("(codul QR nu a putut fi generat: " + e.getMessage() + ")");
+        }
+        out.println("Tokenul e în " + tokenFile + " · un token nou: --new-token · oprire: Ctrl+C");
+        Thread.currentThread().join();
+    }
+
+    static Path tokenFile() {
+        String override = System.getenv("AIBRAIN_WEB_TOKEN_FILE");
+        if (override != null && !override.isBlank()) return Path.of(override);
+        return Path.of(System.getenv().getOrDefault("HOME", System.getProperty("user.home")), ".aibrain", "web-token");
+    }
+
+    /** The stored token, created (owner-only file) when missing or when a new one is asked for. */
+    static String token(Path file, boolean renew) throws IOException {
+        if (!renew && Files.exists(file)) {
+            String t = Files.readString(file, StandardCharsets.UTF_8).strip();
+            if (t.length() >= 32) return t;
+        }
+        byte[] b = new byte[32];
+        new SecureRandom().nextBytes(b);
+        String t = Base64.getUrlEncoder().withoutPadding().encodeToString(b);
+        Files.createDirectories(file.getParent());
+        Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+        Files.writeString(tmp, t + "\n", StandardCharsets.UTF_8);
+        try {
+            Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rw-------"));
+        } catch (UnsupportedOperationException ignored) {
+            // not a POSIX file system
+        }
+        Files.move(tmp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        return t;
+    }
+
+    static InetAddress address(String bind) throws Exception {
+        if (bind == null || bind.equals("tailscale")) {
+            InetAddress ts = interfaceAddress("tailscale0");
+            if (ts != null) return ts;
+            if (bind != null) throw new IllegalArgumentException("nu există interfața tailscale0 (Tailscale pornit?)");
+            return InetAddress.getLoopbackAddress();
+        }
+        if (bind.equals("lan")) {
+            for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!ni.isUp() || ni.isLoopback() || ni.isVirtual() || ni.getName().startsWith("docker")
+                        || ni.getName().startsWith("br-") || ni.getName().startsWith("veth")) continue;
+                for (InetAddress a : Collections.list(ni.getInetAddresses()))
+                    if (a instanceof Inet4Address && a.isSiteLocalAddress()) return a;
+            }
+            throw new IllegalArgumentException("nu am găsit o adresă în rețeaua locală");
+        }
+        return InetAddress.getByName(bind);
+    }
+
+    private static InetAddress interfaceAddress(String name) throws Exception {
+        NetworkInterface ni = NetworkInterface.getByName(name);
+        if (ni == null || !ni.isUp()) return null;
+        for (InetAddress a : Collections.list(ni.getInetAddresses()))
+            if (a instanceof Inet4Address) return a;
+        return null;
+    }
+
+    /** Tailscale hands out addresses in 100.64.0.0/10. */
+    static boolean isTailscale(InetAddress a) {
+        byte[] b = a.getAddress();
+        return b.length == 4 && (b[0] & 0xff) == 100 && (b[1] & 0xc0) == 64;
+    }
+
+    /** The link as a QR code in the terminal, two modules per character row. */
+    static String qr(String text) throws Exception {
+        BitMatrix m = new QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0,
+            Map.of(EncodeHintType.MARGIN, 2));
+        StringBuilder b = new StringBuilder();
+        for (int y = 0; y < m.getHeight(); y += 2) {
+            // White on black: a light background with dark modules, on dark and light terminals alike.
+            b.append("\u001b[97;40m");
+            for (int x = 0; x < m.getWidth(); x++) {
+                boolean top = m.get(x, y), bottom = y + 1 < m.getHeight() && m.get(x, y + 1);
+                b.append(top ? (bottom ? ' ' : '▄') : (bottom ? '▀' : '█'));
+            }
+            b.append("\u001b[0m\n");
+        }
+        return b.toString();
+    }
+
+    // ---------------------------------------------------------------- requests
+
+    void handle(HttpExchange x) throws IOException {
+        try {
+            String path = x.getRequestURI().getPath();
+            String method = x.getRequestMethod();
+            if (path.equals("/login") && method.equals("GET")) { login(x); return; }
+            if (path.equals("/manifest.webmanifest")) { resource(x, "manifest.webmanifest", "application/manifest+json"); return; }
+            if (path.equals("/icon.svg")) { resource(x, "icon.svg", "image/svg+xml"); return; }
+            if (!authorized(x)) {
+                if (path.startsWith("/api/")) json(x, 401, error("neautentificat: deschide linkul cu token afișat de server"));
+                else html(x, 401, NO_TOKEN);
+                return;
+            }
+            switch (method + " " + path) {
+                case "GET /" -> page(x);
+                case "GET /app.js" -> resource(x, "app.js", "text/javascript; charset=utf-8");
+                case "GET /api/threads" -> threads(x);
+                case "GET /api/thread" -> thread(x);
+                case "GET /api/older" -> older(x);
+                case "POST /api/send" -> send(x);
+                case "POST /api/new" -> newSessions(x);
+                case "POST /api/stop" -> stop(x);
+                default -> json(x, 404, error("nu există: " + method + " " + path));
+            }
+        } catch (BadRequest e) {
+            json(x, e.status, error(e.getMessage()));
+        } catch (Exception e) {
+            log.println("[web] eroare: " + e);
+            json(x, 500, error(String.valueOf(e.getMessage())));
+        } finally {
+            x.close();
+        }
+    }
+
+    private static final class BadRequest extends Exception {
+        final int status;
+        BadRequest(int status, String message) { super(message); this.status = status; }
+    }
+
+    private boolean authorized(HttpExchange x) {
+        String auth = x.getRequestHeaders().getFirst("Authorization");
+        if (auth != null && auth.startsWith("Bearer ") && matches(auth.substring(7).strip())) return true;
+        List<String> cookies = x.getRequestHeaders().get("Cookie");
+        if (cookies == null) return false;
+        for (String header : cookies)
+            for (String c : header.split(";")) {
+                String kv = c.strip();
+                if (kv.startsWith(COOKIE + "=") && matches(kv.substring(COOKIE.length() + 1))) return true;
+            }
+        return false;
+    }
+
+    private boolean matches(String given) {
+        return MessageDigest.isEqual(token, given.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void login(HttpExchange x) throws IOException {
+        String t = query(x).getOrDefault("t", "");
+        if (!matches(t)) {
+            html(x, 403, NO_TOKEN);
+            return;
+        }
+        // The token leaves the address bar at once; the cookie carries it from now on.
+        x.getResponseHeaders().add("Set-Cookie", COOKIE + "=" + t
+            + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" + TimeUnit.DAYS.toSeconds(365));
+        x.getResponseHeaders().add("Location", "/");
+        security(x);
+        x.sendResponseHeaders(303, -1);
+    }
+
+    private void page(HttpExchange x) throws IOException {
+        String html = text("index.html").replace("/*THREAD_CSS*/", ThreadHtml.CSS);
+        html(x, 200, html);
+    }
+
+    private void threads(HttpExchange x) throws Exception {
+        ArrayNode out = M.createArrayNode();
+        for (ThreadInfo t : ChatEngine.threads()) {
+            ObjectNode o = out.addObject();
+            o.put("root", t.root());
+            o.put("name", Path.of(t.root()).getFileName() == null ? t.root() : Path.of(t.root()).getFileName().toString());
+            o.put("project", t.project());
+            o.put("updatedAt", t.updatedAt());
+            o.put("messages", t.messages());
+        }
+        json(x, 200, out);
+    }
+
+    /**
+     * The thread from {@code after} on (or the last page when {@code after} is missing), the turn
+     * in progress and the usage. With {@code wait=1} it answers when something changes (a new
+     * message, an agent done) or after {@value #WAIT_MS} ms: the page asks again at once.
+     */
+    private void thread(HttpExchange x) throws Exception {
+        Map<String, String> q = query(x);
+        Project p = project(q.get("root"));
+        Integer after = q.containsKey("after") ? number(q.get("after")) : null;
+        if (after != null && "1".equals(q.get("wait"))) {
+            String sig = q.getOrDefault("sig", "");
+            long end = System.currentTimeMillis() + WAIT_MS;
+            while (p.engine.count() <= after && signature(p).equals(sig) && System.currentTimeMillis() < end)
+                Thread.sleep(300);
+        }
+        List<Entry> entries = after == null ? p.engine.last(PAGE) : p.engine.after(after);
+        ObjectNode o = M.createObjectNode();
+        o.put("root", p.engine.root().toString());
+        o.put("count", p.engine.count());
+        o.set("entries", entries(entries));
+        o.put("sig", signature(p));
+        ArrayNode running = o.putArray("running");
+        long now = System.currentTimeMillis();
+        for (var e : new HashMap<>(p.running).entrySet()) {
+            ObjectNode r = running.addObject();
+            r.put("agent", e.getKey());
+            r.put("seq", (int) e.getValue()[0]);
+            r.put("elapsedMs", now - e.getValue()[1]);
+            r.put("html", ThreadHtml.pending(e.getKey(), (int) e.getValue()[0]));
+        }
+        o.set("usage", usage(p.engine));
+        json(x, 200, o);
+    }
+
+    private void older(HttpExchange x) throws Exception {
+        Map<String, String> q = query(x);
+        Project p = project(q.get("root"));
+        int before = number(q.get("before"));
+        ObjectNode o = M.createObjectNode();
+        o.set("entries", entries(p.engine.before(before, PAGE)));
+        json(x, 200, o);
+    }
+
+    private void send(HttpExchange x) throws Exception {
+        JsonNode body = body(x);
+        Project p = project(body.path("root").asText(null));
+        String text = body.path("text").asText("").strip();
+        if (text.equals("/new")) {
+            newSessions(x, p);
+            return;
+        }
+        Route route = ChatEngine.parse(text);
+        if (route == null) throw new BadRequest(400, "Începe mesajul cu @claude, @codex sau @both, urmat de text.");
+        if (!p.claim()) throw new BadRequest(409, "Agenții lucrează încă la mesajul anterior. Așteaptă sau apasă Stop.");
+        CompletableFuture<Integer> stored = new CompletableFuture<>();
+        Thread turn = new Thread(() -> {
+            try {
+                p.engine.send(route, new ChatEngine.Listener() {
+                    @Override public void sent(Entry message) {
+                        long now = System.currentTimeMillis();
+                        for (String a : route.recipients()) p.running.put(a, new long[]{message.seq(), now});
+                        stored.complete(message.seq());
+                        log.println("[web] #" + message.seq() + " → " + String.join(", ", route.recipients())
+                            + " · " + p.engine.root().getFileName());
+                    }
+                    @Override public void reply(Entry reply) {
+                        p.running.remove(reply.author());
+                    }
+                });
+            } catch (Exception e) {
+                stored.completeExceptionally(e);
+                log.println("[web] tur eșuat: " + e);
+            } finally {
+                p.running.clear();
+                p.busy = false;
+            }
+        }, "aibrain-web-turn");
+        turn.setDaemon(true);
+        turn.start();
+        ObjectNode o = M.createObjectNode();
+        o.put("seq", stored.get(30, TimeUnit.SECONDS));
+        json(x, 200, o);
+    }
+
+    private void newSessions(HttpExchange x) throws Exception {
+        newSessions(x, project(body(x).path("root").asText(null)));
+    }
+
+    private void newSessions(HttpExchange x, Project p) throws Exception {
+        if (!p.claim()) throw new BadRequest(409, "Așteaptă să termine agenții înainte de /new.");
+        try {
+            Entry marker = p.engine.newSessions();
+            ObjectNode o = M.createObjectNode();
+            o.put("seq", marker.seq());
+            json(x, 200, o);
+        } finally {
+            p.busy = false;
+        }
+    }
+
+    private void stop(HttpExchange x) throws Exception {
+        body(x);
+        ChatEngine.cancel();
+        ObjectNode o = M.createObjectNode();
+        o.put("ok", true);
+        json(x, 200, o);
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    /** Only a thread that already exists: the agents never start in a directory chosen by a request. */
+    private Project project(String root) throws Exception {
+        if (root == null || root.isBlank()) throw new BadRequest(400, "lipsește proiectul (root)");
+        Project open = projects.get(root);
+        if (open != null) return open;
+        boolean known = false;
+        for (ThreadInfo t : ChatEngine.threads()) known |= t.root().equals(root);
+        if (!known) throw new BadRequest(404, "nu există un fir de chat pentru " + root);
+        synchronized (projects) {
+            open = projects.get(root);
+            if (open == null) {
+                open = new Project(ChatEngine.open(Path.of(root)));
+                projects.put(root, open);
+            }
+            return open;
+        }
+    }
+
+    private static String signature(Project p) {
+        List<String> parts = new ArrayList<>();
+        for (var e : p.running.entrySet()) parts.add(e.getKey() + ":" + e.getValue()[0]);
+        Collections.sort(parts);
+        return String.join(",", parts);
+    }
+
+    private static ArrayNode entries(List<Entry> list) {
+        ArrayNode a = M.createArrayNode();
+        for (Entry e : list) {
+            ObjectNode o = a.addObject();
+            o.put("seq", e.seq());
+            o.put("author", e.author());
+            if (e.replyTo() != null) o.put("replyTo", e.replyTo());
+            o.put("html", ThreadHtml.entry(e));
+        }
+        return a;
+    }
+
+    /** One card per agent, worded like the desktop Consum panel. */
+    private static ArrayNode usage(ChatEngine engine) throws Exception {
+        ArrayNode cards = M.createArrayNode();
+        List<AgentUsage> usage = engine.usage();
+        List<AgentStatus> status = engine.status();
+        for (int i = 0; i < ChatEngine.AGENTS.size(); i++) {
+            String agent = ChatEngine.AGENTS.get(i);
+            AgentUsage u = usage.get(i);
+            AgentStatus st = status.get(i);
+            ObjectNode c = cards.addObject();
+            c.put("agent", agent);
+            c.put("name", ThreadHtml.name(agent));
+            c.put("model", u != null && u.last() != null && u.last().model() != null ? u.last().model() : "");
+            c.put("session", st.sessionId() != null ? "sesiune activă"
+                : st.deliveredSeq() > 0 ? "sesiune nouă la următorul mesaj" : "fără sesiune");
+            if (u == null) continue;
+            boolean stale = st.sessionId() == null || !st.sessionId().equals(u.sessionId());
+            c.put("stale", stale);
+            c.put("context", stale ? "—" : UsageText.context(u));
+            c.put("contextShare", stale ? 0 : UsageText.contextShare(u));
+            c.put("totals", UsageText.session(u));
+            var limits = u.last() == null ? null : u.last().limits();
+            if (limits != null) {
+                ArrayNode l = c.putArray("limits");
+                for (Window w : new Window[]{limits.primary(), limits.secondary()}) {
+                    if (w == null) continue;
+                    ObjectNode o = l.addObject();
+                    o.put("name", UsageText.windowName(w));
+                    o.put("percent", Math.round(w.usedPercent()));
+                    String r = UsageText.resets(w);
+                    o.put("resets", r.isEmpty() ? "" : "resetare " + r);
+                }
+                if (limits.plan() != null) c.put("plan", limits.plan());
+            }
+        }
+        return cards;
+    }
+
+    private static int number(String s) throws BadRequest {
+        try {
+            return Integer.parseInt(s == null ? "" : s.strip());
+        } catch (NumberFormatException e) {
+            throw new BadRequest(400, "număr invalid: " + s);
+        }
+    }
+
+    private static Map<String, String> query(HttpExchange x) {
+        Map<String, String> out = new LinkedHashMap<>();
+        String raw = x.getRequestURI().getRawQuery();
+        if (raw == null) return out;
+        for (String kv : raw.split("&")) {
+            int eq = kv.indexOf('=');
+            String k = URLDecoder.decode(eq < 0 ? kv : kv.substring(0, eq), StandardCharsets.UTF_8);
+            String v = eq < 0 ? "" : URLDecoder.decode(kv.substring(eq + 1), StandardCharsets.UTF_8);
+            out.putIfAbsent(k, v);
+        }
+        return out;
+    }
+
+    /**
+     * A JSON request body. The custom header makes a cross-site form or fetch impossible without a
+     * CORS preflight, which this server never allows; the SameSite cookie is the first barrier.
+     */
+    private static JsonNode body(HttpExchange x) throws Exception {
+        if (!"1".equals(x.getRequestHeaders().getFirst("X-AIBRAIN")))
+            throw new BadRequest(403, "cerere refuzată (lipsește antetul X-AIBRAIN)");
+        try (InputStream in = x.getRequestBody()) {
+            byte[] b = in.readNBytes(MAX_BODY + 1);
+            if (b.length > MAX_BODY) throw new BadRequest(413, "mesaj prea mare");
+            return b.length == 0 ? M.createObjectNode() : M.readTree(b);
+        }
+    }
+
+    private static ObjectNode error(String message) {
+        ObjectNode o = M.createObjectNode();
+        o.put("error", message);
+        return o;
+    }
+
+    private static void security(HttpExchange x) {
+        var h = x.getResponseHeaders();
+        h.set("Cache-Control", "no-store");
+        h.set("X-Content-Type-Options", "nosniff");
+        h.set("Referrer-Policy", "no-referrer");
+        h.set("X-Frame-Options", "DENY");
+        // Scripts only from this server (none inline): agent text can never run as code; no outside images.
+        h.set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            + "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    }
+
+    private static void json(HttpExchange x, int status, JsonNode body) throws IOException {
+        send(x, status, "application/json; charset=utf-8", M.writeValueAsBytes(body));
+    }
+
+    private static void html(HttpExchange x, int status, String body) throws IOException {
+        send(x, status, "text/html; charset=utf-8", body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void resource(HttpExchange x, String name, String type) throws IOException {
+        send(x, 200, type, text(name).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void send(HttpExchange x, int status, String type, byte[] body) throws IOException {
+        security(x);
+        x.getResponseHeaders().set("Content-Type", type);
+        x.sendResponseHeaders(status, body.length);
+        try (OutputStream out = x.getResponseBody()) {
+            out.write(body);
+        }
+    }
+
+    private static final Map<String, String> RESOURCES = new ConcurrentHashMap<>();
+
+    private static String text(String name) throws IOException {
+        String cached = RESOURCES.get(name);
+        if (cached != null) return cached;
+        try (InputStream in = ChatServer.class.getResourceAsStream("/web/" + name)) {
+            if (in == null) throw new IOException("lipsește resursa web/" + name);
+            String s = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            RESOURCES.put(name, s);
+            return s;
+        }
+    }
+
+    private static final String NO_TOKEN = """
+        <!doctype html><html lang="ro"><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>AIBRAIN</title><style>body{margin:0;background:#0F1115;color:#E8EAF0;
+        font:17px/1.6 "Noto Sans",sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center}
+        div{max-width:420px;padding:24px}</style></head><body><div>
+        <h2>AIBRAIN chat</h2><p>Deschide linkul complet afișat de server la pornire (cel cu
+        <code>/login?t=…</code>) sau scanează codul QR. După aceea rămâi autentificat pe acest dispozitiv.</p>
+        </div></body></html>""";
+}

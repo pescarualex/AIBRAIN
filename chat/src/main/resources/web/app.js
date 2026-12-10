@@ -1,0 +1,326 @@
+// AIBRAIN web chat: the thread of a project, served by `aibrain-chat --serve`.
+// The server renders every entry to safe HTML (agent Markdown escaped); this page only places it.
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const log = $('log'), main = $('main'), input = $('input'), send = $('send'), hint = $('hint');
+const touch = matchMedia('(pointer: coarse)').matches;
+
+const S = {
+  root: null,     // project root of the open thread
+  last: 0,        // highest seq shown
+  first: null,    // lowest seq shown (for "older")
+  sig: '',        // running-agents signature from the server
+  gen: 0,         // bumps on every thread switch / poll restart; stale loops stop
+  busy: false,
+};
+
+// ------------------------------------------------------------------ server
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-AIBRAIN': '1' },
+    body: JSON.stringify(body),
+  };
+  opts.credentials = 'same-origin';
+  const r = await fetch(path, opts);
+  let data = null;
+  try { data = await r.json(); } catch (e) { /* not JSON */ }
+  if (r.status === 401) { location.reload(); throw new Error('neautentificat'); }
+  if (!r.ok) { const e = new Error((data && data.error) || ('HTTP ' + r.status)); e.status = r.status; throw e; }
+  return data;
+}
+
+const q = (o) => Object.entries(o).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ------------------------------------------------------------------ thread
+
+function nearBottom() { return main.scrollTop + main.clientHeight >= main.scrollHeight - 140; }
+function toBottom() { main.scrollTop = main.scrollHeight; }
+
+function nodes(html) {
+  const t = document.createElement('template');
+  t.innerHTML = html;
+  t.content.querySelectorAll('a[href]').forEach((a) => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
+  t.content.querySelectorAll('pre').forEach(codeBox);
+  return t.content;
+}
+
+function codeBox(pre) {
+  const code = pre.querySelector('code');
+  const m = code && /language-(\S+)/.exec(code.className);
+  const box = document.createElement('div'); box.className = 'code';
+  const head = document.createElement('div'); head.className = 'code-head';
+  const lang = document.createElement('span'); lang.textContent = m ? m[1] : '';
+  const b = document.createElement('button'); b.className = 'copy'; b.textContent = 'Copiază';
+  b.addEventListener('click', () => {
+    copy((code || pre).textContent);
+    b.textContent = 'Copiat'; setTimeout(() => { b.textContent = 'Copiază'; }, 1200);
+  });
+  head.append(lang, b);
+  pre.replaceWith(box); box.append(head, pre);
+}
+
+// The clipboard API needs HTTPS; over plain HTTP (Tailscale) fall back to a selection copy.
+function copy(text) {
+  if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text).catch(() => fallbackCopy(text)); return; }
+  fallbackCopy(text);
+}
+function fallbackCopy(text) {
+  const t = document.createElement('textarea');
+  t.value = text; t.setAttribute('readonly', ''); t.style.position = 'fixed'; t.style.opacity = '0';
+  document.body.appendChild(t); t.select();
+  try { document.execCommand('copy'); } catch (e) { /* nothing more to try */ }
+  t.remove();
+}
+
+function addEntry(e, stick) {
+  if (!e.seq || document.getElementById('m' + e.seq)) return;
+  const frag = nodes(e.html);
+  // An answer takes the place of its "working" placeholder, so nothing jumps.
+  const ph = e.replyTo != null ? document.getElementById('p-' + e.author + '-' + e.replyTo) : null;
+  if (ph) { ph.replaceWith(frag); } else {
+    const firstPending = log.querySelector('.pending');
+    if (firstPending) log.insertBefore(frag, firstPending); else log.appendChild(frag);
+  }
+  S.last = Math.max(S.last, e.seq);
+  if (S.first == null || e.seq < S.first) S.first = e.seq;
+  if (stick) toBottom();
+}
+
+function setRunning(running, stick) {
+  const want = new Set(running.map((r) => 'p-' + r.agent + '-' + r.seq));
+  log.querySelectorAll('.pending').forEach((n) => { if (!want.has(n.id)) n.remove(); });
+  for (const r of running) {
+    const id = 'p-' + r.agent + '-' + r.seq;
+    if (document.getElementById(id)) continue;
+    const frag = nodes(r.html);
+    const el = frag.firstElementChild;
+    const t0 = Date.now() - (r.elapsedMs || 0);
+    frag.querySelectorAll('.elapsed').forEach((x) => { x.dataset.t0 = t0; });
+    log.appendChild(frag);
+    if (el && stick) toBottom();
+  }
+  setBusy(running.length > 0);
+}
+
+function setBusy(b) {
+  S.busy = b;
+  send.textContent = b ? 'Stop' : 'Trimite';
+  send.classList.toggle('stop', b);
+}
+
+setInterval(() => {
+  document.querySelectorAll('.pending .elapsed').forEach((el) => {
+    const s = Math.max(0, Math.floor((Date.now() - Number(el.dataset.t0 || Date.now())) / 1000));
+    el.textContent = Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
+  });
+}, 1000);
+
+function apply(r) {
+  const stick = nearBottom();
+  const opt = [...$('proj').options].find((o) => o.value === S.root);
+  if (opt && r.count != null) opt.textContent = opt.textContent.replace(/ · \d+ mesaje$/, '') + ' · ' + r.count + ' mesaje';
+  for (const e of r.entries) addEntry(e, false);
+  S.sig = r.sig;
+  setRunning(r.running, false);
+  renderUsage(r.usage);
+  if (stick) toBottom();
+  if (!log.children.length) log.innerHTML = '<div class="empty">Niciun mesaj încă. Începe cu @claude, @codex sau @both.</div>';
+  else { const empty = log.querySelector('.empty'); if (empty && log.children.length > 1) empty.remove(); }
+}
+
+async function openThread(root) {
+  const gen = ++S.gen;
+  S.root = root; S.last = 0; S.first = null; S.sig = '';
+  localStorage.setItem('aibrain.root', root);
+  log.innerHTML = '';
+  input.value = localStorage.getItem('aibrain.draft.' + root) || '';
+  grow(); updateHint();
+  try {
+    const r = await api('/api/thread?' + q({ root }));
+    if (gen !== S.gen) return;
+    apply(r);
+    $('older').classList.toggle('show', S.first != null && S.first > 1);
+    toBottom();
+    setTimeout(toBottom, 100);   // after fonts and code boxes settle
+  } catch (e) {
+    showHint(e.message, true);
+  }
+  poll(gen);
+}
+
+async function poll(gen) {
+  while (gen === S.gen) {
+    try {
+      const r = await api('/api/thread?' + q({ root: S.root, after: S.last, sig: S.sig, wait: 1 }));
+      if (gen !== S.gen) return;
+      $('offline').classList.remove('show');
+      apply(r);
+    } catch (e) {
+      if (gen !== S.gen) return;
+      $('offline').classList.add('show');
+      await sleep(3000);
+    }
+  }
+}
+
+// After the phone sleeps the long poll may be dead: start a fresh one (the thread stays).
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && S.root) poll(++S.gen);
+});
+
+$('older').addEventListener('click', async () => {
+  if (S.first == null) return;
+  try {
+    const r = await api('/api/older?' + q({ root: S.root, before: S.first }));
+    const h = main.scrollHeight;
+    const frag = document.createDocumentFragment();
+    for (const e of r.entries) {
+      if (document.getElementById('m' + e.seq)) continue;
+      frag.appendChild(nodes(e.html));
+      if (S.first == null || e.seq < S.first) S.first = e.seq;
+    }
+    log.insertBefore(frag, log.firstChild);
+    main.scrollTop += main.scrollHeight - h;   // keep the view where it was
+    $('older').classList.toggle('show', S.first > 1 && r.entries.length > 0);
+  } catch (e) { showHint(e.message, true); }
+});
+
+// ------------------------------------------------------------------ usage
+
+function bar(share, kind) {
+  const pct = Math.max(0, Math.min(100, Math.round(share * 100)));
+  const level = share >= 0.9 ? ' high' : share >= 0.7 ? ' warn' : '';
+  return '<div class="bar"><i class="' + kind + level + '" style="width:' + pct + '%"></i></div>';
+}
+function esc(s) { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
+
+function renderUsage(cards) {
+  const box = $('usage');
+  box.innerHTML = cards.map((c) => {
+    let h = '<div class="card ' + c.agent + '"><div class="top"><div class="av ' + c.agent + '">'
+      + (c.agent === 'claude' ? 'C' : 'X') + '</div><div><b class="name">' + esc(c.name) + '</b><div class="dim">'
+      + esc(c.model || '') + '</div></div></div><div class="dim">' + esc(c.session) + '</div>';
+    if (c.context === undefined) return h + '<div class="dim">Niciun tur măsurat încă în acest fir.</div></div>';
+    h += '<div class="lbl">Context</div><div>' + esc(c.context) + '</div>' + bar(c.contextShare > 0 ? c.contextShare : 0, c.agent);
+    if (c.stale) h += '<div class="dim">Valorile de mai jos sunt ale sesiunii anterioare.</div>';
+    h += '<div class="lbl">Sesiune</div><div>' + esc(c.totals) + '</div>';
+    if (c.limits) {
+      h += '<div class="lbl">Limite plan' + (c.plan ? ' (' + esc(c.plan) + ')' : '') + '</div>';
+      for (const l of c.limits)
+        h += '<div>' + esc(l.name) + ' · ' + l.percent + '% <span class="dim">' + esc(l.resets) + '</span></div>' + bar(l.percent / 100, 'plan');
+    } else {
+      h += '<div class="dim" style="margin-top:8px">Limite plan: neraportate la ultimul tur</div>';
+    }
+    return h + '</div>';
+  }).join('');
+}
+
+$('usageBtn').addEventListener('click', () => {
+  const open = $('usage').classList.toggle('open');
+  $('usageBtn').classList.toggle('on', open);
+  localStorage.setItem('aibrain.usage', open ? '1' : '');
+});
+
+// ------------------------------------------------------------------ composer
+
+const ROUTE = /^@(claude|codex|both)\b/i;
+
+function target() { const m = ROUTE.exec(input.value.trimStart()); return m ? m[1].toLowerCase() : null; }
+
+function updateHint() {
+  const t = target();
+  document.querySelectorAll('.chip').forEach((c) => c.classList.toggle('sel', c.dataset.t === t));
+  if (!hint.classList.contains('warn')) hint.textContent = '';
+}
+
+function showHint(text, warn) {
+  hint.textContent = text;
+  hint.classList.toggle('warn', !!warn);
+  clearTimeout(showHint.t);
+  showHint.t = setTimeout(() => { hint.textContent = ''; hint.classList.remove('warn'); }, 6000);
+}
+
+function grow() { input.style.height = '0'; input.style.height = Math.min(input.scrollHeight + 2, innerHeight * 0.4) + 'px'; }
+
+input.addEventListener('input', () => {
+  grow(); updateHint();
+  if (S.root) localStorage.setItem('aibrain.draft.' + S.root, input.value);
+});
+
+// The chips set the recipient: they replace an @prefix already typed, or put one in front.
+document.querySelectorAll('.chip').forEach((c) => c.addEventListener('click', () => {
+  const rest = input.value.replace(/^\s*@(claude|codex|both)\b[\s,:]*/i, '');
+  input.value = '@' + c.dataset.t + ' ' + rest;
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+  input.dispatchEvent(new Event('input'));
+}));
+
+// Desktop browser: Enter sends, Shift+Enter is a new line. Phone: Enter is a new line, the button sends.
+input.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !touch && !e.isComposing) { e.preventDefault(); submit(); }
+});
+
+send.addEventListener('click', () => { if (S.busy) stop(); else submit(); });
+
+async function submit() {
+  const text = input.value.trim();
+  if (!text || !S.root) return;
+  if (text !== '/new' && !ROUTE.test(text)) { showHint('Începe mesajul cu @claude, @codex sau @both.', true); return; }
+  if (text.replace(ROUTE, '').trim() === '') { showHint('Scrie și mesajul după destinatar.', true); return; }
+  send.disabled = true;
+  try {
+    await api('/api/send', { root: S.root, text });
+    input.value = ''; localStorage.removeItem('aibrain.draft.' + S.root);
+    grow(); updateHint();
+    toBottom();
+    if (touch) input.blur();   // let the thread take the screen while the agents work
+  } catch (e) {
+    showHint(e.message, true);
+  } finally {
+    send.disabled = false;
+  }
+}
+
+async function stop() {
+  try { await api('/api/stop', {}); showHint('Oprit. Răspunsurile apar ca eșuate.', false); }
+  catch (e) { showHint(e.message, true); }
+}
+
+$('newBtn').addEventListener('click', async () => {
+  if (!S.root) return;
+  try { await api('/api/new', { root: S.root }); showHint('Sesiuni noi la următorul mesaj.', false); }
+  catch (e) { showHint(e.message, true); }
+});
+
+// ------------------------------------------------------------------ start
+
+$('proj').addEventListener('change', (e) => openThread(e.target.value));
+
+(async function start() {
+  if (localStorage.getItem('aibrain.usage')) { $('usage').classList.add('open'); $('usageBtn').classList.add('on'); }
+  try {
+    const threads = await api('/api/threads');
+    const sel = $('proj');
+    if (!threads.length) {
+      log.innerHTML = '<div class="empty">Niciun fir de chat încă. Pornește chatul o dată pe PC, în proiect '
+        + '(dual-cli sau tab-ul Chat), apoi reîncarcă pagina.</div>';
+      return;
+    }
+    for (const t of threads) {
+      const o = document.createElement('option');
+      o.value = t.root; o.textContent = t.name + ' · ' + t.messages + ' mesaje';
+      sel.appendChild(o);
+    }
+    const saved = localStorage.getItem('aibrain.root');
+    const root = threads.some((t) => t.root === saved) ? saved : threads[0].root;
+    sel.value = root;
+    openThread(root);
+  } catch (e) {
+    showHint(e.message, true);
+  }
+})();

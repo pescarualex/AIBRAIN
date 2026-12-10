@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0F1115">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon.svg">
+<title>AIBRAIN chat</title>
+<style>
+/*THREAD_CSS*/
+html, body { height:100%; }
+body { display:flex; flex-direction:column; height:100dvh; overflow:hidden; -webkit-text-size-adjust:100%; }
+header { flex:0 0 auto; display:flex; align-items:center; gap:8px; padding:8px 12px;
+         padding-top:calc(8px + env(safe-area-inset-top)); border-bottom:1px solid var(--line); background:#12151C; }
+header select { flex:1; min-width:0; font:inherit; font-size:15px; color:var(--fg); background:#1A1E27;
+                border:1px solid var(--line2); border-radius:10px; padding:8px 10px; }
+.btn { font:inherit; font-size:14px; color:#C9CDD6; background:#1A1E27; border:1px solid var(--line2);
+       border-radius:10px; padding:8px 12px; cursor:pointer; white-space:nowrap; }
+.btn.on { color:var(--accent); border-color:#5A4A2A; }
+.btn:active { background:#232836; }
+#usage { flex:0 0 auto; display:none; gap:10px; padding:10px 12px; overflow-x:auto; border-bottom:1px solid var(--line);
+         background:#12151C; }
+#usage.open { display:flex; }
+.card { flex:1 0 260px; background:#161A22; border:1px solid var(--line); border-radius:12px; padding:10px 12px;
+        font-size:14px; line-height:1.45; }
+.card .top { display:flex; align-items:center; gap:10px; margin-bottom:6px; }
+.card .av { flex:0 0 28px; height:28px; font-size:13px; border-radius:8px; }
+.card .dim { color:var(--dim); font-size:13px; }
+.card .lbl { color:#9AA1B1; font-size:12px; text-transform:uppercase; letter-spacing:.04em; margin-top:8px; }
+.bar { height:6px; background:#232836; border-radius:3px; overflow:hidden; margin:4px 0 2px; }
+.bar i { display:block; height:100%; background:#5B8EF0; }
+.bar i.claude { background:#E0656F; } .bar i.plan { background:var(--accent); }
+.bar i.warn { background:#E0A84E; } .bar i.high { background:var(--err); }
+main { flex:1 1 auto; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; }
+#older { display:none; margin:14px auto 0; }
+#older.show { display:block; }
+footer { flex:0 0 auto; border-top:1px solid var(--line); background:#12151C;
+         padding:8px 10px; padding-bottom:calc(8px + env(safe-area-inset-bottom)); }
+.chips { display:flex; gap:6px; margin-bottom:6px; align-items:center; }
+.chip { font:inherit; font-size:14px; font-weight:600; background:#1A1E27; border:1px solid var(--line2);
+        border-radius:999px; padding:4px 12px; cursor:pointer; }
+.chip.claude { color:var(--claude); } .chip.codex { color:var(--codex); } .chip.both { color:var(--both); }
+.chip.sel { background:#262B38; border-color:#4A5060; }
+#hint { flex:1; text-align:right; color:var(--dim); font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#hint.warn { color:var(--err); }
+.row { display:flex; gap:8px; align-items:flex-end; }
+textarea { box-sizing:border-box; flex:1; min-width:0; resize:none; font:inherit; font-size:16px; line-height:1.45; color:var(--fg);
+           background:#1A1E27; border:1px solid var(--line2); border-radius:14px; padding:10px 12px;
+           max-height:40vh; outline:none; }
+textarea:focus { border-color:#4A5060; }
+#send { font:inherit; font-weight:600; font-size:15px; color:#111; background:var(--accent); border:0;
+        border-radius:14px; padding:11px 16px; cursor:pointer; }
+#send.stop { background:var(--err); color:#fff; }
+#send:disabled { opacity:.5; }
+#offline { display:none; background:#3A2222; color:#FFB4B4; font-size:13px; text-align:center; padding:4px; }
+#offline.show { display:block; }
+@media (max-width:700px) {
+  html, body { font-size:16px; }
+  #log { padding:14px 12px 20px; }
+  .bubble { max-width:90%; }
+  .reply { gap:10px; }
+  .av { flex-basis:30px; height:30px; }
+  .md code { font-size:13.5px; }
+  .code pre { padding:10px 12px; }
+  #usage.open { flex-direction:column; max-height:55dvh; overflow-y:auto; overflow-x:hidden; }
+  .card { flex:0 0 auto; }
+}
+</style>
+</head>
+<body>
+<header>
+  <select id="proj" aria-label="Proiect"></select>
+  <button class="btn" id="usageBtn">Consum</button>
+  <button class="btn" id="newBtn" title="Sesiuni noi pentru Claude și Codex">/new</button>
+</header>
+<div id="offline">Fără legătură cu serverul · reîncerc…</div>
+<div id="usage"></div>
+<main id="main">
+  <button class="btn" id="older">Mesaje mai vechi</button>
+  <div id="log"></div>
+</main>
+<footer>
+  <div class="chips">
+    <button class="chip claude" data-t="claude">@claude</button>
+    <button class="chip codex" data-t="codex">@codex</button>
+    <button class="chip both" data-t="both">@both</button>
+    <span id="hint"></span>
+  </div>
+  <div class="row">
+    <textarea id="input" rows="1" placeholder="@agent + mesaj" autocomplete="off"></textarea>
+    <button id="send">Trimite</button>
+  </div>
+</footer>
+<script src="/app.js"></script>
+</body>
+</html>

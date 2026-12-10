@@ -36,8 +36,10 @@ public final class ChatMain {
     public static void main(String[] args) throws Exception {
         PrintStream out = new PrintStream(System.out, true, StandardCharsets.UTF_8);
         Path dir = Path.of("").toAbsolutePath();
-        boolean migrateOnly = false, newSessions = false;
+        boolean migrateOnly = false, newSessions = false, serve = false, newToken = false;
         Integer historyOnly = null;
+        String bind = null;
+        int port = ChatServer.DEFAULT_PORT;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--project", "--dir" -> {
@@ -52,6 +54,23 @@ public final class ChatMain {
                     }
                 }
                 case "--migrate" -> migrateOnly = true;
+                case "--serve" -> serve = true;
+                case "--new-token" -> newToken = true;
+                case "--bind" -> {
+                    if (i + 1 == args.length) {
+                        System.err.println("Lipsește adresa după --bind\n" + USAGE);
+                        System.exit(2);
+                    }
+                    bind = args[++i];
+                }
+                case "--port" -> {
+                    port = i + 1 < args.length ? count(args[i + 1], -1) : -1;
+                    if (port < 1 || port > 65535) {
+                        System.err.println("--port cere un număr între 1 și 65535\n" + USAGE);
+                        System.exit(2);
+                    }
+                    i++;
+                }
                 case "--new" -> newSessions = true;
                 case "--history" -> {
                     historyOnly = i + 1 < args.length ? count(args[i + 1], -1) : -1;
@@ -71,6 +90,10 @@ public final class ChatMain {
                 }
             }
         }
+        if (serve) {
+            ChatServer.serve(bind, port, newToken, out);
+            return;
+        }
         if (migrateOnly) {
             Path db = ChatEngine.migrate();
             out.println("chat schema v" + ChatStore.SCHEMA_VERSION + " ok: " + db);
@@ -88,6 +111,7 @@ public final class ChatMain {
 
     static final String USAGE = """
         dual-cli [--project PATH] [--new] [--history N] [--migrate]
+        dual-cli --serve [--bind tailscale|lan|ADRESĂ] [--port N] [--new-token]
 
           Pornește chatul pentru proiectul (repo-ul git) din directorul curent,
           sau din PATH cu --project.
@@ -99,7 +123,11 @@ public final class ChatMain {
           /history [N]      ultimele N mesaje (implicit 20)
           /status           sesiunile agenților, istoricul livrat și consumul (context, tokeni, limite)
           /help, /quit
-          O linie terminată cu \\ continuă pe linia următoare.""";
+          O linie terminată cu \\ continuă pe linia următoare.
+
+          --serve           chatul în browser (telefon), pentru toate proiectele cu fir;
+                            ascultă pe Tailscale (tailscale0) sau, fără el, doar local;
+                            linkul cu token și codul QR apar la pornire (port implicit 8765)""";
 
     void loop(boolean startNew, BufferedReader in) throws Exception {
         int count = engine.count();
