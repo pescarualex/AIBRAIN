@@ -68,7 +68,8 @@ final class ChatPane extends BorderPane {
     private final Set<String> answered = new HashSet<>();
     private boolean polling;
     private final ExecutorService db = Executors.newSingleThreadExecutor(daemon("aibrain-chat-db"));
-    private final ExecutorService turns = Executors.newSingleThreadExecutor(daemon("aibrain-chat-turn"));
+    /** Several turns at once: one agent can get a message while the other still works. */
+    private final ExecutorService turns = Executors.newCachedThreadPool(daemon("aibrain-chat-turn"));
     private final WebView web = new WebView();
     private final WebEngine page = web.getEngine();
     private final ComboBox<ThreadInfo> projects = new ComboBox<>();
@@ -81,11 +82,13 @@ final class ChatPane extends BorderPane {
     private final Label route = new Label();
     private final Label hint = new Label();
     private final Button send = new Button();
+    private final Button stop = new Button();
     private final Bridge bridge = new Bridge();   // strong reference: WebView keeps only a weak one
     private final List<Runnable> afterLoad = new ArrayList<>();
     private boolean pageReady;
     private ChatEngine engine;
-    private boolean busy;
+    /** Turns started from this tab and not finished yet. */
+    private int running;
     private String warning;
 
     static final List<String> TARGETS = List.of("claude", "codex", "both");
@@ -174,11 +177,15 @@ final class ChatPane extends BorderPane {
         send.setGraphic(arrow());
         send.setTooltip(new Tooltip("Trimite (Enter)"));
         send.getStyleClass().add("send");
-        send.setOnAction(e -> {
-            if (busy) ChatEngine.cancel(); else submit();
-        });
+        send.setOnAction(e -> submit());
+        stop.setGraphic(stopIcon());
+        stop.setTooltip(new Tooltip("Oprește agenții care lucrează"));
+        stop.getStyleClass().addAll("send", "stop");
+        stop.setOnAction(e -> ChatEngine.cancel());
+        stop.setVisible(false);
+        stop.setManaged(false);
         HBox.setHgrow(input, Priority.ALWAYS);
-        HBox box = new HBox(10, input, send);
+        HBox box = new HBox(10, input, stop, send);
         box.setAlignment(Pos.BOTTOM_RIGHT);
         box.getStyleClass().add("composer-box");
         input.focusedProperty().addListener((o, a, f) -> {
@@ -274,6 +281,7 @@ final class ChatPane extends BorderPane {
                             + ",html:" + ChatHtml.js(ChatHtml.pending(w.agent(), w.seq())) + "}");
                     }
                     script("remote([" + String.join(",", items) + "])");
+                    if (stop.isVisible() != isBusy()) updateBusy();
                     if (!fresh.isEmpty()) {
                         refreshStatus();
                         if (!projects.isShowing()) loadProjects(false);
@@ -439,7 +447,7 @@ final class ChatPane extends BorderPane {
     }
 
     private void open(Path dir) {
-        if (busy) return;
+        if (isBusy()) return;
         setEnabled(false);
         status.setText("Se deschide…");
         ChatEngine previous = engine;
@@ -479,10 +487,6 @@ final class ChatPane extends BorderPane {
 
     private void submit() {
         if (engine == null) return;
-        if (busy) {
-            warn("Agenții lucrează încă. Mesajul rămâne aici; îl poți trimite după răspuns sau după Oprește.");
-            return;
-        }
         String raw = input.getText().strip();
         if (raw.isEmpty()) return;
         Route r = ChatEngine.parse(raw);
@@ -491,9 +495,16 @@ final class ChatPane extends BorderPane {
                 : "Începe mesajul cu @claude, @codex sau @both. Tab îl adaugă.");
             return;
         }
-        input.clear();
         ChatEngine e = engine;
-        setBusy(true);
+        // Only an agent still working on an earlier message has to wait; the other one can take this.
+        String why = e.busyMessage(r.recipients());
+        if (why != null) {
+            warn(why);
+            return;
+        }
+        input.clear();
+        running++;
+        updateBusy();
         script("removeId('empty')");
         turns.submit(() -> {
             try {
@@ -510,12 +521,19 @@ final class ChatPane extends BorderPane {
                         Platform.runLater(() -> show(reply));
                     }
                 });
+            } catch (ChatEngine.BusyException ex) {
+                // Taken by a turn from the phone a moment ago: nothing was stored, give the text back.
+                Platform.runLater(() -> {
+                    if (input.getText().isBlank()) input.setText(raw);
+                    warn(ex.getMessage());
+                });
             } catch (Exception ex) {
                 Platform.runLater(() -> add("<div class=\"error\">Eroare: " + ChatHtml.escape(String.valueOf(ex.getMessage()))
                     + "</div>", true));
             } finally {
                 Platform.runLater(() -> {
-                    setBusy(false);
+                    running--;
+                    updateBusy();
                     refreshStatus();
                     loadProjects(false);
                 });
@@ -524,7 +542,7 @@ final class ChatPane extends BorderPane {
     }
 
     private void newSessions() {
-        if (busy || engine == null) return;
+        if (isBusy() || engine == null) return;
         ChatEngine e = engine;
         background(e::newSessions, marker -> {
             show(marker);
@@ -543,16 +561,19 @@ final class ChatPane extends BorderPane {
 
     private record Snapshot(List<ChatEngine.AgentStatus> status, List<ChatEngine.AgentUsage> usage) {}
 
-    /** While agents work, the send button stops them and the box stays open for the next message. */
-    private void setBusy(boolean on) {
-        busy = on;
-        send.setGraphic(on ? stopIcon() : arrow());
-        send.setTooltip(new Tooltip(on ? "Oprește agenții" : "Trimite (Enter)"));
-        if (on) send.getStyleClass().add("stop"); else send.getStyleClass().remove("stop");
+    /**
+     * While agents work (from this tab or the phone), Stop shows next to the send button; sending
+     * stays open, so the agent that is free can get the next message.
+     */
+    private void updateBusy() {
+        boolean any = isBusy();
+        stop.setVisible(any);
+        stop.setManaged(any);
         setEnabled(engine != null);
     }
 
     private void setEnabled(boolean on) {
+        boolean busy = isBusy();
         input.setDisable(!on);
         send.setDisable(!on);
         newSession.setDisable(!on || busy);
@@ -560,7 +581,11 @@ final class ChatPane extends BorderPane {
         openProject.setDisable(busy);
     }
 
-    boolean isBusy() { return busy; }
+    /** An agent of this thread is working, on a turn from this tab or from the phone. */
+    boolean isBusy() {
+        ChatEngine e = engine;
+        return running > 0 || (e != null && !e.working().isEmpty());
+    }
 
     /** Close the thread; running agents are stopped by the chat's shutdown hook when the app exits. */
     void close() {
@@ -584,7 +609,7 @@ final class ChatPane extends BorderPane {
             } catch (Exception ex) {
                 Platform.runLater(() -> {
                     status.setText("Eroare: " + ex.getMessage());
-                    setEnabled(engine != null && !busy);
+                    setEnabled(engine != null);
                 });
             }
         });

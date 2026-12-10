@@ -266,6 +266,43 @@ class WebTest(unittest.TestCase):
         self.assertIn("5 ore", [l["name"] for l in claude["limits"]])
         self.assertIn("tururi", claude["totals"])
 
+    def test_free_agent_takes_a_message(self):
+        """@both: Codex answers fast, Claude still works; Codex can get the next message meanwhile."""
+        self.chat("@claude salut")
+        self.serve(MOCK_DELAY_CLAUDE="12", MOCK_DELAY_CODEX="1")
+        self.login()
+        root = str(self.proj)
+        status, body = self.post_json("/api/send", {"root": root, "text": "@both pornim"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["seq"], 3)
+        end = time.time() + 20
+        while time.time() < end:
+            r = self.get_json(f"/api/thread?root={root}&after=2")
+            if [x["agent"] for x in r["running"]] == ["claude"]:
+                break
+            time.sleep(0.3)
+        else:
+            self.fail("codex nu a terminat primul")
+        # Claude is busy: a message to it (or to both) is refused with the reason, and nothing is stored.
+        status, body = self.post_json("/api/send", {"root": root, "text": "@claude grăbește-te"})
+        self.assertEqual(status, 409)
+        self.assertIn("Claude lucrează", body["error"])
+        status, body = self.post_json("/api/send", {"root": root, "text": "@both amândoi"})
+        self.assertEqual(status, 409)
+        self.assertIn("doar @codex", body["error"])
+        # Codex is free: it takes the next message while Claude keeps working.
+        status, body = self.post_json("/api/send", {"root": root, "text": "@codex răspuns pentru tine"})
+        self.assertEqual(status, 200, body)
+        seq = body["seq"]
+        now = self.get_json(f"/api/thread?root={root}&after=2")
+        self.assertEqual(sorted(r["agent"] for r in now["running"]), ["claude", "codex"])
+        entries = self.wait_idle(root, 2, timeout=60)
+        replies = {(e["author"], e.get("replyTo")) for e in entries if e["author"] in ("claude", "codex")}
+        self.assertIn(("claude", 3), replies)
+        self.assertIn(("codex", seq), replies)
+        self.assertEqual(self.sql("SELECT count(*) FROM chat_messages WHERE author='user'"), [(3,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM chat_messages WHERE status!='ok'"), [(0,)])
+
     def test_stop_and_new(self):
         self.chat("@claude salut")
         self.serve(MOCK_DELAY_CLAUDE="40")

@@ -3,7 +3,7 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const log = $('log'), main = $('main'), input = $('input'), send = $('send'), hint = $('hint');
+const log = $('log'), main = $('main'), input = $('input'), send = $('send'), stopBtn = $('stopBtn'), hint = $('hint');
 const touch = matchMedia('(pointer: coarse)').matches;
 
 const S = {
@@ -79,12 +79,12 @@ function fallbackCopy(text) {
 function addEntry(e, stick) {
   if (!e.seq || document.getElementById('m' + e.seq)) return;
   const frag = nodes(e.html);
-  // An answer takes the place of its "working" placeholder, so nothing jumps.
+  // Messages stay in order and the "working" placeholders at the bottom: an answer removes its own
+  // placeholder and goes above the others (the other agent may still work on an earlier message).
   const ph = e.replyTo != null ? document.getElementById('p-' + e.author + '-' + e.replyTo) : null;
-  if (ph) { ph.replaceWith(frag); } else {
-    const firstPending = log.querySelector('.pending');
-    if (firstPending) log.insertBefore(frag, firstPending); else log.appendChild(frag);
-  }
+  if (ph) ph.remove();
+  const firstPending = log.querySelector('.pending');
+  if (firstPending) log.insertBefore(frag, firstPending); else log.appendChild(frag);
   S.last = Math.max(S.last, e.seq);
   if (S.first == null || e.seq < S.first) S.first = e.seq;
   if (stick) toBottom();
@@ -106,10 +106,10 @@ function setRunning(running, stick) {
   setBusy(running.length > 0);
 }
 
+// While agents work, Stop appears next to Trimite: the agent that is free can still get a message.
 function setBusy(b) {
   S.busy = b;
-  send.textContent = b ? 'Stop' : 'Trimite';
-  send.classList.toggle('stop', b);
+  stopBtn.hidden = !b;
 }
 
 setInterval(() => {
@@ -265,7 +265,8 @@ input.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !touch && !e.isComposing) { e.preventDefault(); submit(); }
 });
 
-send.addEventListener('click', () => { if (S.busy) stop(); else submit(); });
+send.addEventListener('click', () => submit());
+stopBtn.addEventListener('click', () => stop());
 
 async function submit() {
   const text = input.value.trim();

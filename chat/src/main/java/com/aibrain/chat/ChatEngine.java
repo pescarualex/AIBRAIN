@@ -9,8 +9,12 @@ import com.aibrain.memory.ChatBridge;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -167,6 +171,8 @@ public final class ChatEngine implements AutoCloseable {
 
     /** /new: both agents start new CLI sessions at their next turn; returns the marker entry. */
     public Entry newSessions() throws Exception {
+        if (!working().isEmpty())
+            throw new BusyException("Așteaptă să termine agenții înainte de o sesiune nouă (sau apasă Stop).");
         int marker = store.newSessions(thread);
         return entry(store.range(thread, marker - 1, marker + 1).get(0), null);
     }
@@ -195,11 +201,80 @@ public final class ChatEngine implements AutoCloseable {
         return out;
     }
 
+    /** A message to an agent that is still working on an earlier one: its CLI session runs one turn at a time. */
+    public static final class BusyException extends Exception {
+        public BusyException(String message) { super(message); }
+    }
+
+    /**
+     * Agents working, per thread, across every engine of this process (the desktop tab and the web
+     * server it runs share it). Another agent of the same thread can take a message meanwhile.
+     */
+    private static final Map<Long, Set<String>> WORKING = new HashMap<>();
+
+    private static synchronized void claim(long thread, List<String> agents) throws BusyException {
+        Set<String> working = WORKING.computeIfAbsent(thread, k -> new HashSet<>());
+        String why = busyMessage(working, agents);
+        if (why != null) throw new BusyException(why);
+        working.addAll(agents);
+    }
+
+    private static synchronized void release(long thread, String agent) {
+        Set<String> working = WORKING.get(thread);
+        if (working != null) working.remove(agent);
+    }
+
+    /** Agents of this thread working on a turn started in this process. */
+    public List<String> working() {
+        synchronized (ChatEngine.class) {
+            Set<String> w = WORKING.get(thread);
+            List<String> out = new ArrayList<>();
+            for (String a : AGENTS) if (w != null && w.contains(a)) out.add(a);
+            return out;
+        }
+    }
+
+    /** Why a message to {@code recipients} cannot go now (Romanian), or null when it can. */
+    public String busyMessage(List<String> recipients) {
+        synchronized (ChatEngine.class) {
+            return busyMessage(WORKING.getOrDefault(thread, Set.of()), recipients);
+        }
+    }
+
+    private static String busyMessage(Set<String> working, List<String> recipients) {
+        List<String> busy = new ArrayList<>();
+        for (String a : recipients) if (working.contains(a)) busy.add(a);
+        if (busy.isEmpty()) return null;
+        String who = busy.size() == 2 ? "Claude și Codex lucrează" : name(busy.get(0)) + " lucrează";
+        if (recipients.size() > busy.size()) {
+            String free = recipients.stream().filter(a -> !busy.contains(a)).findFirst().orElse("");
+            return who + " încă la mesajul anterior: trimite acum doar @" + free + ", sau așteaptă.";
+        }
+        return who + " încă la mesajul anterior: așteaptă răspunsul sau apasă Stop.";
+    }
+
+    private static String name(String agent) {
+        return agent.equals("claude") ? "Claude" : agent.equals("codex") ? "Codex" : agent;
+    }
+
     /**
      * One user message to one or both agents. Every prompt is built before any agent
      * starts, from messages older than this one, so {@code @both} agents get the same history.
+     * An agent of the thread that is not among the recipients may be working on an earlier message
+     * meanwhile; a recipient that is still working makes this throw {@link BusyException} before
+     * anything is stored.
      */
     public void send(Route route, Listener listener) throws Exception {
+        List<String> recipients = route.recipients();
+        claim(thread, recipients);
+        try {
+            sendClaimed(route, listener);
+        } finally {
+            for (String a : recipients) release(thread, a);   // no-op for agents already released
+        }
+    }
+
+    private void sendClaimed(Route route, Listener listener) throws Exception {
         List<String> recipients = route.recipients();
         String text = route.text();
         int seq = store.append(thread, "user", String.join(",", recipients), null, "ok", text, null);
@@ -212,7 +287,15 @@ public final class ChatEngine implements AutoCloseable {
                 boolean fresh = state.sessionId() == null;
                 Prompts.Built built = Prompts.build(store, thread, name, project, root.toString(), seq, text,
                     recipients, fresh, state.deliveredSeq());
-                tasks.add(() -> listener.reply(runAgent(agent, seq, text, recipients, state, built)));
+                tasks.add(() -> {
+                    Entry reply = runAgent(agent, seq, text, recipients, state, built);
+                    // Shown first, then free: a message to this agent sent right after its answer is accepted.
+                    try {
+                        listener.reply(reply);
+                    } finally {
+                        release(thread, name);
+                    }
+                });
             }
         } catch (Exception e) {
             failed = e;

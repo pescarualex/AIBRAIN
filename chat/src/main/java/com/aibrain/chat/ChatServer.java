@@ -65,20 +65,13 @@ public final class ChatServer {
     private static final long WAIT_MS = 25_000;
     private static final int PAGE = 60;
 
-    /** A project thread opened by the server, and its turn in progress. */
+    /** A project thread opened by the server, and the agents working on turns started here. */
     private static final class Project {
         final ChatEngine engine;
         /** agent → [seq, start millis] while that agent works on a turn started here. */
         final Map<String, long[]> running = new ConcurrentHashMap<>();
-        volatile boolean busy;
 
         Project(ChatEngine engine) { this.engine = engine; }
-
-        synchronized boolean claim() {
-            if (busy) return false;
-            busy = true;
-            return true;
-        }
     }
 
     private final byte[] token;
@@ -518,7 +511,9 @@ public final class ChatServer {
         }
         Route route = ChatEngine.parse(text);
         if (route == null) throw new BadRequest(400, "Începe mesajul cu @claude, @codex sau @both, urmat de text.");
-        if (!p.claim()) throw new BadRequest(409, "Agenții lucrează încă la mesajul anterior. Așteaptă sau apasă Stop.");
+        // An agent still working on an earlier message cannot take this one; the other agent can.
+        String busy = p.engine.busyMessage(route.recipients());
+        if (busy != null) throw new BadRequest(409, busy);
         CompletableFuture<Integer> stored = new CompletableFuture<>();
         Thread turn = new Thread(() -> {
             try {
@@ -536,16 +531,25 @@ public final class ChatServer {
                 });
             } catch (Exception e) {
                 stored.completeExceptionally(e);
-                log.println("[web] tur eșuat: " + e);
+                if (!(e instanceof ChatEngine.BusyException)) log.println("[web] tur eșuat: " + e);
             } finally {
-                p.running.clear();
-                p.busy = false;
+                // Only this turn's agents: the other one may be working on a later message.
+                Integer seq = stored.isDone() && !stored.isCompletedExceptionally() ? stored.join() : null;
+                for (String a : route.recipients())
+                    p.running.computeIfPresent(a, (k, v) -> seq != null && v[0] == seq ? null : v);
             }
         }, "aibrain-web-turn");
         turn.setDaemon(true);
         turn.start();
+        int seq;
+        try {
+            seq = stored.get(30, TimeUnit.SECONDS);
+        } catch (java.util.concurrent.ExecutionException e) {
+            if (e.getCause() instanceof ChatEngine.BusyException b) throw new BadRequest(409, b.getMessage());
+            throw e;
+        }
         ObjectNode o = M.createObjectNode();
-        o.put("seq", stored.get(30, TimeUnit.SECONDS));
+        o.put("seq", seq);
         json(x, 200, o);
     }
 
@@ -554,15 +558,15 @@ public final class ChatServer {
     }
 
     private void newSessions(HttpExchange x, Project p) throws Exception {
-        if (!p.claim()) throw new BadRequest(409, "Așteaptă să termine agenții înainte de /new.");
+        Entry marker;
         try {
-            Entry marker = p.engine.newSessions();
-            ObjectNode o = M.createObjectNode();
-            o.put("seq", marker.seq());
-            json(x, 200, o);
-        } finally {
-            p.busy = false;
+            marker = p.engine.newSessions();
+        } catch (ChatEngine.BusyException e) {
+            throw new BadRequest(409, e.getMessage());
         }
+        ObjectNode o = M.createObjectNode();
+        o.put("seq", marker.seq());
+        json(x, 200, o);
     }
 
     private void stop(HttpExchange x) throws Exception {

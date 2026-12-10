@@ -80,7 +80,10 @@ The **Chat** tab is the same project chat as `dual-cli` (same threads, same `Cha
 window: pick a recent project or open another one and start each message with `@claude`,
 `@codex` or `@both`, as in the terminal. Tab completes a started name, switches the recipient of a
 written message, or adds `@claude` to a message without one; a tag under the box shows who will
-get it. Enter sends and Shift+Enter adds a line; while agents work, the send button stops them.
+get it. Enter sends and Shift+Enter adds a line; while agents work, a Stop button
+appears next to it. An agent that is free can get a message while the other still works (answer
+Codex while Claude is busy on an `@both`); a message to an agent still working is refused with the
+reason and stays in the box. Answers stay in order, "working" placeholders at the bottom.
 The **Consum** panel on the left shows, per agent, the model, how full its session's context is
 (from the CLI's own figures: Claude's `stream-json` result and `rate_limit_event`, Codex's session
 file), the session's turns and tokens (Claude also reports a list-price cost) and the plan limits of
@@ -222,7 +225,7 @@ the device signed in. Through the chat the agents can read and change files and 
   as in the desktop tab.
 - Only threads that already exist can be opened, so a request cannot start the agents in another
   directory: start a project's chat once on the PC (`dual-cli` or the Chat tab).
-- One turn at a time per project from the web; a turn started in the desktop app or the terminal shows
+- Per agent, one turn at a time (the other agent can take a message meanwhile); a turn started in the terminal shows
   up when its answers are stored. Stopping the server stops its running agents.
 
 ## Data location

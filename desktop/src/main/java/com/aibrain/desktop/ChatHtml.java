@@ -103,7 +103,8 @@ final class ChatHtml {
           var p = ph ? document.getElementById(ph) : null;
           if (document.getElementById(id)) { if (p) { p.remove(); repaint(); } return; }
           removeId('empty');
-          if (p) { replaceId(ph, html); return; }
+          // In order, placeholders kept at the bottom: the answer drops its own and goes above the rest.
+          if (p) p.remove();
           var first = document.querySelector('#log .pending');
           if (!first) { add(html, false); return; }
           var stick = nearBottom();
