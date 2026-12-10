@@ -205,6 +205,12 @@ stay on this computer; the phone only sends messages and shows the thread (one p
 Chat tab, project picker, `@claude`/`@codex`/`@both` chips, Stop, `/new`, the Consum cards, live updates
 by long polling). It can be added to the home screen.
 
+**Threads by topic.** A project can have several threads, each with its own Claude and Codex
+sessions and history (the project's AIBRAIN memory is shared): "Fir nou" in the desktop tab, `+` on
+the phone, `dual-cli --thread SUBIECT` in the terminal (created when missing; without it, the main
+thread). The pickers list every thread, most recent first, as "Simbo · subiect". Ingest imports each
+thread as its own sessions.
+
 **Each turn's changes.** Before and after an agent's turn the project's working tree is written as a
 git tree through a temporary index (untracked files included, `.gitignore` respected; the real
 index, branch and files are untouched). An answer that changed something shows

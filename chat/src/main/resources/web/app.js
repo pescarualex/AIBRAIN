@@ -13,7 +13,15 @@ const S = {
   sig: '',        // running-agents signature from the server
   gen: 0,         // bumps on every thread switch / poll restart; stale loops stop
   busy: false,
+  topic: '',   // '' = the project's main thread
+  key: null,   // root, or root + '\n' + topic: the select's value, the saved choice, the draft
 };
+
+const tkey = (root, topic) => (topic ? root + '\n' + topic : root);
+function splitKey(key) {
+  const i = key.indexOf('\n');
+  return i < 0 ? [key, ''] : [key.slice(0, i), key.slice(i + 1)];
+}
 
 // ------------------------------------------------------------------ server
 
@@ -96,7 +104,7 @@ function setBusy(b) {
 
 function apply(r) {
   const stick = nearBottom();
-  const opt = [...$('proj').options].find((o) => o.value === S.root);
+  const opt = [...$('proj').options].find((o) => o.value === S.key);
   if (opt && r.count != null) opt.textContent = opt.textContent.replace(/ · \d+ mesaje$/, '') + ' · ' + r.count + ' mesaje';
   for (const e of r.entries) addEntry(e);
   S.sig = r.sig;
@@ -107,15 +115,16 @@ function apply(r) {
   else { const empty = log.querySelector('.empty'); if (empty && log.children.length > 1) empty.remove(); }
 }
 
-async function openThread(root) {
+async function openThread(key) {
   const gen = ++S.gen;
-  S.root = root; S.last = 0; S.first = null; S.sig = '';
-  localStorage.setItem('aibrain.root', root);
+  [S.root, S.topic] = splitKey(key);
+  S.key = key; S.last = 0; S.first = null; S.sig = '';
+  localStorage.setItem('aibrain.root', key);
   log.innerHTML = '';
-  input.value = localStorage.getItem('aibrain.draft.' + root) || '';
+  input.value = localStorage.getItem('aibrain.draft.' + key) || '';
   grow(); updateHint();
   try {
-    const r = await api('/api/thread?' + q({ root }));
+    const r = await api('/api/thread?' + q({ root: S.root, topic: S.topic }));
     if (gen !== S.gen) return;
     apply(r);
     $('older').classList.toggle('show', S.first != null && S.first > 1);
@@ -130,7 +139,7 @@ async function openThread(root) {
 async function poll(gen) {
   while (gen === S.gen) {
     try {
-      const r = await api('/api/thread?' + q({ root: S.root, after: S.last, sig: S.sig, wait: 1 }));
+      const r = await api('/api/thread?' + q({ root: S.root, topic: S.topic, after: S.last, sig: S.sig, wait: 1 }));
       if (gen !== S.gen) return;
       $('offline').classList.remove('show');
       apply(r);
@@ -150,7 +159,7 @@ document.addEventListener('visibilitychange', () => {
 $('older').addEventListener('click', async () => {
   if (S.first == null) return;
   try {
-    const r = await api('/api/older?' + q({ root: S.root, before: S.first }));
+    const r = await api('/api/older?' + q({ root: S.root, topic: S.topic, before: S.first }));
     const h = main.scrollHeight;
     // Placed in a detached box first (answers into their questions' slots), then put on top.
     const box = document.createElement('div');
@@ -183,7 +192,7 @@ log.addEventListener('click', async (ev) => {
     if (AIBRAIN.diffOpen(log, seq)) { AIBRAIN.toggleDiff(log, seq); return; }
     b.disabled = true;
     try {
-      const r = await api('/api/diff?' + q({ root: S.root, seq }));
+      const r = await api('/api/diff?' + q({ root: S.root, topic: S.topic, seq }));
       if (!AIBRAIN.diffOpen(log, seq)) AIBRAIN.toggleDiff(log, seq, r.html, prepare);
     } catch (e) { showHint(e.message, true); } finally { b.disabled = false; }
     return;
@@ -192,7 +201,7 @@ log.addEventListener('click', async (ev) => {
     if (!confirm('Anulez în proiect modificările făcute de răspunsul #' + seq + '?')) return;
     b.disabled = true;
     try {
-      await api('/api/revert', { root: S.root, seq });
+      await api('/api/revert', { root: S.root, topic: S.topic, seq });
       AIBRAIN.markReverted(log, seq);
       showHint('Modificările turului #' + seq + ' au fost anulate.', false);
     } catch (e) { showHint(e.message, true); b.disabled = false; }
@@ -225,9 +234,9 @@ if ('serviceWorker' in navigator && 'PushManager' in window && window.isSecureCo
     if (sub && Notification.permission === 'granted') api('/api/push/subscribe', sub.toJSON()).catch(() => {});
   }).catch(() => {});
   navigator.serviceWorker.addEventListener('message', (ev) => {
-    const root = ev.data && ev.data.open;
+    const key = ev.data && ev.data.open;
     const sel = $('proj');
-    if (root && root !== S.root && [...sel.options].some((o) => o.value === root)) { sel.value = root; openThread(root); }
+    if (key && key !== S.key && [...sel.options].some((o) => o.value === key)) { sel.value = key; openThread(key); }
   });
 }
 
@@ -316,7 +325,7 @@ function grow() { input.style.height = '0'; input.style.height = Math.min(input.
 
 input.addEventListener('input', () => {
   grow(); updateHint();
-  if (S.root) localStorage.setItem('aibrain.draft.' + S.root, input.value);
+  if (S.root) localStorage.setItem('aibrain.draft.' + S.key, input.value);
 });
 
 // The chips set the recipient: they replace an @prefix already typed, or put one in front.
@@ -343,8 +352,8 @@ async function submit() {
   if (text.replace(ROUTE, '').trim() === '') { showHint('Scrie și mesajul după destinatar.', true); return; }
   send.disabled = true;
   try {
-    await api('/api/send', { root: S.root, text });
-    input.value = ''; localStorage.removeItem('aibrain.draft.' + S.root);
+    await api('/api/send', { root: S.root, topic: S.topic, text });
+    input.value = ''; localStorage.removeItem('aibrain.draft.' + S.key);
     grow(); updateHint();
     toBottom();
     if (touch) input.blur();   // let the thread take the screen while the agents work
@@ -362,7 +371,7 @@ async function stop() {
 
 $('newBtn').addEventListener('click', async () => {
   if (!S.root) return;
-  try { await api('/api/new', { root: S.root }); showHint('Sesiuni noi la următorul mesaj.', false); }
+  try { await api('/api/new', { root: S.root, topic: S.topic }); showHint('Sesiuni noi la următorul mesaj.', false); }
   catch (e) { showHint(e.message, true); }
 });
 
@@ -370,28 +379,46 @@ $('newBtn').addEventListener('click', async () => {
 
 $('proj').addEventListener('change', (e) => openThread(e.target.value));
 
+/** The threads in the picker (most recent first); opens {@code want} or the saved one. */
+async function loadThreads(want) {
+  const threads = await api('/api/threads');
+  const sel = $('proj');
+  sel.innerHTML = '';
+  if (!threads.length) {
+    log.innerHTML = '<div class="empty">Niciun fir de chat încă. Pornește chatul o dată pe PC, în proiect '
+      + '(dual-cli sau tab-ul Chat), apoi reîncarcă pagina.</div>';
+    return;
+  }
+  for (const t of threads) {
+    const o = document.createElement('option');
+    o.value = tkey(t.root, t.topic); o.textContent = t.name + ' · ' + t.messages + ' mesaje';
+    sel.appendChild(o);
+  }
+  const keys = threads.map((t) => tkey(t.root, t.topic));
+  const key = keys.includes(want) ? want : keys[0];
+  sel.value = key;
+  if (key !== S.key) openThread(key);
+}
+
+// A new thread on another topic of this project: its own agent sessions and history.
+$('topicBtn').addEventListener('click', async () => {
+  if (!S.root) return;
+  const topic = (prompt('Subiectul firului nou (în ' + S.root.split('/').pop() + '):') || '').trim();
+  if (!topic) return;
+  try {
+    const t = await api('/api/topic', { root: S.root, topic });
+    await loadThreads(tkey(t.root, t.topic));
+    showHint('Fir nou: ' + t.topic + '. Claude și Codex pornesc aici sesiuni noi.', false);
+  } catch (e) { showHint(e.message, true); }
+});
+
 (async function start() {
   if (localStorage.getItem('aibrain.usage')) { $('usage').classList.add('open'); $('usageBtn').classList.add('on'); }
   try {
-    const threads = await api('/api/threads');
-    const sel = $('proj');
-    if (!threads.length) {
-      log.innerHTML = '<div class="empty">Niciun fir de chat încă. Pornește chatul o dată pe PC, în proiect '
-        + '(dual-cli sau tab-ul Chat), apoi reîncarcă pagina.</div>';
-      return;
-    }
-    for (const t of threads) {
-      const o = document.createElement('option');
-      o.value = t.root; o.textContent = t.name + ' · ' + t.messages + ' mesaje';
-      sel.appendChild(o);
-    }
-    // A notification's tap opens its project (/?root=…), then the address is cleaned.
-    const asked = new URLSearchParams(location.search).get('root');
-    if (asked) { localStorage.setItem('aibrain.root', asked); history.replaceState(null, '', '/'); }
-    const saved = localStorage.getItem('aibrain.root');
-    const root = threads.some((t) => t.root === saved) ? saved : threads[0].root;
-    sel.value = root;
-    openThread(root);
+    // A notification's tap opens its thread (/?root=…&topic=…), then the address is cleaned.
+    const p = new URLSearchParams(location.search);
+    if (p.get('root')) { localStorage.setItem('aibrain.root', tkey(p.get('root'), p.get('topic') || '')); history.replaceState(null, '', '/'); }
+    await loadThreads(localStorage.getItem('aibrain.root'));
   } catch (e) {
     showHint(e.message, true);
   }

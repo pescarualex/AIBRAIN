@@ -156,12 +156,13 @@ public final class ChatServer {
         WebPush push = server.push;
         server.unwatch = ChatEngine.onFinished((engine, reply) -> {
             String who = reply.author().equals("codex") ? "Codex" : "Claude";
-            String project = engine.root().getFileName().toString();
+            String project = engine.root().getFileName().toString()
+                + (engine.topic().isEmpty() ? "" : " · " + engine.topic());
             String text = reply.text() == null ? "" : reply.text().strip().replaceAll("\\s+", " ");
             if (text.length() > 160) text = text.substring(0, 159) + "…";
             push.notifyAll(who + (reply.ok() ? " a terminat" : " a eșuat") + " · " + project,
-                "#" + reply.seq() + (text.isEmpty() ? "" : " · " + text), "aibrain-" + project + "-" + reply.author(),
-                engine.root().toString());
+                "#" + reply.seq() + (text.isEmpty() ? "" : " · " + text), "aibrain-" + engine.threadId() + "-" + reply.author(),
+                engine.root().toString(), engine.topic());
         });
         HttpServer http;
         try {
@@ -399,6 +400,7 @@ public final class ChatServer {
                 case "POST /api/new" -> newSessions(x);
                 case "POST /api/stop" -> stop(x);
                 case "GET /api/diff" -> diff(x);
+                case "POST /api/topic" -> newTopic(x);
                 case "GET /api/push" -> pushInfo(x);
                 case "POST /api/push/subscribe" -> pushSubscribe(x);
                 case "POST /api/push/unsubscribe" -> pushUnsubscribe(x);
@@ -474,8 +476,10 @@ public final class ChatServer {
         ArrayNode out = M.createArrayNode();
         for (ThreadInfo t : ChatEngine.threads()) {
             ObjectNode o = out.addObject();
+            o.put("id", t.id());
             o.put("root", t.root());
-            o.put("name", Path.of(t.root()).getFileName() == null ? t.root() : Path.of(t.root()).getFileName().toString());
+            o.put("topic", t.topic());
+            o.put("name", t.label());
             o.put("project", t.project());
             o.put("updatedAt", t.updatedAt());
             o.put("messages", t.messages());
@@ -490,7 +494,7 @@ public final class ChatServer {
      */
     private void thread(HttpExchange x) throws Exception {
         Map<String, String> q = query(x);
-        Project p = project(q.get("root"));
+        Project p = project(q.get("root"), q.get("topic"));
         Integer after = q.containsKey("after") ? number(q.get("after")) : null;
         if (after != null && "1".equals(q.get("wait"))) {
             String sig = q.getOrDefault("sig", "");
@@ -520,7 +524,7 @@ public final class ChatServer {
 
     private void older(HttpExchange x) throws Exception {
         Map<String, String> q = query(x);
-        Project p = project(q.get("root"));
+        Project p = project(q.get("root"), q.get("topic"));
         int before = number(q.get("before"));
         ObjectNode o = M.createObjectNode();
         o.set("entries", entries(p.engine.before(before, PAGE)));
@@ -529,7 +533,7 @@ public final class ChatServer {
 
     private void send(HttpExchange x) throws Exception {
         JsonNode body = body(x);
-        Project p = project(body.path("root").asText(null));
+        Project p = project(body.path("root").asText(null), body.path("topic").asText(""));
         String text = body.path("text").asText("").strip();
         if (text.equals("/new")) {
             newSessions(x, p);
@@ -571,7 +575,8 @@ public final class ChatServer {
     }
 
     private void newSessions(HttpExchange x) throws Exception {
-        newSessions(x, project(body(x).path("root").asText(null)));
+        JsonNode b = body(x);
+        newSessions(x, project(b.path("root").asText(null), b.path("topic").asText("")));
     }
 
     private void newSessions(HttpExchange x, Project p) throws Exception {
@@ -583,6 +588,20 @@ public final class ChatServer {
         }
         ObjectNode o = M.createObjectNode();
         o.put("seq", marker.seq());
+        json(x, 200, o);
+    }
+
+    /** A new thread (topic) of a project that already has one; answers with its id and topic. */
+    private void newTopic(HttpExchange x) throws Exception {
+        JsonNode body = body(x);
+        String topic = ChatStore.topic(body.path("topic").asText(""));
+        if (topic.isEmpty()) throw new BadRequest(400, "scrie subiectul firului nou");
+        Project p = project(body.path("root").asText(null), topic, true);
+        log.println("[web] fir nou „" + topic + "” · " + p.engine.root().getFileName());
+        ObjectNode o = M.createObjectNode();
+        o.put("id", p.engine.threadId());
+        o.put("root", p.engine.root().toString());
+        o.put("topic", p.engine.topic());
         json(x, 200, o);
     }
 
@@ -611,14 +630,14 @@ public final class ChatServer {
     }
 
     private void pushTest(HttpExchange x) throws Exception {
-        push.notifyAll("AIBRAIN", "Notificările merg: vei afla aici când termină un agent.", "aibrain-test", null);
+        push.notifyAll("AIBRAIN", "Notificările merg: vei afla aici când termină un agent.", "aibrain-test", null, null);
         pushInfo(x);
     }
 
     /** The diff of what the turn answered by #seq changed in the project, as HTML. */
     private void diff(HttpExchange x) throws Exception {
         Map<String, String> q = query(x);
-        Project p = project(q.get("root"));
+        Project p = project(q.get("root"), q.get("topic"));
         int seq = number(q.get("seq"));
         ChatEngine.Changes ch = changes(p, seq);
         String unified;
@@ -642,7 +661,7 @@ public final class ChatServer {
     /** Undo a turn's changes in the project (refused when the files changed since). */
     private void revert(HttpExchange x) throws Exception {
         JsonNode body = body(x);
-        Project p = project(body.path("root").asText(null));
+        Project p = project(body.path("root").asText(null), body.path("topic").asText(""));
         int seq = body.path("seq").asInt(0);
         changes(p, seq);
         Entry marker;
@@ -670,18 +689,33 @@ public final class ChatServer {
     // ---------------------------------------------------------------- helpers
 
     /** Only a thread that already exists: the agents never start in a directory chosen by a request. */
-    private Project project(String root) throws Exception {
+    private Project project(String root, String topic) throws Exception {
+        return project(root, topic, false);
+    }
+
+    /**
+     * {@code create}: a new topic of a project that already has a thread (the project itself must
+     * exist, so the agents still never start in a directory chosen by a request).
+     */
+    private Project project(String root, String topic, boolean create) throws Exception {
         if (root == null || root.isBlank()) throw new BadRequest(400, "lipsește proiectul (root)");
-        Project open = projects.get(root);
+        String t = ChatStore.topic(topic);
+        String key = root + "\n" + t;
+        Project open = projects.get(key);
         if (open != null) return open;
-        boolean known = false;
-        for (ThreadInfo t : ChatEngine.threads()) known |= t.root().equals(root);
-        if (!known) throw new BadRequest(404, "nu există un fir de chat pentru " + root);
+        boolean project = false, thread = false;
+        for (ThreadInfo i : ChatEngine.threads())
+            if (i.root().equals(root)) {
+                project = true;
+                thread |= i.topic().equals(t);
+            }
+        if (!project) throw new BadRequest(404, "nu există un fir de chat pentru " + root);
+        if (!thread && !create) throw new BadRequest(404, "nu există firul „" + t + "” în " + root);
         synchronized (projects) {
-            open = projects.get(root);
+            open = projects.get(key);
             if (open == null) {
-                open = new Project(ChatEngine.open(Path.of(root)));
-                projects.put(root, open);
+                open = new Project(ChatEngine.open(Path.of(root), t));
+                projects.put(key, open);
             }
             return open;
         }

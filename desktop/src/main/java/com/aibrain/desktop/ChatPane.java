@@ -71,6 +71,7 @@ final class ChatPane extends BorderPane {
     private final WebEngine page = web.getEngine();
     private final ComboBox<ThreadInfo> projects = new ComboBox<>();
     private final Button openProject = new Button("Deschide proiect…");
+    private final Button newThread = new Button("Fir nou");
     private final Button newSession = new Button("Sesiune nouă");
     private final UsagePanel usagePanel = new UsagePanel();
     private final ToggleButton usageToggle = new ToggleButton("Consum");
@@ -103,9 +104,13 @@ final class ChatPane extends BorderPane {
         projects.setCellFactory(lv -> projectCell());
         projects.setOnAction(e -> {
             ThreadInfo t = projects.getValue();
-            if (t != null && (engine == null || !engine.root().toString().equals(t.root()))) open(Path.of(t.root()));
+            if (t != null && (engine == null || engine.threadId() != t.id())) open(Path.of(t.root()), t.topic());
         });
         openProject.setOnAction(e -> chooseProject());
+        newThread.setOnAction(e -> newThread());
+        newThread.setDisable(true);
+        newThread.setTooltip(new Tooltip("Alt fir în același proiect, pe alt subiect: Claude și Codex au acolo "
+            + "sesiuni și istoric separate (memoria proiectului e comună)."));
         newSession.setOnAction(e -> newSessions());
         newSession.setTooltip(new Tooltip("Claude și Codex pornesc sesiuni noi la următorul mesaj, "
             + "cu ultimele schimburi și memoria AIBRAIN a proiectului. Firul rămâne."));
@@ -126,7 +131,7 @@ final class ChatPane extends BorderPane {
 
         qrButton.setTooltip(new Tooltip("Arată din nou codul QR pentru telefon"));
         qrButton.setOnAction(e -> { if (phone.handle() != null) PhoneDialog.show(getScene().getWindow(), phone.handle()); });
-        HBox bar = new HBox(10, usageToggle, projects, openProject, status, spacer, phoneToggle, qrButton, newSession);
+        HBox bar = new HBox(10, usageToggle, projects, openProject, newThread, status, spacer, phoneToggle, qrButton, newSession);
         bar.setAlignment(Pos.CENTER_LEFT);
         bar.getStyleClass().add("chat-bar");
         bar.setPadding(new Insets(12, 24, 12, 24));
@@ -317,7 +322,7 @@ final class ChatPane extends BorderPane {
         return new ListCell<>() {
             @Override protected void updateItem(ThreadInfo t, boolean empty) {
                 super.updateItem(t, empty);
-                setText(empty || t == null ? null : Path.of(t.root()).getFileName() + "  ·  " + t.messages() + " mesaje");
+                setText(empty || t == null ? null : t.label() + "  ·  " + t.messages() + " mesaje");
                 setTooltip(empty || t == null ? null : new Tooltip(t.root()));
             }
         };
@@ -470,9 +475,11 @@ final class ChatPane extends BorderPane {
     private void loadProjects(boolean openFirst) {
         background(ChatEngine::threads, list -> {
             ThreadInfo current = projects.getValue();
+            // The open thread wins (a new topic is not yet the picker's value).
+            long want = engine != null ? engine.threadId() : current != null ? current.id() : -1;
             projects.getItems().setAll(list);
-            if (current != null) {
-                for (ThreadInfo t : list) if (t.root().equals(current.root())) projects.setValue(t);
+            if (want >= 0) {
+                for (ThreadInfo t : list) if (t.id() == want) projects.setValue(t);
             } else if (openFirst && !list.isEmpty()) {
                 projects.setValue(list.get(0));   // the most recently used thread
             } else if (list.isEmpty()) {
@@ -490,7 +497,25 @@ final class ChatPane extends BorderPane {
         if (dir != null) open(dir.toPath());
     }
 
+    /** A new thread of the open project, on a topic asked for here. */
+    private void newThread() {
+        ChatEngine e = engine;
+        if (e == null || isBusy()) return;
+        TextInputDialog ask = new TextInputDialog();
+        ask.setTitle("Fir nou");
+        ask.setHeaderText("Fir nou în " + e.root().getFileName());
+        ask.setContentText("Subiect:");
+        ask.initOwner(getScene().getWindow());
+        String topic = ask.showAndWait().map(String::strip).orElse("");
+        if (!topic.isEmpty()) open(e.root(), topic);
+    }
+
     private void open(Path dir) {
+        open(dir, "");
+    }
+
+    /** The thread of {@code dir}'s project on {@code topic} ('' = the main one), created when missing. */
+    private void open(Path dir, String topic) {
         if (isBusy()) return;
         setEnabled(false);
         status.setText("Se deschide…");
@@ -498,7 +523,7 @@ final class ChatPane extends BorderPane {
         engine = null;
         background(() -> {
             if (previous != null) previous.close();
-            ChatEngine e = ChatEngine.open(dir);
+            ChatEngine e = ChatEngine.open(dir, topic);
             List<Entry> entries = e.last(INITIAL_HISTORY);
             int count = e.count();
             // Markdown for up to 200 answers: render here, off the UI thread.
@@ -508,7 +533,8 @@ final class ChatPane extends BorderPane {
                     .append(" mesaje mai vechi nu sunt afișate</span></div>");
             html.append(ChatHtml.thread(entries));
             if (entries.isEmpty())
-                html.append("<div class=\"empty\" id=\"empty\">Fir nou pentru ").append(ChatHtml.escape(e.root().toString()))
+                html.append("<div class=\"empty\" id=\"empty\">Fir nou pentru ").append(ChatHtml.escape(e.root().toString()
+                        + (e.topic().isEmpty() ? "" : " · " + e.topic())))
                     .append(".<br>Scrie @claude, @codex sau @both și primul mesaj.</div>");
             return new Opened(e, html.toString(), count, entries);
         }, o -> {
@@ -618,6 +644,7 @@ final class ChatPane extends BorderPane {
         newSession.setDisable(!on || busy);
         projects.setDisable(busy);
         openProject.setDisable(busy);
+        newThread.setDisable(busy || engine == null);
     }
 
     /** An agent of this thread is working, on a turn from this tab or from the phone. */

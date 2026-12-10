@@ -21,7 +21,7 @@ import java.util.List;
  */
 final class ChatStore implements AutoCloseable {
 
-    static final int SCHEMA_VERSION = 4;
+    static final int SCHEMA_VERSION = 5;
 
     /** Author of thread markers such as "new session"; shown in the thread, never sent as history. */
     static final String SYSTEM = "system";
@@ -30,8 +30,8 @@ final class ChatStore implements AutoCloseable {
     static final String[] SCHEMA = {
         """
         CREATE TABLE IF NOT EXISTS chat_threads(
-          id INTEGER PRIMARY KEY, project TEXT NOT NULL UNIQUE, root TEXT NOT NULL,
-          created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
+          id INTEGER PRIMARY KEY, project TEXT NOT NULL, topic TEXT NOT NULL DEFAULT '', root TEXT NOT NULL,
+          created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(project, topic))""",
         """
         CREATE TABLE IF NOT EXISTS chat_messages(
           id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id INTEGER NOT NULL, seq INTEGER NOT NULL,
@@ -85,6 +85,7 @@ final class ChatStore implements AutoCloseable {
     static void migrate(Connection c) throws SQLException {
         try (Statement st = c.createStatement()) {
             for (String s : SCHEMA) st.execute(s);
+            threadTopics(c);
             st.execute("CREATE INDEX IF NOT EXISTS idx_chat_messages_thread ON chat_messages(thread_id, seq)");
             // meta is a core table; record the chat schema version without touching other keys.
             st.execute("INSERT INTO meta(key,value) VALUES('chat_schema_version','" + SCHEMA_VERSION + "') "
@@ -92,22 +93,67 @@ final class ChatStore implements AutoCloseable {
         }
     }
 
+    /**
+     * v5: several threads per project, by topic (the main one has topic ''). Before, project was
+     * UNIQUE, which SQLite cannot drop in place: the table is rebuilt with the same ids, in one
+     * transaction (nothing references it by a foreign key; the messages keep their thread_id).
+     */
+    private static void threadTopics(Connection c) throws SQLException {
+        if (hasTopic(c)) return;
+        try (Statement st = c.createStatement()) {
+            // IMMEDIATE: another process migrating at the same time waits here, then finds it done.
+            st.execute("BEGIN IMMEDIATE");
+            try {
+                if (!hasTopic(c)) {
+                    st.execute("""
+                        CREATE TABLE chat_threads_v5(
+                          id INTEGER PRIMARY KEY, project TEXT NOT NULL, topic TEXT NOT NULL DEFAULT '', root TEXT NOT NULL,
+                          created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(project, topic))""");
+                    st.execute("INSERT INTO chat_threads_v5(id,project,topic,root,created_at,updated_at) "
+                        + "SELECT id,project,'',root,created_at,updated_at FROM chat_threads");
+                    st.execute("DROP TABLE chat_threads");
+                    st.execute("ALTER TABLE chat_threads_v5 RENAME TO chat_threads");
+                }
+                st.execute("COMMIT");
+            } catch (SQLException e) {
+                st.execute("ROLLBACK");
+                throw e;
+            }
+        }
+    }
+
+    private static boolean hasTopic(Connection c) throws SQLException {
+        try (Statement st = c.createStatement(); ResultSet r = st.executeQuery("PRAGMA table_info(chat_threads)")) {
+            while (r.next()) if ("topic".equals(r.getString("name"))) return true;
+        }
+        return false;
+    }
+
+    /** A thread's topic as stored: one line, trimmed, at most 80 characters ('' = the project's main thread). */
+    static String topic(String t) {
+        if (t == null) return "";
+        t = t.strip().replaceAll("\\s+", " ");
+        return t.length() > 80 ? t.substring(0, 80).strip() : t;
+    }
+
     static String now() {
         return OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.SECONDS).toString();
     }
 
-    synchronized long thread(String project, String root) throws SQLException {
+    synchronized long thread(String project, String topic, String root) throws SQLException {
         try (PreparedStatement p = c.prepareStatement(
-                "INSERT INTO chat_threads(project,root,created_at,updated_at) VALUES(?,?,?,?) "
-                + "ON CONFLICT(project) DO UPDATE SET root=excluded.root")) {
+                "INSERT INTO chat_threads(project,topic,root,created_at,updated_at) VALUES(?,?,?,?,?) "
+                + "ON CONFLICT(project,topic) DO UPDATE SET root=excluded.root")) {
             p.setString(1, project);
-            p.setString(2, root);
-            p.setString(3, now());
+            p.setString(2, topic);
+            p.setString(3, root);
             p.setString(4, now());
+            p.setString(5, now());
             p.executeUpdate();
         }
-        try (PreparedStatement p = c.prepareStatement("SELECT id FROM chat_threads WHERE project=?")) {
+        try (PreparedStatement p = c.prepareStatement("SELECT id FROM chat_threads WHERE project=? AND topic=?")) {
             p.setString(1, project);
+            p.setString(2, topic);
             try (ResultSet r = p.executeQuery()) {
                 r.next();
                 return r.getLong(1);
@@ -235,9 +281,11 @@ final class ChatStore implements AutoCloseable {
     synchronized List<ChatEngine.ThreadInfo> threads() throws SQLException {
         List<ChatEngine.ThreadInfo> out = new ArrayList<>();
         try (Statement st = c.createStatement(); ResultSet r = st.executeQuery(
-                "SELECT t.project,t.root,t.updated_at,(SELECT count(*) FROM chat_messages m WHERE m.thread_id=t.id) "
-                + "FROM chat_threads t ORDER BY t.updated_at DESC")) {
-            while (r.next()) out.add(new ChatEngine.ThreadInfo(r.getString(1), r.getString(2), r.getString(3), r.getInt(4)));
+                "SELECT t.id,t.project,t.topic,t.root,t.updated_at,(SELECT count(*) FROM chat_messages m WHERE m.thread_id=t.id) "
+                + "FROM chat_threads t ORDER BY t.updated_at DESC, t.id DESC")) {
+            while (r.next())
+                out.add(new ChatEngine.ThreadInfo(r.getLong(1), r.getString(2), r.getString(3), r.getString(4), r.getString(5),
+                    r.getInt(6)));
         }
         return out;
     }

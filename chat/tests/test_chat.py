@@ -451,15 +451,60 @@ class ChatTest(unittest.TestCase):
                              "JOIN chat_messages m ON m.thread_id=c.thread_id AND m.seq=c.seq"))
         self.assertEqual(rows, {"claude": 1, "codex": 1})
 
+    def test_threads_by_topic_have_their_own_sessions(self):
+        """--thread: another thread of the same project, with its own agent sessions and history."""
+        self.chat("@claude propune o soluție pentru cache")
+        out = self.chat("@claude ce știi până acum?", cmd=["java", "-jar", str(CHAT_JAR), "--thread", "  ui   nou "])
+        self.assertIn("fir „ui nou”", out)
+        threads = self.sql("SELECT id, topic FROM chat_threads ORDER BY id")
+        self.assertEqual([t for _, t in threads], ["", "ui nou"])
+        main, ui = (i for i, _ in threads)
+        self.assertEqual(self.sql("SELECT thread_id, seq, author FROM chat_messages ORDER BY thread_id, seq"),
+                         [(main, 1, "user"), (main, 2, "claude"), (ui, 1, "user"), (ui, 2, "claude")])
+        # A fresh Claude session, without the main thread's messages as history.
+        last = self.calls()[-1]
+        self.assertNotIn("--resume", last["argv"])
+        self.assertNotIn("propune o soluție pentru cache", last["stdin"])
+        # Each thread keeps its own session: back on the main one, Claude resumes the first.
+        sessions = dict(self.sql("SELECT thread_id, session_id FROM chat_agent_state WHERE agent='claude'"))
+        self.assertNotEqual(sessions[main], sessions[ui])
+        self.chat("@claude și pe firul principal")
+        self.assertEqual(self.calls()[-1]["argv"][-2:], ["--resume", sessions[main]])
+        self.assertEqual(self.sql("SELECT count(*) FROM chat_messages WHERE thread_id=?", ui), [(2,)])
+
+    def test_old_thread_table_gets_topics_keeping_ids(self):
+        """A v4 database (one thread per project, project UNIQUE): rebuilt in place, ids and messages kept."""
+        self.chat("@claude salut")
+        with closing(sqlite3.connect(self.db)) as c:
+            c.executescript("""
+                ALTER TABLE chat_threads RENAME TO t_old;
+                CREATE TABLE chat_threads(id INTEGER PRIMARY KEY, project TEXT NOT NULL UNIQUE, root TEXT NOT NULL,
+                  created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                INSERT INTO chat_threads SELECT id, project, root, created_at, updated_at FROM t_old;
+                DROP TABLE t_old;
+                INSERT INTO chat_threads(id, project, root, created_at, updated_at) VALUES(7, 'altul', '/x', 'a', 'b');
+                UPDATE meta SET value='4' WHERE key='chat_schema_version';""")
+        before = self.sql("SELECT id, project, root, created_at, updated_at FROM chat_threads ORDER BY id")
+        messages = self.sql("SELECT * FROM chat_messages ORDER BY id")
+        r = subprocess.run(["java", "-jar", str(CHAT_JAR), "--migrate"], env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.sql("SELECT id, project, root, created_at, updated_at FROM chat_threads ORDER BY id"), before)
+        self.assertEqual({t for (t,) in self.sql("SELECT topic FROM chat_threads")}, {""})
+        self.assertEqual(self.sql("SELECT * FROM chat_messages ORDER BY id"), messages)
+        self.chat("@claude din nou")   # the same thread goes on
+        self.assertEqual(self.sql("SELECT count(*), max(thread_id) FROM chat_messages"), [(4, before[0][0])])
+        self.chat("@claude alt fir", cmd=["java", "-jar", str(CHAT_JAR), "--thread", "cache"])
+        self.assertEqual(self.sql("SELECT count(*) FROM chat_threads"), [(3,)])
+
     def test_migration_is_repeatable(self):
         for _ in range(2):
             r = subprocess.run(["java", "-jar", str(CHAT_JAR), "--migrate"], env=self.env,
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("chat schema v4 ok", r.stdout)
+            self.assertIn("chat schema v5 ok", r.stdout)
         tables = {r[0] for r in self.sql("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertTrue({"chat_threads", "chat_messages", "chat_agent_state", "chat_agent_usage", "chat_steps", "chat_changes", "sessions", "messages"} <= tables)
-        self.assertEqual(self.sql("SELECT value FROM meta WHERE key='chat_schema_version'"), [("4",)])
+        self.assertEqual(self.sql("SELECT value FROM meta WHERE key='chat_schema_version'"), [("5",)])
 
 
 if __name__ == "__main__":

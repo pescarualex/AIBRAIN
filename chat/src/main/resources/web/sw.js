@@ -11,19 +11,21 @@ self.addEventListener('push', (e) => {
     renotify: true,
     icon: '/icon-192.png',
     badge: '/icon-192.png',
-    data: { root: d.root || null },
+    data: { root: d.root || null, topic: d.topic || '' },
   }));
 });
 
 // A tap: back to the open app (switched to the notification's project), or open it.
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
-  const root = e.notification.data && e.notification.data.root;
+  const data = e.notification.data || {};
+  const root = data.root;
+  const key = root && (data.topic ? root + '\n' + data.topic : root);
   e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
     for (const c of list) {
-      if (root) c.postMessage({ open: root });
+      if (key) c.postMessage({ open: key });
       if ('focus' in c) return c.focus();
     }
-    return self.clients.openWindow(root ? '/?root=' + encodeURIComponent(root) : '/');
+    return self.clients.openWindow(root ? '/?root=' + encodeURIComponent(root) + '&topic=' + encodeURIComponent(data.topic || '') : '/');
   }));
 });

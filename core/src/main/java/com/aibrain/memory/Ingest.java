@@ -154,7 +154,9 @@ final class Ingest {
                 try (ResultSet r = p.executeQuery()) {
                     while (r.next()) {
                         Row row = new Row(r.getInt(1), r.getString(2), r.getString(3), r.getString(4), r.getString(5), r.getString(6));
-                        if (row.author().equals("system")) {   // "/new": the next stretch starts
+                        if (row.author().equals("system") && "revert".equals(row.recipients())) {
+                            continue;   // "changes undone" line: same session, nothing to index
+                        } else if (row.author().equals("system")) {   // "/new": the next stretch starts
                             current = new ArrayList<>();
                             stretches.add(current);
                         } else {

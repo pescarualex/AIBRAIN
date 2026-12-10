@@ -106,7 +106,14 @@ public final class ChatEngine implements AutoCloseable {
                              long sessionOutput, double sessionCost, String updatedAt) {}
 
     /** A project thread, for pickers. */
-    public record ThreadInfo(String project, String root, String updatedAt, int messages) {}
+    /** A thread: a project's main one (topic '') or one of its topics. */
+    public record ThreadInfo(long id, String project, String topic, String root, String updatedAt, int messages) {
+        /** "Simbo" or "Simbo · cache". */
+        public String label() {
+            Path name = Path.of(root).getFileName();
+            return (name == null ? root : name.toString()) + (topic.isEmpty() ? "" : " · " + topic);
+        }
+    }
 
     /**
      * Told about every answer of every thread in this process (desktop tab or web server), after it
@@ -149,20 +156,37 @@ public final class ChatEngine implements AutoCloseable {
     private final String project;
     private final Path root;
 
-    private ChatEngine(ChatStore store, long thread, String project, Path root) {
+    private ChatEngine(ChatStore store, long thread, String project, String topic, Path root) {
         this.store = store;
         this.thread = thread;
         this.project = project;
+        this.topic = topic;
         this.root = root;
     }
 
+    private final String topic;
+
+    /** '' for the project's main thread. */
+    public String topic() { return topic; }
+
+    public long threadId() { return thread; }
+
     /** Open the thread of the project (git work tree) that contains {@code dir}. */
     public static ChatEngine open(Path dir) throws Exception {
+        return open(dir, "");
+    }
+
+    /**
+     * The thread of the project around {@code dir} on {@code topic} ('' = the main one), created
+     * when missing. Each thread has its own agent sessions and history; the project memory is shared.
+     */
+    public static ChatEngine open(Path dir, String topic) throws Exception {
         Path root = projectRoot(dir);
         String project = ChatBridge.projectKey(root.toString());
+        String t = ChatStore.topic(topic);
         ChatStore store = new ChatStore(ChatBridge.open());
         try {
-            return new ChatEngine(store, store.thread(project, root.toString()), project, root);
+            return new ChatEngine(store, store.thread(project, t, root.toString()), project, t, root);
         } catch (Exception e) {
             store.close();
             throw e;

@@ -118,7 +118,7 @@ final class WebPush {
     }
 
     /** Send to every subscribed browser, in the background; gone subscriptions are dropped. */
-    void notifyAll(String title, String body, String tag, String root) {
+    void notifyAll(String title, String body, String tag, String root, String topic) {
         List<Subscription> now;
         synchronized (this) { now = new ArrayList<>(subs); }
         if (now.isEmpty()) return;
@@ -127,6 +127,7 @@ final class WebPush {
         o.put("body", body);
         o.put("tag", tag);
         if (root != null) o.put("root", root);
+        if (topic != null && !topic.isEmpty()) o.put("topic", topic);
         byte[] payload = o.toString().getBytes(StandardCharsets.UTF_8);
         Thread t = new Thread(() -> {
             for (Subscription s : now) {

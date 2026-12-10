@@ -78,6 +78,21 @@ class RealDatabaseCopyTest(unittest.TestCase):
             return [c.execute(f"SELECT * FROM {t} ORDER BY 1,2").fetchall()
                     for t in ("chat_threads", "chat_messages", "chat_agent_state", "chat_agent_usage")]
 
+    def test_thread_topics_migration_keeps_real_threads(self):
+        """The real threads (one per project until v5) keep their ids and messages; topic ''."""
+        with closing(sqlite3.connect(self.db)) as c:
+            if not c.execute("SELECT 1 FROM sqlite_master WHERE name='chat_threads'").fetchone():
+                self.skipTest("no chat in this database")
+            threads = c.execute("SELECT id, project, root, created_at FROM chat_threads ORDER BY id").fetchall()
+            messages = c.execute("SELECT thread_id, count(*), max(seq) FROM chat_messages GROUP BY thread_id ORDER BY 1").fetchall()
+        self.run_jar(CHAT_JAR, "--migrate")
+        with closing(sqlite3.connect(self.db)) as c:
+            self.assertEqual(c.execute("SELECT id, project, root, created_at FROM chat_threads ORDER BY id").fetchall(), threads)
+            self.assertEqual({t for (t,) in c.execute("SELECT topic FROM chat_threads")}, {""} if threads else set())
+            self.assertEqual(c.execute("SELECT thread_id, count(*), max(seq) FROM chat_messages GROUP BY thread_id ORDER BY 1").fetchall(),
+                             messages)
+        print(f"\nthreads kept through v5: {len(threads)}")
+
     def test_migration_on_already_migrated_db_keeps_chat_data(self):
         self.run_jar(CHAT_JAR, "--migrate")
         before = self.chat_rows()
@@ -96,7 +111,7 @@ class RealDatabaseCopyTest(unittest.TestCase):
             core_tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master")}
             counts = {t: c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("sessions", "messages", "segments", "memories")}
         for _ in range(2):
-            self.assertIn("chat schema v4 ok", self.run_jar(CHAT_JAR, "--migrate"))
+            self.assertIn("chat schema v5 ok", self.run_jar(CHAT_JAR, "--migrate"))
         with closing(sqlite3.connect(self.db)) as c:
             names = {r[0] for r in c.execute("SELECT name FROM sqlite_master")}
             added = names - core_tables

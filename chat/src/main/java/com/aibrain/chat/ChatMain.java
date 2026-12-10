@@ -38,7 +38,7 @@ public final class ChatMain {
         Path dir = Path.of("").toAbsolutePath();
         boolean migrateOnly = false, newSessions = false, serve = false, newToken = false, https = false;
         Integer historyOnly = null;
-        String bind = null, publicUrl = null;
+        String bind = null, publicUrl = null, topic = "";
         int port = ChatServer.DEFAULT_PORT;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -52,6 +52,13 @@ public final class ChatMain {
                         System.err.println("Nu există directorul proiectului: " + dir);
                         System.exit(2);
                     }
+                }
+                case "--thread", "--topic" -> {
+                    if (i + 1 == args.length || args[i + 1].isBlank()) {
+                        System.err.println("Lipsește subiectul după " + args[i] + "\n" + USAGE);
+                        System.exit(2);
+                    }
+                    topic = args[++i];
                 }
                 case "--migrate" -> migrateOnly = true;
                 case "--serve" -> serve = true;
@@ -107,7 +114,7 @@ public final class ChatMain {
             out.println("chat schema v" + ChatStore.SCHEMA_VERSION + " ok: " + db);
             return;
         }
-        try (ChatEngine engine = ChatEngine.open(dir)) {
+        try (ChatEngine engine = ChatEngine.open(dir, topic)) {
             ChatMain chat = new ChatMain(engine, out);
             if (historyOnly != null) {
                 chat.printHistory(historyOnly);
@@ -118,11 +125,12 @@ public final class ChatMain {
     }
 
     static final String USAGE = """
-        dual-cli [--project PATH] [--new] [--history N] [--migrate]
+        dual-cli [--project PATH] [--thread SUBIECT] [--new] [--history N] [--migrate]
         dual-cli --serve [--https] [--bind tailscale|lan|ADRESĂ] [--port N] [--url URL] [--new-token]
 
           Pornește chatul pentru proiectul (repo-ul git) din directorul curent,
-          sau din PATH cu --project.
+          sau din PATH cu --project. --thread SUBIECT: alt fir al proiectului, cu sesiunile
+          și istoricul lui (creat dacă nu există); fără el, firul principal.
           @claude <mesaj>   răspunde doar Claude Code
           @codex <mesaj>    răspunde doar Codex
           @both <mesaj>     răspund amândoi, în paralel, din același istoric
@@ -141,7 +149,8 @@ public final class ChatMain {
 
     void loop(boolean startNew, BufferedReader in) throws Exception {
         int count = engine.count();
-        out.println("AIBRAIN chat · " + engine.root().getFileName() + " (" + engine.project() + ") · "
+        out.println("AIBRAIN chat · " + engine.root().getFileName()
+            + (engine.topic().isEmpty() ? "" : " · fir „" + engine.topic() + "”") + " (" + engine.project() + ") · "
             + count + " mesaje · /help");
         if (count > 0) printHistory(6);
         if (startNew) newSessions();

@@ -468,6 +468,34 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.get_json("/api/push")["key"], before)
         self.assertEqual(self.get_json("/api/push")["count"], 1)
 
+    def test_threads_by_topic(self):
+        """The picker lists every thread; a new topic of a known project; messages stay in their thread."""
+        self.chat("@claude salut")
+        self.serve()
+        self.login()
+        root = str(self.proj)
+        threads = self.get_json("/api/threads")
+        self.assertEqual([(t["root"], t["topic"], t["name"]) for t in threads], [(root, "", self.proj.name)])
+        status, body = self.post_json("/api/topic", {"root": root, "topic": " cache  nou "})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["topic"], "cache nou")
+        status, body = self.post_json("/api/send", {"root": root, "topic": "cache nou", "text": "@claude pe alt fir"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["seq"], 1)
+        self.wait_idle(root, 0)
+        names = [t["name"] for t in self.get_json("/api/threads")]
+        self.assertEqual(names, [f"{self.proj.name} · cache nou", self.proj.name])   # most recent first
+        r = self.get_json(f"/api/thread?root={root}&topic=cache%20nou")
+        self.assertEqual(r["count"], 2)
+        self.assertEqual(self.get_json(f"/api/thread?root={root}")["count"], 2)
+        # Unknown topic or project: refused; a topic needs a project that already has a thread.
+        status, _, _ = self.req(f"/api/thread?root={root}&topic=altul")
+        self.assertEqual(status, 404)
+        status, _ = self.post_json("/api/topic", {"root": str(self.tmp), "topic": "x"})
+        self.assertEqual(status, 404)
+        status, _ = self.post_json("/api/topic", {"root": root, "topic": "   "})
+        self.assertEqual(status, 400)
+
     def test_stop_and_new(self):
         self.chat("@claude salut")
         self.serve(MOCK_DELAY_CLAUDE="40")
