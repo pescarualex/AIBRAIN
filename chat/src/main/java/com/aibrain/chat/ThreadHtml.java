@@ -79,7 +79,92 @@ public final class ThreadHtml {
                              : "<div class=\"error\">Eroare: " + escape(e.text()) + "</div>";
         return "<div class=\"msg reply " + agent + "\" id=\"m" + e.seq() + "\">" + avatar(agent)
             + "<div class=\"body\"><div class=\"head\"><span class=\"name\">" + name(agent) + "</span><span class=\"meta\">"
-            + escape(meta) + "</span></div>" + done(e.steps()) + body + "</div></div>";
+            + escape(meta) + "</span></div>" + done(e.steps()) + body + actions(e, agent) + "</div></div>";
+    }
+
+    /** Under an answer: its changes in the project (opens the diff) and a review by the other agent. */
+    static String actions(Entry e, String agent) {
+        ChatEngine.Changes ch = e.changes();
+        if (ch == null && !e.ok()) return "";
+        StringBuilder b = new StringBuilder("<div class=\"acts\">");
+        if (ch != null) {
+            String label = "Modificări: " + ch.files() + (ch.files() == 1 ? " fișier" : " fișiere")
+                + " · +" + ch.added() + " −" + ch.removed() + (ch.reverted() ? " · anulate" : "");
+            b.append("<button class=\"act diff-btn").append(ch.reverted() ? " reverted" : "").append("\" data-seq=\"")
+             .append(e.seq()).append("\"").append(ch.overlap()
+                 ? " title=\"Celălalt agent a lucrat în același timp: diff-ul poate include și modificările lui.\"" : "")
+             .append(">").append(escape(label)).append(ch.overlap() ? " ⚠" : "").append("</button>");
+        }
+        if (e.ok()) {
+            String other = agent.equals("claude") ? "codex" : "claude";
+            b.append("<button class=\"act review-btn\" data-text=\"").append(escape(reviewText(e, agent, other)))
+             .append("\">Cere review lui ").append(name(other)).append("</button>");
+        }
+        return b.append("</div>").toString();
+    }
+
+    /** The message that asks the other agent to review an answer (and its changes, by git trees). */
+    static String reviewText(Entry e, String agent, String other) {
+        StringBuilder t = new StringBuilder("@" + other + " Fă review la răspunsul #" + e.seq() + " al lui " + name(agent)
+            + " (la mesajul #" + e.replyTo() + ").");
+        ChatEngine.Changes ch = e.changes();
+        if (ch != null && !ch.reverted()) {
+            // 12 characters name a git tree unambiguously in practice, and keep the message readable.
+            t.append(" Verifică și modificările lui din proiect: `git diff ").append(ch.before(), 0, Math.min(12, ch.before().length()))
+             .append(' ').append(ch.after(), 0, Math.min(12, ch.after().length()))
+             .append("` (").append(ch.files()).append(ch.files() == 1 ? " fișier" : " fișiere").append(", +").append(ch.added())
+             .append(" −").append(ch.removed()).append(").");
+            if (ch.overlap()) t.append(" Ați lucrat în paralel, deci diff-ul poate include și modificări de-ale tale.");
+        }
+        t.append(" Spune ce e greșit, riscant sau lipsește; nu modifica fișierele.");
+        return t.toString();
+    }
+
+    /** Shown lines of a diff before the files start folded. */
+    static final int DIFF_OPEN_LINES = 600;
+
+    /**
+     * A turn's unified diff as HTML: one foldable block per file, added and removed lines colored,
+     * and the button that undoes the turn's changes (not when already undone).
+     */
+    public static String diff(int seq, String unified, ChatEngine.Changes ch) {
+        StringBuilder b = new StringBuilder("<div class=\"diff-box\" id=\"d-" + seq + "\"><div class=\"diff-head\">");
+        if (ch != null && ch.overlap())
+            b.append("<span class=\"warn\">⚠ Celălalt agent a lucrat în același timp: pot apărea și modificările lui.</span>");
+        if (ch != null && !ch.reverted())
+            b.append("<button class=\"act revert-btn\" data-seq=\"").append(seq).append("\">Anulează modificările</button>");
+        else if (ch != null) b.append("<span class=\"dim\">Modificările acestui tur au fost anulate.</span>");
+        b.append("</div>");
+        List<String[]> files = new ArrayList<>();   // {name, lines}
+        String name = null;
+        StringBuilder lines = null;
+        int total = 0;
+        for (String l : unified.split("\n", -1)) {
+            if (l.startsWith("diff --git ")) {
+                if (name != null) files.add(new String[]{name, lines.toString()});
+                String[] parts = l.substring(11).split(" b/", 2);
+                name = parts.length == 2 ? parts[1] : l.substring(11);
+                lines = new StringBuilder();
+                continue;
+            }
+            if (lines == null || l.isEmpty()) continue;   // unified diff lines are never empty: only the end
+            if (l.startsWith("index ") || l.startsWith("--- ") || l.startsWith("+++ ")) continue;
+            String cls = l.startsWith("@@") ? "h" : l.startsWith("+") ? "a" : l.startsWith("-") ? "d"
+                : l.startsWith("new file") || l.startsWith("deleted file") || l.startsWith("Binary") || l.startsWith("old mode")
+                  || l.startsWith("new mode") || l.startsWith("similarity") || l.startsWith("…") ? "m" : "c";
+            lines.append("<span class=\"").append(cls).append("\">").append(escape(l)).append("</span>");
+            total++;
+        }
+        if (name != null) files.add(new String[]{name, lines.toString()});
+        if (files.isEmpty()) b.append("<div class=\"dim\">Nicio diferență de afișat.</div>");
+        for (String[] f : files) {
+            int add = count(f[1], "<span class=\"a\">"), del = count(f[1], "<span class=\"d\">");
+            b.append("<details class=\"dfile\"").append(total <= DIFF_OPEN_LINES ? " open" : "").append("><summary><span class=\"fn\">")
+             .append(escape(f[0])).append("</span><span class=\"dn\"><span class=\"pa\">+").append(add)
+             .append("</span> <span class=\"pd\">−").append(del).append("</span></span></summary><pre class=\"dlines\">")
+             .append(f[1]).append("</pre></details>");
+        }
+        return b.append("</div>").toString();
     }
 
     /** The agents a user message went to, in column order (Claude left, Codex right). */
@@ -118,6 +203,12 @@ public final class ThreadHtml {
             b.append(html);
         }
         return b.toString();
+    }
+
+    private static int count(String s, String part) {
+        int n = 0;
+        for (int i = s.indexOf(part); i >= 0; i = s.indexOf(part, i + part.length())) n++;
+        return n;
     }
 
     /** Kind of a step, as shown in front of it. */
@@ -261,6 +352,26 @@ public final class ThreadHtml {
         .steps-done[open] .steps { max-height:340px; overflow:auto; margin:6px 0 10px; padding:8px 12px;
                                   background:var(--code); border:1px solid var(--line); border-radius:10px; }
         .steps-done[open] .steps li { white-space:normal; overflow-wrap:anywhere; }
+        .acts { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+        .act { font:13px "Adwaita Sans","Noto Sans",sans-serif; color:#B4BAC6; background:#161A22; border:1px solid var(--line2);
+               border-radius:8px; padding:4px 10px; cursor:pointer; }
+        .act:hover { color:#fff; background:#1E2330; }
+        .act.diff-btn { color:#9FC79A; } .act.diff-btn.reverted { color:var(--dim); text-decoration:line-through; }
+        .act.revert-btn { color:#FFB4B4; border-color:#5A2E2E; }
+        .diff-box { margin-top:10px; border:1px solid var(--line); border-radius:10px; background:var(--code); overflow:hidden; }
+        .diff-head { display:flex; flex-wrap:wrap; align-items:center; gap:10px; justify-content:flex-end; padding:8px 10px;
+                     border-bottom:1px solid var(--line); font-size:13px; }
+        .diff-head .warn { color:var(--accent); margin-right:auto; } .diff-head .dim, .diff-box > .dim { color:var(--dim); }
+        .diff-box > .dim { padding:10px; font-size:13px; }
+        .dfile + .dfile { border-top:1px solid var(--line); }
+        .dfile summary { display:flex; gap:12px; justify-content:space-between; padding:7px 12px; cursor:pointer;
+                         font:13px/1.5 "JetBrains Mono","Fira Code","DejaVu Sans Mono",monospace; color:#D6D9E0; }
+        .dfile .fn { overflow-wrap:anywhere; } .dfile .dn { white-space:nowrap; }
+        .pa { color:#7BD88F; } .pd { color:#FF8A8A; }
+        .dlines { margin:0; padding:6px 0 10px; overflow-x:auto; font:12.5px/1.5 "JetBrains Mono","Fira Code","DejaVu Sans Mono",monospace; }
+        .dlines span { display:block; padding:0 12px; white-space:pre; min-width:max-content; }
+        .dlines .a { background:#16301E; color:#B6F0C2; } .dlines .d { background:#3A1C1F; color:#FFC2C2; }
+        .dlines .h { color:#8DB2F7; background:#161C2C; } .dlines .m { color:var(--dim); font-style:italic; } .dlines .c { color:#AEB4C0; }
         ::selection { background:#3A4A6A; color:#fff; }
         """;
 

@@ -27,6 +27,11 @@ final class ChatHtml {
     /** Entries with each answer under its question (side by side for @both on a wide window). */
     static String thread(java.util.List<Entry> entries) { return ThreadHtml.thread(entries); }
 
+    /** A turn's diff as HTML (files, colored lines, the undo button). */
+    static String diff(int seq, String unified, com.aibrain.chat.ChatEngine.Changes ch) {
+        return ThreadHtml.diff(seq, unified, ch);
+    }
+
     /** A JavaScript string literal. */
     static String js(String s) {
         StringBuilder b = new StringBuilder("'");
@@ -53,7 +58,7 @@ final class ChatHtml {
         """ + ThreadHtml.SCRIPT + """
         function decorate(root) {
           root.querySelectorAll('pre').forEach(function (pre) {
-            if (pre.parentNode.className === 'code') return;
+            if (pre.parentNode.className === 'code' || pre.className === 'dlines') return;
             var code = pre.querySelector('code'), lang = '';
             if (code) { var m = /language-(\\S+)/.exec(code.className); if (m) lang = m[1]; }
             var box = document.createElement('div'); box.className = 'code';
@@ -111,8 +116,24 @@ final class ChatHtml {
         function clearLog(html) { var log = document.getElementById('log'); log.innerHTML = html || ''; decorate(log); repaint(); }
         document.addEventListener('click', function (e) {
           var a = e.target.closest ? e.target.closest('a') : null;
-          if (a) { e.preventDefault(); if (window.app && a.href) app.open(a.href); }
+          if (a) { e.preventDefault(); if (window.app && a.href) app.open(a.href); return; }
+          // Under an answer: its changes (diff, undo) and a review by the other agent (ChatPane.Bridge).
+          var b = e.target.closest ? e.target.closest('button.act') : null;
+          if (!b || !window.app) return;
+          var log = document.getElementById('log');
+          if (b.classList.contains('review-btn')) app.review(b.getAttribute('data-text'));
+          else if (b.classList.contains('diff-btn')) {
+            if (AIBRAIN.diffOpen(log, b.getAttribute('data-seq'))) { AIBRAIN.toggleDiff(log, b.getAttribute('data-seq')); repaint(); }
+            else app.diff(b.getAttribute('data-seq'));
+          }
+          else if (b.classList.contains('revert-btn')) app.revert(b.getAttribute('data-seq'));
         });
+        function showDiff(seq, html) {
+          var log = document.getElementById('log');
+          if (!AIBRAIN.diffOpen(log, seq)) AIBRAIN.toggleDiff(log, seq, html, decorate);
+          repaint();
+        }
+        function reverted(seq) { AIBRAIN.markReverted(document.getElementById('log'), seq); repaint(); }
         </script></body></html>""";
 
     private ChatHtml() {}

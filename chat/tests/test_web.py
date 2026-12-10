@@ -340,6 +340,47 @@ class WebTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("placeEntry", js)
 
+    def test_turn_diff_review_and_revert(self):
+        """An answer shows its changes; the diff opens; undo restores the files and tells the agents."""
+        import subprocess
+        def git(*args):
+            r = subprocess.run(["git", *args], cwd=self.proj, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout
+        shutil.rmtree(self.proj / ".git")
+        git("init", "-q"); git("config", "user.email", "t@example.com"); git("config", "user.name", "t")
+        (self.proj / "README.md").write_text("proiect\n")
+        git("add", "-A"); git("commit", "-qm", "start")
+        self.chat("@claude salut")
+        self.serve(MOCK_EDIT_CLAUDE="README.md")
+        self.login()
+        root = str(self.proj)
+        status, body = self.post_json("/api/send", {"root": root, "text": "@claude scrie în README"})
+        self.assertEqual(status, 200, body)
+        seq = body["seq"]
+        entries = self.wait_idle(root, seq)
+        reply = next(e for e in entries if e.get("replyTo") == seq)
+        self.assertIn("Modificări: 1 fișier · +1 −0", reply["html"])
+        self.assertIn("Cere review lui Codex", reply["html"])
+        self.assertIn("git diff ", reply["html"])
+        d = self.get_json(f"/api/diff?root={root}&seq={reply['seq']}")
+        self.assertIn("README.md", d["html"])
+        self.assertIn("+claude: scrie în README", d["html"])
+        self.assertIn("revert-btn", d["html"])
+        self.assertIn("claude: scrie în README", (self.proj / "README.md").read_text())
+        status, body = self.post_json("/api/revert", {"root": root, "seq": reply["seq"]})
+        self.assertEqual(status, 200, body)
+        self.assertEqual((self.proj / "README.md").read_text(), "proiect\n")
+        status, body = self.post_json("/api/revert", {"root": root, "seq": reply["seq"]})
+        self.assertEqual(status, 409)
+        self.assertIn("deja anulate", body["error"])
+        # The agents learn about it with the next message.
+        status, body = self.post_json("/api/send", {"root": root, "text": "@claude continuă"})
+        self.assertEqual(status, 200, body)
+        self.wait_idle(root, body["seq"])
+        last = [json.loads(l) for l in self.log.read_text().splitlines()][-1]
+        self.assertIn("Utilizatorul a anulat modificările", last["stdin"])
+
     def test_stop_and_new(self):
         self.chat("@claude salut")
         self.serve(MOCK_DELAY_CLAUDE="40")

@@ -38,9 +38,13 @@ public final class ChatEngine implements AutoCloseable {
      * the agent did for this answer (tools, commands), oldest first; empty for other lines.
      */
     public record Entry(int seq, String author, String recipients, Integer replyTo, boolean ok, String text, String note,
-                        List<Step> steps) {
+                        List<Step> steps, Changes changes) {
         public Entry(int seq, String author, String recipients, Integer replyTo, boolean ok, String text, String note) {
-            this(seq, author, recipients, replyTo, ok, text, note, List.of());
+            this(seq, author, recipients, replyTo, ok, text, note, List.of(), null);
+        }
+        public Entry(int seq, String author, String recipients, Integer replyTo, boolean ok, String text, String note,
+                     List<Step> steps) {
+            this(seq, author, recipients, replyTo, ok, text, note, steps, null);
         }
         public boolean isUser() { return author.equals("user"); }
         public boolean isSystem() { return author.equals(ChatStore.SYSTEM); }
@@ -52,6 +56,12 @@ public final class ChatEngine implements AutoCloseable {
      * think, note or tool; text: its object (a path, a command, a short thought), already shortened.
      */
     public record Step(String kind, String text) {}
+
+    /**
+     * What a turn changed in the project: git trees before and after it, and the diff's size.
+     * {@code overlap}: another agent worked at the same time, so the diff may include its changes too.
+     */
+    public record Changes(String before, String after, int files, int added, int removed, boolean overlap, boolean reverted) {}
 
     /** An agent working on #seq right now, with the steps so far. */
     public record Live(String agent, int seq, long elapsedMs, List<Step> steps) {}
@@ -171,6 +181,12 @@ public final class ChatEngine implements AutoCloseable {
 
     public List<Entry> after(int seq) throws Exception { return entries(store.range(thread, seq, Integer.MAX_VALUE)); }
 
+    /** Entry #seq, or null. */
+    public Entry entry(int seq) throws Exception {
+        List<Entry> l = entries(store.range(thread, seq - 1, seq + 1));   // range is exclusive at both ends
+        return l.isEmpty() ? null : l.get(0);
+    }
+
     /** Up to {@code n} entries older than {@code seq}, oldest first. */
     public List<Entry> before(int seq, int n) throws Exception {
         return entries(store.range(thread, Math.max(0, seq - n - 1), seq));
@@ -179,11 +195,15 @@ public final class ChatEngine implements AutoCloseable {
     private List<Entry> entries(List<Message> msgs) throws Exception {
         List<Entry> out = new ArrayList<>();
         if (msgs.isEmpty()) return out;
-        Map<Integer, List<Step>> steps = store.steps(thread, msgs.get(0).seq() - 1, msgs.get(msgs.size() - 1).seq());
+        int from = msgs.get(0).seq() - 1, to = msgs.get(msgs.size() - 1).seq();
+        Map<Integer, List<Step>> steps = store.steps(thread, from, to);
+        Map<Integer, Changes> changes = store.changes(thread, from, to);
         for (Message m : msgs) {
             Entry e = entry(m, null);
-            List<Step> s = steps.get(m.seq());
-            out.add(s == null ? e : new Entry(e.seq(), e.author(), e.recipients(), e.replyTo(), e.ok(), e.text(), null, s));
+            List<Step> s = steps.getOrDefault(m.seq(), List.of());
+            Changes ch = changes.get(m.seq());
+            out.add(s.isEmpty() && ch == null ? e
+                : new Entry(e.seq(), e.author(), e.recipients(), e.replyTo(), e.ok(), e.text(), null, s, ch));
         }
         return out;
     }
@@ -241,6 +261,8 @@ public final class ChatEngine implements AutoCloseable {
     /** A turn in progress: its message (0 until stored), start time and steps so far. */
     private static final class Run {
         volatile int seq;
+        /** Another agent of the thread worked at the same time (its changes may show in this turn's diff). */
+        volatile boolean overlap;
         final long start = System.currentTimeMillis();
         final List<Step> steps = new ArrayList<>();
         int dropped;
@@ -273,7 +295,13 @@ public final class ChatEngine implements AutoCloseable {
         Map<String, Run> working = WORKING.computeIfAbsent(thread, k -> new HashMap<>());
         String why = busyMessage(working.keySet(), agents);
         if (why != null) throw new BusyException(why);
-        for (String a : agents) working.put(a, new Run());
+        boolean together = !working.isEmpty() || agents.size() > 1;
+        if (together) for (Run r : working.values()) r.overlap = true;
+        for (String a : agents) {
+            Run r = new Run();
+            r.overlap = together;
+            working.put(a, r);
+        }
     }
 
     private static synchronized void release(long thread, String agent) {
@@ -409,6 +437,7 @@ public final class ChatEngine implements AutoCloseable {
         Run live = run(thread, name);
         Run steps = live != null ? live : new Run();
         Consumer<Step> onStep = steps::add;
+        String before = TurnGit.snapshot(root);
         try {
             r = agent.run(state.sessionId(), built.text(), root, sid -> exclude(name, sid), onStep);
             if (!r.ok() && r.sessionMissing()) {
@@ -422,10 +451,12 @@ public final class ChatEngine implements AutoCloseable {
             r = new Result(false, null, null, String.valueOf(e.getMessage()), false);
         }
         List<Step> done = steps.finished(r.ok() ? r.text() : null);
+        Changes changes = changes(before, steps.overlap);
         try {
             if (r.ok()) {
                 int reply = store.append(thread, name, "user", seq, "ok", r.text(), r.sessionId());
                 saveSteps(reply, done);
+                saveChanges(reply, changes);
                 // Advance only after a successful turn: the session now holds everything up to #seq.
                 store.saveState(thread, name, r.sessionId(), seq);
                 if (r.usage() != null) {
@@ -435,16 +466,72 @@ public final class ChatEngine implements AutoCloseable {
                         System.err.println("aibrain-chat: consumul nu a fost salvat: " + e.getMessage());
                     }
                 }
-                return new Entry(reply, name, "user", seq, true, r.text(), note, done);
+                return new Entry(reply, name, "user", seq, true, r.text(), note, done, changes);
             }
             int reply = store.append(thread, name, "user", seq, "error", r.error(), r.sessionId());
             saveSteps(reply, done);
-            return new Entry(reply, name, "user", seq, false, r.error(), note, done);
+            saveChanges(reply, changes);
+            return new Entry(reply, name, "user", seq, false, r.error(), note, done, changes);
         } catch (Exception e) {
             return new Entry(0, name, "user", seq, false, "nu am putut salva răspunsul: " + e.getMessage()
                 + (r.ok() ? "\n" + r.text() : ""), note);
         }
     }
+
+    /** The turn's changes: the project now against {@code before}; null when nothing changed (or not git). */
+    private Changes changes(String before, boolean overlap) {
+        if (before == null) return null;
+        String after = TurnGit.snapshot(root);
+        if (after == null || after.equals(before)) return null;
+        try {
+            TurnGit.Stat st = TurnGit.stat(root, before, after);
+            return new Changes(before, after, st.files(), st.added(), st.removed(), overlap, false);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void saveChanges(int reply, Changes ch) {
+        if (ch == null) return;
+        try {
+            store.saveChanges(thread, reply, ch);
+        } catch (Exception e) {
+            System.err.println("aibrain-chat: modificările turului nu au fost salvate: " + e.getMessage());
+        }
+    }
+
+    private Changes stored(int seq) throws Exception {
+        Changes ch = store.changes(thread, seq - 1, seq).get(seq);
+        if (ch == null) throw new IllegalStateException("răspunsul #" + seq + " nu are modificări înregistrate");
+        return ch;
+    }
+
+    /** The unified diff of what the turn answered by #seq changed in the project. */
+    public String diff(int seq) throws Exception {
+        Changes ch = stored(seq);
+        return TurnGit.diff(root, ch.before(), ch.after(), 400_000);
+    }
+
+    /**
+     * Undo in the project what the turn answered by #seq changed (its diff in reverse), only when
+     * those files have not changed since. A marker in the thread records it, and the agents see it
+     * as history. Throws with the reason (Romanian) when it cannot.
+     */
+    public Entry revert(int seq) throws Exception {
+        Changes ch = stored(seq);
+        if (ch.reverted()) throw new IllegalStateException("modificările turului #" + seq + " au fost deja anulate");
+        if (!working().isEmpty()) throw new BusyException("Așteaptă să termine agenții înainte de a anula modificări.");
+        String why = TurnGit.revert(root, ch.before(), ch.after());
+        if (why != null) throw new IllegalStateException(why);
+        store.markReverted(thread, seq);
+        String text = "Utilizatorul a anulat modificările făcute în proiect de răspunsul #" + seq
+            + " (" + ch.files() + (ch.files() == 1 ? " fișier" : " fișiere") + ").";
+        int marker = store.append(thread, ChatStore.SYSTEM, REVERT, null, "ok", text, null);
+        return new Entry(marker, ChatStore.SYSTEM, REVERT, null, true, text, null);
+    }
+
+    /** Recipients of a revert marker: a system line the agents get as history (others they do not). */
+    static final String REVERT = "revert";
 
     private void saveSteps(int reply, List<Step> steps) {
         try {

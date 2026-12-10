@@ -404,6 +404,54 @@ final class ChatPane extends BorderPane {
         public void open(String url) {
             if (url != null && (url.startsWith("https://") || url.startsWith("http://"))) host.showDocument(url);
         }
+        /** "Cere review lui …": the message goes into the box, to read or change before sending. */
+        public void review(String text) {
+            if (text == null) return;
+            input.setText(text);
+            input.positionCaret(text.length());
+            input.requestFocus();
+        }
+        public void diff(String seq) { showDiff(Integer.parseInt(seq)); }
+        public void revert(String seq) { revertTurn(Integer.parseInt(seq)); }
+    }
+
+    // ---- a turn's changes in the project ----
+
+    private void showDiff(int seq) {
+        ChatEngine e = engine;
+        if (e == null) return;
+        background(() -> {
+            Entry m = e.entry(seq);
+            if (m == null || m.changes() == null) throw new IllegalStateException("răspunsul #" + seq + " nu are modificări înregistrate");
+            return ChatHtml.diff(seq, e.diff(seq), m.changes());
+        }, html -> script("showDiff(" + seq + "," + ChatHtml.js(html) + ")"));
+    }
+
+    private void revertTurn(int seq) {
+        ChatEngine e = engine;
+        if (e == null) return;
+        Alert ask = new Alert(Alert.AlertType.CONFIRMATION,
+            "Fișierele modificate de răspunsul #" + seq + " revin la cum erau înainte de turul lui. "
+            + "Dacă între timp le-ai schimbat tu sau alt tur, nu se anulează nimic.", ButtonType.CANCEL, ButtonType.OK);
+        ask.setHeaderText("Anulezi modificările turului #" + seq + "?");
+        ask.initOwner(getScene().getWindow());
+        if (ask.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK) return;
+        db.submit(() -> {
+            try {
+                Entry marker = e.revert(seq);
+                Platform.runLater(() -> {
+                    script("reverted(" + seq + ")");
+                    show(marker, true);
+                });
+            } catch (Exception ex) {
+                Platform.runLater(() -> {
+                    Alert a = new Alert(Alert.AlertType.WARNING, ex.getMessage(), ButtonType.OK);
+                    a.setHeaderText("Modificările nu au fost anulate");
+                    a.initOwner(getScene().getWindow());
+                    a.showAndWait();
+                });
+            }
+        });
     }
 
     // ---- page helpers (FX thread) ----

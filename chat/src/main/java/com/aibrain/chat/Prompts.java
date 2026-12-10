@@ -42,11 +42,11 @@ final class Prompts {
         boolean reset = fresh && deliveredSeq > 0;
         if (!fresh) {
             for (Message m : store.range(thread, deliveredSeq, userSeq))
-                if (m.ok() && !m.author().equals(agent) && !m.author().equals(ChatStore.SYSTEM)) history.add(m);
+                if (m.ok() && !m.author().equals(agent) && (!m.author().equals(ChatStore.SYSTEM) || isRevert(m))) history.add(m);
             omitted = trimToBudget(history, DELTA_CHARS, Integer.MAX_VALUE);
         } else {
             for (Message m : store.range(thread, 0, userSeq))
-                if (m.ok() && !m.author().equals(ChatStore.SYSTEM)) history.add(m);
+                if (m.ok() && (!m.author().equals(ChatStore.SYSTEM) || isRevert(m))) history.add(m);
             omitted = reset ? trimToBudget(history, RESET_CHARS, RESET_MESSAGES)
                             : trimToBudget(history, WINDOW_CHARS, WINDOW_MESSAGES);
             if (omitted > 0 || reset) {
@@ -90,7 +90,13 @@ final class Prompts {
         return new Built(b.toString(), fresh, history.size(), omitted);
     }
 
+    /** A revert marker: the agents must know their changes were undone. */
+    static boolean isRevert(Message m) {
+        return m.author().equals(ChatStore.SYSTEM) && ChatEngine.REVERT.equals(m.recipients());
+    }
+
     static String format(Message m) {
+        if (isRevert(m)) return "#" + m.seq() + " system:\n" + m.text() + "\n";
         String head = m.author().equals("user")
             ? "#" + m.seq() + " user → " + m.recipients()
             : "#" + m.seq() + " " + m.author() + (m.replyTo() != null ? " (answer to #" + m.replyTo() + ")" : "");

@@ -8,7 +8,8 @@ Codex: JSONL events plus -o FILE), keeps sessions in $MOCK_STATE, rejects unknow
 resumed ids with the real error text, writes native transcripts under $HOME in the
 format AIBRAIN's ingest reads, and logs every call to $MOCK_LOG.
 Knobs: MOCK_FAIL_<AGENT>=1 fails the turn, MOCK_DELAY_<AGENT>=seconds delays it,
-MOCK_EMPTY_<AGENT>=1 ends the turn normally with an empty answer. While it "works" it streams
+MOCK_EMPTY_<AGENT>=1 ends the turn normally with an empty answer, MOCK_EDIT_<AGENT>=path
+appends a line to that project file midway. While it "works" it streams
 tool events as the real CLIs do (Claude: tool_use/thinking blocks; Codex: command, reasoning and
 file_change items), half of them at the start and half midway through the delay.
 """
@@ -56,6 +57,16 @@ delay = float(os.environ.get(f"MOCK_DELAY_{agent.upper()}", "0"))
 fail = os.environ.get(f"MOCK_FAIL_{agent.upper()}") == "1"
 
 
+def edit():
+    """MOCK_EDIT_<AGENT>=relative/path: the turn appends a line to that file (created if missing)."""
+    rel = os.environ.get(f"MOCK_EDIT_{agent.upper()}")
+    if rel:
+        target = Path(cwd) / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "a", encoding="utf-8") as f:
+            f.write(f"{agent}: {new_message()}\n")
+
+
 def emit(obj):
     print(json.dumps(obj, ensure_ascii=False), flush=True)
 
@@ -76,6 +87,7 @@ if agent == "claude":
         {"type": "thinking", "thinking": "Citesc întâi README-ul proiectului."},
         {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": os.path.join(cwd, "README.md")}}]}})
     time.sleep(delay / 2)
+    edit()
     emit({"type": "assistant", "session_id": sid, "parent_tool_use_id": None, "message": {"role": "assistant", "content": [
         {"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "mvn -q test", "description": "teste"}}]}})
     emit({"type": "assistant", "session_id": sid, "parent_tool_use_id": "t9", "message": {"role": "assistant", "content": [
@@ -133,6 +145,7 @@ else:
     emit({"type": "item.started", "item": {"id": "item_c", "type": "command_execution", "command": "bash -lc 'rg -n cache src'",
                                           "status": "in_progress"}})
     time.sleep(delay / 2)
+    edit()
     emit({"type": "item.completed", "item": {"id": "item_c", "type": "command_execution", "command": "bash -lc 'rg -n cache src'",
                                             "exit_code": 0, "status": "completed"}})
     emit({"type": "item.completed", "item": {"id": "item_f", "type": "file_change", "status": "completed",

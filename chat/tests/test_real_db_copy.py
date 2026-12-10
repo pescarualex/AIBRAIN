@@ -68,7 +68,7 @@ class RealDatabaseCopyTest(unittest.TestCase):
     def strip_chat(self):
         """Turn the copy back into a pre-chat database (the source may already have been migrated)."""
         with closing(sqlite3.connect(self.db)) as c:
-            for t in ("chat_steps", "chat_agent_usage", "chat_agent_state", "chat_messages", "chat_threads"):
+            for t in ("chat_changes", "chat_steps", "chat_agent_usage", "chat_agent_state", "chat_messages", "chat_threads"):
                 c.execute(f"DROP TABLE IF EXISTS {t}")
             c.execute("DELETE FROM meta WHERE key='chat_schema_version'")
             c.commit()
@@ -96,11 +96,11 @@ class RealDatabaseCopyTest(unittest.TestCase):
             core_tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master")}
             counts = {t: c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("sessions", "messages", "segments", "memories")}
         for _ in range(2):
-            self.assertIn("chat schema v3 ok", self.run_jar(CHAT_JAR, "--migrate"))
+            self.assertIn("chat schema v4 ok", self.run_jar(CHAT_JAR, "--migrate"))
         with closing(sqlite3.connect(self.db)) as c:
             names = {r[0] for r in c.execute("SELECT name FROM sqlite_master")}
             added = names - core_tables
-            self.assertTrue({"chat_threads", "chat_messages", "chat_agent_state", "chat_agent_usage", "chat_steps", "idx_chat_messages_thread"} <= added)
+            self.assertTrue({"chat_threads", "chat_messages", "chat_agent_state", "chat_agent_usage", "chat_steps", "chat_changes", "idx_chat_messages_thread"} <= added)
             self.assertTrue(all("chat" in n for n in added), added)   # nothing else is created
             self.assertTrue(core_tables <= names)                       # nothing is dropped
             self.assertEqual({t: c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in counts}, counts)

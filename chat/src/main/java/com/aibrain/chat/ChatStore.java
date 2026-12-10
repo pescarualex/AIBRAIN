@@ -21,7 +21,7 @@ import java.util.List;
  */
 final class ChatStore implements AutoCloseable {
 
-    static final int SCHEMA_VERSION = 3;
+    static final int SCHEMA_VERSION = 4;
 
     /** Author of thread markers such as "new session"; shown in the thread, never sent as history. */
     static final String SYSTEM = "system";
@@ -54,6 +54,13 @@ final class ChatStore implements AutoCloseable {
         """
         CREATE TABLE IF NOT EXISTS chat_steps(
           thread_id INTEGER NOT NULL, seq INTEGER NOT NULL, json TEXT NOT NULL,
+          PRIMARY KEY(thread_id, seq))""",
+        // v4: what an agent's turn changed in the project: git trees before/after (see TurnGit), keyed by the answer's seq.
+        """
+        CREATE TABLE IF NOT EXISTS chat_changes(
+          thread_id INTEGER NOT NULL, seq INTEGER NOT NULL, before_tree TEXT NOT NULL, after_tree TEXT NOT NULL,
+          files INTEGER NOT NULL, added INTEGER NOT NULL, removed INTEGER NOT NULL,
+          overlap INTEGER NOT NULL DEFAULT 0, reverted INTEGER NOT NULL DEFAULT 0,
           PRIMARY KEY(thread_id, seq))""",
     };
 
@@ -241,6 +248,49 @@ final class ChatStore implements AutoCloseable {
      * Record a turn's usage. Session totals restart when the agent's session changes
      * (a new session, /new, or a session the CLI no longer knew).
      */
+    synchronized void saveChanges(long thread, int seq, ChatEngine.Changes ch) throws SQLException {
+        try (PreparedStatement p = c.prepareStatement(
+                "INSERT OR REPLACE INTO chat_changes(thread_id,seq,before_tree,after_tree,files,added,removed,overlap,reverted) "
+                + "VALUES(?,?,?,?,?,?,?,?,?)")) {
+            p.setLong(1, thread);
+            p.setInt(2, seq);
+            p.setString(3, ch.before());
+            p.setString(4, ch.after());
+            p.setInt(5, ch.files());
+            p.setInt(6, ch.added());
+            p.setInt(7, ch.removed());
+            p.setInt(8, ch.overlap() ? 1 : 0);
+            p.setInt(9, ch.reverted() ? 1 : 0);
+            p.executeUpdate();
+        }
+    }
+
+    /** Changes of the answers with {@code from < seq <= to}, by seq. */
+    synchronized java.util.Map<Integer, ChatEngine.Changes> changes(long thread, int from, int to) throws SQLException {
+        java.util.Map<Integer, ChatEngine.Changes> out = new java.util.HashMap<>();
+        try (PreparedStatement p = c.prepareStatement(
+                "SELECT seq,before_tree,after_tree,files,added,removed,overlap,reverted FROM chat_changes "
+                + "WHERE thread_id=? AND seq>? AND seq<=?")) {
+            p.setLong(1, thread);
+            p.setInt(2, from);
+            p.setInt(3, to);
+            try (ResultSet r = p.executeQuery()) {
+                while (r.next())
+                    out.put(r.getInt(1), new ChatEngine.Changes(r.getString(2), r.getString(3), r.getInt(4), r.getInt(5),
+                        r.getInt(6), r.getInt(7) != 0, r.getInt(8) != 0));
+            }
+        }
+        return out;
+    }
+
+    synchronized void markReverted(long thread, int seq) throws SQLException {
+        try (PreparedStatement p = c.prepareStatement("UPDATE chat_changes SET reverted=1 WHERE thread_id=? AND seq=?")) {
+            p.setLong(1, thread);
+            p.setInt(2, seq);
+            p.executeUpdate();
+        }
+    }
+
     /** The steps of the turn answered by #seq. */
     synchronized void saveSteps(long thread, int seq, List<ChatEngine.Step> steps) throws SQLException {
         if (steps.isEmpty()) return;

@@ -43,7 +43,7 @@ function toBottom() { main.scrollTop = main.scrollHeight; }
 // Links open outside the app, code blocks get a copy button.
 function prepare(el) {
   el.querySelectorAll('a[href]').forEach((a) => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
-  el.querySelectorAll('pre').forEach(codeBox);
+  el.querySelectorAll('pre:not(.dlines)').forEach(codeBox);
 }
 
 function codeBox(pre) {
@@ -165,6 +165,38 @@ $('older').addEventListener('click', async () => {
     main.scrollTop += main.scrollHeight - h;   // keep the view where it was
     $('older').classList.toggle('show', S.first > 1 && r.entries.length > 0);
   } catch (e) { showHint(e.message, true); }
+});
+
+// Under an answer: its changes (diff, undo) and a review by the other agent.
+log.addEventListener('click', async (ev) => {
+  const b = ev.target.closest && ev.target.closest('button.act');
+  if (!b || !S.root) return;
+  const seq = Number(b.dataset.seq);
+  if (b.classList.contains('review-btn')) {
+    input.value = b.dataset.text;
+    input.dispatchEvent(new Event('input'));
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    return;
+  }
+  if (b.classList.contains('diff-btn')) {
+    if (AIBRAIN.diffOpen(log, seq)) { AIBRAIN.toggleDiff(log, seq); return; }
+    b.disabled = true;
+    try {
+      const r = await api('/api/diff?' + q({ root: S.root, seq }));
+      if (!AIBRAIN.diffOpen(log, seq)) AIBRAIN.toggleDiff(log, seq, r.html, prepare);
+    } catch (e) { showHint(e.message, true); } finally { b.disabled = false; }
+    return;
+  }
+  if (b.classList.contains('revert-btn')) {
+    if (!confirm('Anulez în proiect modificările făcute de răspunsul #' + seq + '?')) return;
+    b.disabled = true;
+    try {
+      await api('/api/revert', { root: S.root, seq });
+      AIBRAIN.markReverted(log, seq);
+      showHint('Modificările turului #' + seq + ' au fost anulate.', false);
+    } catch (e) { showHint(e.message, true); b.disabled = false; }
+  }
 });
 
 // ------------------------------------------------------------------ usage

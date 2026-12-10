@@ -45,7 +45,7 @@ class ChatTest(unittest.TestCase):
                         MOCK_STATE=str(self.tmp / "state"),
                         AIBRAIN_CHAT_CLAUDE_BIN=str(bins / "claude"), AIBRAIN_CHAT_CODEX_BIN=str(bins / "codex"))
         for k in ("MOCK_FAIL_CLAUDE", "MOCK_FAIL_CODEX", "MOCK_DELAY_CLAUDE", "MOCK_DELAY_CODEX",
-                  "MOCK_EMPTY_CLAUDE", "MOCK_EMPTY_CODEX"):
+                  "MOCK_EMPTY_CLAUDE", "MOCK_EMPTY_CODEX", "MOCK_EDIT_CLAUDE", "MOCK_EDIT_CODEX"):
             self.env.pop(k, None)
 
     def tearDown(self):
@@ -407,15 +407,59 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(codex, [("think", "Verific structura proiectului"), ("run", "rg -n cache src"),
                                  ("edit", "src/Cache.java")])
 
+    def git(self, *args):
+        r = subprocess.run(["git", *args], cwd=self.proj, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def git_repo(self):
+        """A real repository (setUp only makes an empty .git directory)."""
+        shutil.rmtree(self.proj / ".git")
+        self.git("init", "-q")
+        self.git("config", "user.email", "t@example.com")
+        self.git("config", "user.name", "t")
+        (self.proj / "src/A.txt").write_text("unu\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "start")
+
+    def test_turn_changes_are_recorded_without_touching_git_state(self):
+        self.git_repo()
+        (self.proj / "src/A.txt").write_text("unu\nschimbat de mine\n")   # the user's own pending edit
+        self.git("add", "src/A.txt")                                      # ... staged
+        index_before = self.git("diff", "--cached")
+        self.chat("@claude adaugă ceva", MOCK_EDIT_CLAUDE="src/B.txt")
+        self.chat("@codex doar citește")
+        rows = self.sql("SELECT m.author, c.files, c.added, c.removed, c.overlap FROM chat_changes c "
+                        "JOIN chat_messages m ON m.thread_id=c.thread_id AND m.seq=c.seq")
+        # Only Claude's turn changed something (one new file, one line); the user's edit is not counted.
+        self.assertEqual(rows, [("claude", 1, 1, 0, 0)])
+        before, after = self.sql("SELECT before_tree, after_tree FROM chat_changes")[0]
+        diff = self.git("diff", before, after)
+        self.assertIn("+++ b/src/B.txt", diff)
+        self.assertIn("+claude: adaugă ceva", diff)
+        self.assertNotIn("A.txt", diff)
+        # The user's index (staged edit) and branch are as they were; B.txt is just a new file.
+        self.assertEqual(self.git("diff", "--cached"), index_before)
+        self.assertEqual(self.git("log", "--oneline").count("\n"), 1)
+        self.assertIn("?? src/B.txt", self.git("status", "--porcelain"))
+
+    def test_both_turn_changes_are_marked_as_overlapping(self):
+        self.git_repo()
+        self.chat("@both lucrați", MOCK_EDIT_CLAUDE="src/C.txt", MOCK_EDIT_CODEX="src/X.txt",
+                  MOCK_DELAY_CLAUDE="1", MOCK_DELAY_CODEX="1")
+        rows = dict(self.sql("SELECT m.author, c.overlap FROM chat_changes c "
+                             "JOIN chat_messages m ON m.thread_id=c.thread_id AND m.seq=c.seq"))
+        self.assertEqual(rows, {"claude": 1, "codex": 1})
+
     def test_migration_is_repeatable(self):
         for _ in range(2):
             r = subprocess.run(["java", "-jar", str(CHAT_JAR), "--migrate"], env=self.env,
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("chat schema v3 ok", r.stdout)
+            self.assertIn("chat schema v4 ok", r.stdout)
         tables = {r[0] for r in self.sql("SELECT name FROM sqlite_master WHERE type='table'")}
-        self.assertTrue({"chat_threads", "chat_messages", "chat_agent_state", "chat_agent_usage", "chat_steps", "sessions", "messages"} <= tables)
-        self.assertEqual(self.sql("SELECT value FROM meta WHERE key='chat_schema_version'"), [("3",)])
+        self.assertTrue({"chat_threads", "chat_messages", "chat_agent_state", "chat_agent_usage", "chat_steps", "chat_changes", "sessions", "messages"} <= tables)
+        self.assertEqual(self.sql("SELECT value FROM meta WHERE key='chat_schema_version'"), [("4",)])
 
 
 if __name__ == "__main__":

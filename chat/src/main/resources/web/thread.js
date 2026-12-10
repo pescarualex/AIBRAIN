@@ -70,6 +70,32 @@ var AIBRAIN = (function () {
     for (var i = 0; i < ps.length; i++) if (!want[ps[i].id]) ps[i].remove();
   }
 
+  /** Open the diff of answer #seq under its buttons, or close it when open; true when it opened. */
+  function toggleDiff(log, seq, html, prepare) {
+    var box = find(log, 'd-' + seq);
+    if (box) { box.remove(); return false; }
+    var m = find(log, 'm' + seq);
+    var acts = m && m.querySelector('.acts');
+    if (!acts) return false;
+    acts.parentNode.insertBefore(build(html, prepare)[0], acts.nextSibling);
+    return true;
+  }
+
+  function diffOpen(log, seq) { return !!find(log, 'd-' + seq); }
+
+  /** After the turn's changes were undone: the button says so, the diff box too. */
+  function markReverted(log, seq) {
+    var m = find(log, 'm' + seq);
+    var btn = m && m.querySelector('.diff-btn');
+    if (btn && !btn.classList.contains('reverted')) {
+      btn.classList.add('reverted');
+      btn.textContent = btn.textContent.replace(/ \u26a0$/, '') + ' · anulate';
+    }
+    var box = find(log, 'd-' + seq);
+    var head = box && box.querySelector('.diff-head');
+    if (head) head.innerHTML = '<span class="dim">Modificările acestui tur au fost anulate.</span>';
+  }
+
   /** Elapsed time on the placeholders, once a second. */
   function tick() {
     var els = document.querySelectorAll('.pending .elapsed');
@@ -81,5 +107,6 @@ var AIBRAIN = (function () {
   }
   setInterval(tick, 1000);
 
-  return { placeEntry: placeEntry, placePending: placePending, syncRunning: syncRunning, clock: clock };
+  return { placeEntry: placeEntry, placePending: placePending, syncRunning: syncRunning, clock: clock,
+           toggleDiff: toggleDiff, diffOpen: diffOpen, markReverted: markReverted };
 })();

@@ -376,6 +376,8 @@ public final class ChatServer {
                 case "POST /api/send" -> send(x);
                 case "POST /api/new" -> newSessions(x);
                 case "POST /api/stop" -> stop(x);
+                case "GET /api/diff" -> diff(x);
+                case "POST /api/revert" -> revert(x);
                 default -> json(x, 404, error("nu există: " + method + " " + path));
             }
         } catch (BadRequest e) {
@@ -553,6 +555,50 @@ public final class ChatServer {
         } catch (ChatEngine.BusyException e) {
             throw new BadRequest(409, e.getMessage());
         }
+        ObjectNode o = M.createObjectNode();
+        o.put("seq", marker.seq());
+        json(x, 200, o);
+    }
+
+    /** The diff of what the turn answered by #seq changed in the project, as HTML. */
+    private void diff(HttpExchange x) throws Exception {
+        Map<String, String> q = query(x);
+        Project p = project(q.get("root"));
+        int seq = number(q.get("seq"));
+        ChatEngine.Changes ch = changes(p, seq);
+        String unified;
+        try {
+            unified = p.engine.diff(seq);
+        } catch (IllegalStateException e) {
+            throw new BadRequest(404, e.getMessage());
+        }
+        ObjectNode o = M.createObjectNode();
+        o.put("html", ThreadHtml.diff(seq, unified, ch));
+        json(x, 200, o);
+    }
+
+    private static ChatEngine.Changes changes(Project p, int seq) throws Exception {
+        Entry e = p.engine.entry(seq);
+        if (e == null) throw new BadRequest(404, "nu există mesajul #" + seq);
+        if (e.changes() == null) throw new BadRequest(404, "răspunsul #" + seq + " nu are modificări înregistrate");
+        return e.changes();
+    }
+
+    /** Undo a turn's changes in the project (refused when the files changed since). */
+    private void revert(HttpExchange x) throws Exception {
+        JsonNode body = body(x);
+        Project p = project(body.path("root").asText(null));
+        int seq = body.path("seq").asInt(0);
+        changes(p, seq);
+        Entry marker;
+        try {
+            marker = p.engine.revert(seq);
+        } catch (ChatEngine.BusyException e) {
+            throw new BadRequest(409, e.getMessage());
+        } catch (IllegalStateException e) {
+            throw new BadRequest(409, e.getMessage());
+        }
+        log.println("[web] modificările turului #" + seq + " anulate · " + p.engine.root().getFileName());
         ObjectNode o = M.createObjectNode();
         o.put("seq", marker.seq());
         json(x, 200, o);
