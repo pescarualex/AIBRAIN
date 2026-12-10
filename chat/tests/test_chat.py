@@ -454,6 +454,41 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(self.git("log", "--oneline").count("\n"), 1)
         self.assertIn("?? src/B.txt", self.git("status", "--porcelain"))
 
+    def test_an_answer_appears_with_its_steps_and_changes(self):
+        """Another screen reading the thread never sees an answer before its steps, changes and saved diff."""
+        import threading
+        self.git_repo()
+        seen, stop = [], threading.Event()
+
+        def watch():
+            c = sqlite3.connect(self.db, timeout=30)
+            known = set()
+            while not stop.is_set():
+                try:
+                    rows = c.execute("SELECT m.thread_id, m.seq, "
+                                     "(SELECT count(*) FROM chat_steps s WHERE s.thread_id=m.thread_id AND s.seq=m.seq), "
+                                     "(SELECT count(*) FROM chat_changes x WHERE x.thread_id=m.thread_id AND x.seq=m.seq) "
+                                     "FROM chat_messages m WHERE m.author='claude'").fetchall()
+                except sqlite3.OperationalError:
+                    continue
+                for t, seq, steps, changes in rows:
+                    if seq in known:
+                        continue
+                    known.add(seq)
+                    saved = (self.home / ".aibrain/turns" / str(t) / f"{seq}.diff").exists()
+                    seen.append((seq, steps, changes, saved))
+            c.close()
+
+        w = threading.Thread(target=watch)
+        w.start()
+        try:
+            self.chat(*[f"@claude pasul {i}" for i in range(12)], MOCK_EDIT_CLAUDE="src/D.txt")
+        finally:
+            stop.set()
+            w.join()
+        self.assertEqual(len(seen), 12)
+        self.assertEqual([x for x in seen if not (x[1] and x[2] and x[3])], [])
+
     def test_big_untracked_files_are_left_out(self):
         """Untracked files over the limit are not snapshotted; the ones a turn makes big are listed."""
         self.git_repo()
@@ -471,6 +506,21 @@ class ChatTest(unittest.TestCase):
         store = self.proj / ".git/aibrain-objects"
         big = self.git("hash-object", "date.bin").strip()
         self.assertFalse((store / big[:2] / big[2:]).exists())
+        # A big file the turn changes is listed too (it was left out before and after).
+        self.chat("@claude schimbă datele", MOCK_EDIT_CLAUDE="date.bin", AIBRAIN_TURN_MAX_FILE="30")
+        self.assertEqual(self.sql("SELECT files FROM chat_changes WHERE seq=6"), [(0,)])
+        self.assertEqual((turns / "6.big").read_text(), "date.bin\n")
+
+    def test_files_left_from_an_older_database_are_replaced(self):
+        """Thread ids restart with a new database: a turn never shows another one's saved files."""
+        self.git_repo()
+        self.chat("@claude unu", MOCK_EDIT_CLAUDE="src/E.txt")
+        turns = self.home / ".aibrain/turns" / str(self.sql("SELECT id FROM chat_threads")[0][0])
+        (turns / "4.diff").write_text("diff vechi\n")
+        (turns / "4.big").write_text("vechi.bin\n")
+        self.chat("@claude doi", MOCK_EDIT_CLAUDE="src/E.txt")
+        self.assertIn("+claude: doi", (turns / "4.diff").read_text())
+        self.assertFalse((turns / "4.big").exists())
 
     def test_both_turn_changes_are_marked_as_overlapping(self):
         self.git_repo()

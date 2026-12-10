@@ -331,6 +331,34 @@ final class ChatStore implements AutoCloseable {
         return out;
     }
 
+    interface Work<T> {
+        T run() throws Exception;
+    }
+
+    /**
+     * Run {@code w} as one write transaction: other connections (another screen reading the thread)
+     * see all of it or none. Holds this store's lock, so this connection's other users wait too.
+     */
+    synchronized <T> T atomically(Work<T> w) throws Exception {
+        try (Statement st = c.createStatement()) {
+            st.execute("BEGIN IMMEDIATE");
+        }
+        try {
+            T out = w.run();
+            try (Statement st = c.createStatement()) {
+                st.execute("COMMIT");
+            }
+            return out;
+        } catch (Exception e) {
+            try (Statement st = c.createStatement()) {
+                st.execute("ROLLBACK");
+            } catch (SQLException ignore) {
+                // already rolled back
+            }
+            throw e;
+        }
+    }
+
     synchronized void markReverted(long thread, int seq) throws SQLException {
         try (PreparedStatement p = c.prepareStatement("UPDATE chat_changes SET reverted=1 WHERE thread_id=? AND seq=?")) {
             p.setLong(1, thread);

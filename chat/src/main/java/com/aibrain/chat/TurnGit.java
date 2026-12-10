@@ -14,8 +14,6 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
@@ -40,8 +38,8 @@ final class TurnGit {
     /** Result of a git command: exit code and output (stdout; stderr when it failed). */
     record Out(int exit, String text) {}
 
-    /** A snapshot: its tree, and the untracked files left out for their size. */
-    record Snap(String tree, Set<String> big) {}
+    /** A snapshot: its tree, and the untracked files left out for their size (path -> size and time). */
+    record Snap(String tree, Map<String, String> big) {}
 
     /** Untracked files above this size are not snapshotted (AIBRAIN_TURN_MAX_FILE, bytes; 5 MB). */
     static long maxFile() {
@@ -117,17 +115,18 @@ final class TurnGit {
             else Files.delete(tmp);
             Map<String, String> env = new HashMap<>(objects);
             env.put("GIT_INDEX_FILE", tmp.toString());
-            Set<String> big = new TreeSet<>();
+            Map<String, String> big = new java.util.TreeMap<>();
             Out untracked = git(root, env, null, "ls-files", "-z", "--others", "--exclude-standard");
             if (untracked.exit() != 0) return null;
             long max = maxFile();
             for (String p : untracked.text().split("\0")) {
                 if (p.isEmpty() || p.endsWith("/")) continue;   // "dir/": a nested repository, added as a link
                 Path f = root.resolve(p);
-                if (Files.isRegularFile(f) && Files.size(f) > max) big.add(p);
+                if (Files.isRegularFile(f) && Files.size(f) > max)
+                    big.put(p, Files.size(f) + ":" + Files.getLastModifiedTime(f).toMillis());
             }
             StringBuilder spec = new StringBuilder(".\0");
-            for (String p : big) spec.append(":(exclude,literal)").append(p).append('\0');
+            for (String p : big.keySet()) spec.append(":(exclude,literal)").append(p).append('\0');
             if (git(root, env, spec.toString(), "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul").exit() != 0)
                 return null;
             Out tree = git(root, env, null, "write-tree");
