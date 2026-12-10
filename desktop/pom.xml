@@ -149,6 +149,15 @@
                             <source>${project.basedir}/../chat/src/main/java</source>
                         </sources></configuration>
                     </execution>
+                    <execution>
+                        <!-- The web chat's page, script and icons (web/…), served by the "Telefon" toggle. -->
+                        <id>chat-resources</id>
+                        <phase>generate-resources</phase>
+                        <goals><goal>add-resource</goal></goals>
+                        <configuration><resources>
+                            <resource><directory>${project.basedir}/../chat/src/main/resources</directory></resource>
+                        </resources></configuration>
+                    </execution>
                 </executions>
             </plugin>
             <plugin>
