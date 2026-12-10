@@ -102,8 +102,11 @@ class WebTest(unittest.TestCase):
                 return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read().decode()
 
     def login(self):
-        status, headers, _ = self.req(f"/login?t={self.token}", auth=False)
-        self.assertEqual(status, 303)
+        status, headers, body = self.req(f"/login?t={self.token}", auth=False)
+        # A page that moves on to / by itself, not an HTTP redirect: from the QR scanner (another app)
+        # a redirect would be cross-site and the SameSite=Strict cookie would not go with it.
+        self.assertEqual(status, 200)
+        self.assertIn('http-equiv="refresh" content="0;url=/"', body)
         cookie = headers["set-cookie"]
         self.assertIn("HttpOnly", cookie)
         self.assertIn("SameSite=Strict", cookie)
@@ -167,7 +170,7 @@ class WebTest(unittest.TestCase):
         self.assertIn("ascult pe 127.0.0.1:", "\n".join(self.banner))
         self.assertIn(f"sudo tailscale serve --bg {self.port}", "\n".join(self.banner))   # not set up yet
         status, headers, _ = self.req(f"/login?t={self.token}", auth=False)
-        self.assertEqual(status, 303)
+        self.assertEqual(status, 200)
         self.assertIn("; Secure", headers["set-cookie"])
         for icon in ("/icon-192.png", "/icon-512.png"):
             with urllib.request.urlopen(self.base + icon, timeout=30) as r:   # public, like the manifest

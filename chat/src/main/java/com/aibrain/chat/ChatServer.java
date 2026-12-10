@@ -435,9 +435,10 @@ public final class ChatServer {
         x.getResponseHeaders().add("Set-Cookie", COOKIE + "=" + t
             + "; Path=/; HttpOnly; SameSite=Strict" + (secure ? "; Secure" : "")
             + "; Max-Age=" + TimeUnit.DAYS.toSeconds(365));
-        x.getResponseHeaders().add("Location", "/");
-        security(x);
-        x.sendResponseHeaders(303, -1);
+        // Not an HTTP redirect: a link opened from the QR scanner (another app) makes the whole redirect
+        // chain cross-site, and the browser would not send the SameSite=Strict cookie with the next
+        // request. A refresh from this page is a navigation started by this site, so the cookie goes.
+        html(x, 200, LOGGED_IN);
     }
 
     private void page(HttpExchange x) throws IOException {
@@ -752,6 +753,14 @@ public final class ChatServer {
             return s;
         }
     }
+
+    private static final String LOGGED_IN = """
+        <!doctype html><html lang="ro"><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <meta http-equiv="refresh" content="0;url=/">
+        <title>AIBRAIN</title><style>body{margin:0;background:#0F1115;color:#E8EAF0;
+        font:17px/1.6 "Noto Sans",sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center}
+        a{color:#E3B04B}</style></head><body><p><a href="/">Deschide chatul</a></p></body></html>""";
 
     private static final String NO_TOKEN = """
         <!doctype html><html lang="ro"><head><meta charset="utf-8">
