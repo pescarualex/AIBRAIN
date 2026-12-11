@@ -316,7 +316,7 @@ class ChatEngineChangesTest extends ChatEngineTestBase {
     @Test
     void savedDiffsOlderThan90DaysAreDropped() throws Exception {
         open(project("Curățenie"));
-        Path old = Path.of(env("HOME"), ".aibrain", "turns", "999999");
+        Path old = OLD_TURNS;
         waitFor(() -> !Files.exists(old.resolve("1.diff")), 10, "diff-ul vechi șters");
         assertTrue(Files.exists(old.resolve("3.diff")));
     }

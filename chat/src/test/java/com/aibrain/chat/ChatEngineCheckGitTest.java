@@ -144,6 +144,7 @@ class ChatEngineCheckGitTest extends ChatEngineTestBase {
         send(e, "@claude și?");
         assertTrue(calls("claude").get(1).path("stdin").asText().contains("Verificare după #" + r.seq()));
         // No changes: no check.
+        e.awaitChecks();
         assertEquals(1, checks(e).size());
     }
 
@@ -313,10 +314,5 @@ class ChatEngineCheckGitTest extends ChatEngineTestBase {
         assertEquals("Așteaptă să termine agenții de pe firul principal: merge-ul schimbă fișierele lor.", b.getMessage());
         join(th);
         assertTrue(t.merge().text().startsWith("am făcut merge"));
-    }
-
-    @FunctionalInterface
-    interface ThrowingRunnable {
-        void run() throws Exception;
     }
 }

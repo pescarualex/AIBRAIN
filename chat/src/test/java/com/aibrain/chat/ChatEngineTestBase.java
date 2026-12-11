@@ -36,6 +36,41 @@ abstract class ChatEngineTestBase {
     static final ObjectMapper M = new ObjectMapper();
     static final Path KNOBS = Path.of(env("MOCK_KNOBS"));
     static final Path CALLS = Path.of(env("MOCK_LOG"));
+    /** Saved diffs of a thread that is not there, one older than 90 days, laid before any engine opens. */
+    static final Path OLD_TURNS = Path.of(env("HOME"), ".aibrain", "turns", "999999");
+
+    static {
+        // Each JVM (Surefire, every PIT minion) cleans old diffs once, at its first open: lay them before it.
+        try {
+            Files.createDirectories(OLD_TURNS);
+            Files.writeString(OLD_TURNS.resolve("1.diff"), "vechi\n");
+            Files.setLastModifiedTime(OLD_TURNS.resolve("1.diff"),
+                java.nio.file.attribute.FileTime.from(java.time.Instant.now().minus(java.time.Duration.ofDays(91))));
+            Files.writeString(OLD_TURNS.resolve("3.diff"), "nou\n");
+            Files.setLastModifiedTime(OLD_TURNS.resolve("3.diff"),
+                java.nio.file.attribute.FileTime.from(java.time.Instant.now().minus(java.time.Duration.ofDays(89))));
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** What the engine wrote to stderr while {@code r} ran (and its background work until {@code settle}). */
+    static String stderr(ThrowingRunnable r) throws Exception {
+        java.io.PrintStream was = System.err;
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        System.setErr(new java.io.PrintStream(out, true, StandardCharsets.UTF_8));
+        try {
+            r.run();
+        } finally {
+            System.setErr(was);
+        }
+        return out.toString(StandardCharsets.UTF_8);
+    }
+
+    @FunctionalInterface
+    interface ThrowingRunnable {
+        void run() throws Exception;
+    }
 
     @TempDir
     Path tmp;
@@ -62,17 +97,6 @@ abstract class ChatEngineTestBase {
             Files.writeString(w, "#!/bin/sh\n[ -f \"$MOCK_KNOBS\" ] && . \"$MOCK_KNOBS\"\nexec python3 \"$MOCK_SCRIPT\" "
                 + agent + " \"$@\"\n");
             Files.setPosixFilePermissions(w, PosixFilePermissions.fromString("rwxr-xr-x"));
-        }
-        // Saved diffs from long ago, before the first engine of this process cleans them (once per process).
-        Path turns = Path.of(env("HOME"), ".aibrain", "turns", "999999");
-        if (!Files.exists(turns)) {
-            Files.createDirectories(turns);
-            Files.writeString(turns.resolve("1.diff"), "vechi\n");
-            Files.setLastModifiedTime(turns.resolve("1.diff"),
-                java.nio.file.attribute.FileTime.from(java.time.Instant.now().minus(java.time.Duration.ofDays(91))));
-            Files.writeString(turns.resolve("3.diff"), "nou\n");
-            Files.setLastModifiedTime(turns.resolve("3.diff"),
-                java.nio.file.attribute.FileTime.from(java.time.Instant.now().minus(java.time.Duration.ofDays(89))));
         }
     }
 
