@@ -9,7 +9,8 @@ resumed ids with the real error text, writes native transcripts under $HOME in t
 format AIBRAIN's ingest reads, and logs every call to $MOCK_LOG.
 Knobs: MOCK_FAIL_<AGENT>=1 fails the turn, MOCK_DELAY_<AGENT>=seconds delays it,
 MOCK_EMPTY_<AGENT>=1 ends the turn normally with an empty answer, MOCK_EDIT_<AGENT>=path
-appends a line to that project file midway. While it "works" it streams
+appends a line to that project file midway, MOCK_STEPS_<AGENT>=N streams N extra tool steps
+(Claude). While it "works" it streams
 tool events as the real CLIs do (Claude: tool_use/thinking blocks; Codex: command, reasoning and
 file_change items), half of them at the start and half midway through the delay.
 """
@@ -86,6 +87,9 @@ if agent == "claude":
     emit({"type": "assistant", "session_id": sid, "parent_tool_use_id": None, "message": {"role": "assistant", "content": [
         {"type": "thinking", "thinking": "Citesc întâi README-ul proiectului."},
         {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": os.path.join(cwd, "README.md")}}]}})
+    for i in range(int(os.environ.get(f"MOCK_STEPS_{agent.upper()}", "0"))):
+        emit({"type": "assistant", "session_id": sid, "parent_tool_use_id": None, "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": f"x{i}", "name": "Read", "input": {"file_path": f"/extra/{i}.txt"}}]}})
     time.sleep(delay / 2)
     edit()
     emit({"type": "assistant", "session_id": sid, "parent_tool_use_id": None, "message": {"role": "assistant", "content": [

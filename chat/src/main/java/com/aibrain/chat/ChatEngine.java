@@ -947,7 +947,8 @@ public final class ChatEngine implements AutoCloseable {
                     : "\nATENȚIE: nu am putut pune la loc modificările răspunsurilor " + refs(stuck) + "; verifică proiectul."));
         }
         java.util.Set<String> big = new java.util.TreeSet<>();
-        for (int s : undone) big.addAll(all.get(s).big());
+        // The big files are kept next to the saved diff, not in the database: read them from there, as revert does.
+        for (int s : undone) big.addAll(saved(s, all.get(s)).big());
         List<Integer> asc = new ArrayList<>(undone);
         java.util.Collections.sort(asc);
         String text = "Utilizatorul a revenit la starea proiectului de dinainte de #" + before
