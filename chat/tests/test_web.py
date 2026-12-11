@@ -673,6 +673,7 @@ class WebTest(unittest.TestCase):
             return json.loads(subprocess.run(["node", check, "keys"], capture_output=True, text=True, check=True).stdout)
 
         self.chat("@claude salut")
+        self.env["AIBRAIN_WEB_PUSH_LOOPBACK"] = "1"   # the test push service listens on localhost
         first = self.serve()
         self.login()
         root = str(self.proj)

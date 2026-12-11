@@ -102,15 +102,34 @@ final class WebPush {
     /** Keep a browser's subscription (the JSON of PushSubscription.toJSON()). */
     synchronized void subscribe(JsonNode s) throws Exception {
         String endpoint = s.path("endpoint").asText("");
-        URI u = URI.create(endpoint);
-        boolean loopback = "http".equals(u.getScheme()) && ("127.0.0.1".equals(u.getHost()) || "localhost".equals(u.getHost()));
-        if (!"https".equals(u.getScheme()) && !loopback) throw new IllegalArgumentException("endpoint de push invalid");
+        URI u;
+        try {
+            u = URI.create(endpoint);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("endpoint de push invalid");
+        }
+        // Only the browsers' push services: the server POSTs to this address, so any other would let a
+        // page make it send requests into this PC or its network. Localhost only for the tests.
+        boolean loopback = "1".equals(System.getenv("AIBRAIN_WEB_PUSH_LOOPBACK")) && "http".equals(u.getScheme())
+            && ("127.0.0.1".equals(u.getHost()) || "localhost".equals(u.getHost()));
+        if (!loopback && !("https".equals(u.getScheme()) && u.getUserInfo() == null && pushService(u.getHost())
+                && (u.getPort() == -1 || u.getPort() == 443)))
+            throw new IllegalArgumentException("endpoint de push invalid (doar serviciile de push ale browserelor)");
         byte[] p256dh = D64.decode(s.path("keys").path("p256dh").asText(""));
         byte[] auth = D64.decode(s.path("keys").path("auth").asText(""));
         if (p256dh.length != 65 || p256dh[0] != 4 || auth.length != 16) throw new IllegalArgumentException("chei de push invalide");
         subs.removeIf(x -> x.endpoint().equals(endpoint));
         subs.add(new Subscription(endpoint, p256dh, auth));
         save();
+    }
+
+    /** Chrome/Android (FCM), Firefox, Edge (WNS), Safari (Apple). */
+    static boolean pushService(String host) {
+        if (host == null) return false;
+        String h = host.toLowerCase(java.util.Locale.ROOT);
+        return h.equals("fcm.googleapis.com") || h.equals("android.googleapis.com")
+            || h.endsWith(".push.services.mozilla.com") || h.endsWith(".notify.windows.com")
+            || h.equals("web.push.apple.com") || h.endsWith(".push.apple.com");
     }
 
     synchronized void unsubscribe(String endpoint) throws Exception {

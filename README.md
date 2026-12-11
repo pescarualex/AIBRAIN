@@ -270,8 +270,7 @@ and the subscribed devices are in `~/.aibrain/web-push-*` (owner-only); 🔔 aga
 ```
 dual-cli --serve --https               # behind `tailscale serve`: HTTPS on the MagicDNS name (recommended)
 dual-cli --serve                       # plain HTTP on the Tailscale interface (tailscale0), else localhost only
-dual-cli --serve --bind lan            # the Wi-Fi address (same network only; see below)
-dual-cli --serve --port 8765 --new-token
+dual-cli --serve --port 8765 --new-token   # forget every paired device
 chat/install.sh --web-service --https  # systemd user service aibrain-web, not started
 ```
 
@@ -281,15 +280,39 @@ an app (own window, no address bar), the cookie is `Secure`, and copy buttons us
 clipboard. One-time setup: MagicDNS and HTTPS certificates on in the Tailscale admin console, then
 `sudo tailscale serve --bg 8765` (it persists; the server prints this command if it is missing).
 
-At start it prints the link with the token and its QR code; open it once on the phone, a cookie keeps
-the device signed in. Through the chat the agents can read and change files and run commands, so:
+At start it prints a pairing link and its QR code (Enter prints a new one; the desktop dialog makes
+a new one each time it opens). Through the chat the agents can read and change files and run
+commands, so every request passes these locks, in order:
 
-- Reach it from outside the home network through **Tailscale** (private network between your devices,
-  WireGuard-encrypted); never forward a router port to it. `--bind lan` is only for a trusted Wi-Fi.
-- Every request needs the token (`~/.aibrain/web-token`, owner-only, 256 bits; `--new-token` replaces it
-  and signs out every device). The cookie is HttpOnly and SameSite=Lax (so it goes along when the page is opened from the QR scanner or the installed app's icon; it is renewed on every load), POSTs need an `X-AIBRAIN`
-  header, scripts are served only from the server (CSP, nothing inline), agent Markdown is escaped
-  as in the desktop tab.
+- **Network.** Only Tailscale (private network between your devices, WireGuard-encrypted) or
+  localhost; never forward a router port to it. `--bind` takes only localhost or a Tailscale
+  address (`--bind lan` is gone). The server refuses to start with **Funnel** on, and answers
+  nothing while Funnel is on (checked every 30 s).
+- **Host.** The request must name this server (MagicDNS name, its Tailscale address, localhost):
+  no DNS rebinding from a page in a browser on the PC.
+- **Tailscale account.** Only the account this PC is logged in with (plus `AIBRAIN_WEB_LOGINS`,
+  comma-separated): the `Tailscale-User-Login` header that `tailscale serve` sets (it removes any
+  the client sends), or `tailscale whois` of the peer on the Tailscale interface. Tagged devices
+  and Funnel requests are refused.
+- **Paired device.** The QR link carries a one-time pairing code (valid once, 10 minutes, only in
+  memory). Opening it gives that device its own token, in an HttpOnly, SameSite=Lax cookie (so it
+  goes along when the page is opened from the QR scanner or the installed app's icon); only its
+  SHA-256 is kept (`~/.aibrain/web-devices.json`, owner-only). A device unused for 30 days is
+  forgotten; any device can be revoked from the page (🔐) or the desktop's Telefon dialog;
+  `--new-token` forgets them all. A new pairing sends a notification to the devices with 🔔 on.
+- **Passkey.** Over HTTPS a device must also be protected with a passkey (fingerprint or screen
+  lock) the first time, and unlock with it every 12 hours (`AIBRAIN_WEB_UNLOCK_HOURS`); until then
+  only the unlock page works. The server checks the WebAuthn signature itself (site, origin,
+  one-time challenge, user verification, counter).
+- **Audit log.** Every write action (message, `!cmd`, `/check`, git action, undo, pairing, passkey,
+  revocation) and every refused request goes to `~/.aibrain/web-audit.log` (owner-only, JSON lines,
+  rotated at 2 MB), with the device and account; the 🔐 panel shows the latest.
+- **Tailscale ACL (optional, in the admin console).** Let only the phone reach the PC's port 443,
+  so other devices in the tailnet cannot even open the page.
+- POSTs need an `X-AIBRAIN` header (no cross-site forms), scripts are served only from the server
+  (CSP, nothing inline), agent Markdown is escaped as in the desktop tab, push subscriptions are
+  accepted only for the browsers' push services, and a request must arrive within 10 seconds.
+  `chat/tests/test_attacks.py` tries to break each of these.
 - Only threads that already exist can be opened, so a request cannot start the agents in another
   directory: start a project's chat once on the PC (`dual-cli` or the Chat tab).
 - Per agent, one turn at a time (the other agent can take a message meanwhile); a turn started in the terminal shows

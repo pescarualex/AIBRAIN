@@ -211,6 +211,7 @@ public final class ChatServer {
      */
     public static Handle start(String bind, int port, boolean forgetDevices, boolean https, String publicUrl,
                                PrintStream log) throws Exception {
+        limitRequestTime();
         ChatEngine.migrate();
         WebAccess access = WebAccess.open();
         if (forgetDevices) {
@@ -288,11 +289,17 @@ public final class ChatServer {
                 engine.root().toString(), engine.topic());
         });
         http.createContext("/", server::handle);
-        var pool = Executors.newFixedThreadPool(16, r -> {
-            Thread t = new Thread(r, "aibrain-web");
-            t.setDaemon(true);
-            return t;
-        });
+        // The JDK server reads each request on a pool thread: a client that never finishes its request
+        // (slowloris) holds one. Many threads (idle ones end) and a time limit on reading a request
+        // (sun.net.httpserver.maxReqTime, see limitRequestTime) keep
+        // a few stuck connections from locking the owner out; long polls hold a thread too.
+        var pool = new java.util.concurrent.ThreadPoolExecutor(128, 128, 30, TimeUnit.SECONDS,
+            new java.util.concurrent.LinkedBlockingQueue<>(), r -> {
+                Thread t = new Thread(r, "aibrain-web");
+                t.setDaemon(true);
+                return t;
+            });
+        pool.allowCoreThreadTimeOut(true);
         http.setExecutor(pool);
         // Funnel turned on while the server runs: refuse everything until it is off again.
         java.util.concurrent.ScheduledExecutorService watch = null;
@@ -331,6 +338,16 @@ public final class ChatServer {
         }
         h.notes.add("Linkul de asociere merge o singură dată, " + WebAccess.PAIR_MINUTES + " minute.");
         return h;
+    }
+
+    /**
+     * A request (line, headers, body) must arrive within 10 seconds, else its connection is closed. The
+     * JDK reads these properties once, when its server classes load: this runs before the first
+     * HttpServer is made, and keeps a value given on the command line.
+     */
+    static void limitRequestTime() {
+        if (System.getProperty("sun.net.httpserver.maxReqTime") == null)
+            System.setProperty("sun.net.httpserver.maxReqTime", "10");
     }
 
     /**
@@ -664,7 +681,8 @@ public final class ChatServer {
      */
     private Who gate(HttpExchange x) throws Denied {
         String host = x.getRequestHeaders().getFirst("Host");
-        host = host == null ? "" : host.strip().toLowerCase(java.util.Locale.ROOT).replaceAll("\\.(?=$|:)", "");
+        host = host == null ? "" : host.strip().toLowerCase(java.util.Locale.ROOT).replaceAll("\\.(?=$|:)", "")
+            .replaceAll("[\\p{Cntrl}\\s]", "?");   // no terminal escapes in the log lines below
         if (!hosts.contains(host)) throw new Denied("host", 421, "adresă necunoscută: " + host);
         if (funnel != null) throw new Denied("funnel", 503, "Tailscale Funnel e pornit pe acest PC: chatul nu răspunde până nu e oprit");
         var h = x.getRequestHeaders();
@@ -685,7 +703,7 @@ public final class ChatServer {
                 if (login == null || login.isBlank())
                     throw new Denied("identitate", 403, "cererea nu are contul Tailscale (nu vine prin tailscale serve, "
                         + "sau vine de la un dispozitiv cu etichetă)");
-                login = login.strip().toLowerCase(java.util.Locale.ROOT);
+                login = login.strip().toLowerCase(java.util.Locale.ROOT).replaceAll("\\p{Cntrl}", "?");
                 if (!logins.contains(login)) throw new Denied("cont", 403, "contul Tailscale " + login + " nu are acces");
                 // The device's tailnet name, for the device list: tailscale serve puts the peer's address here.
                 String node = "";
