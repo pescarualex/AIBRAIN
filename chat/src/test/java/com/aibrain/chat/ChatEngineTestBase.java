@@ -240,7 +240,10 @@ abstract class ChatEngineTestBase {
 
     /** Until the agent works on a stored message (its turn shows as live). */
     static void waitWorking(ChatEngine e, String agent) throws InterruptedException {
-        waitFor(() -> e.live().stream().anyMatch(l -> l.agent().equals(agent)), 30, agent + " nu a pornit");
+        // Its first step, not only its stored message: by then the CLI has started and read its knobs,
+        // so a test may change them (noKnobs) without the turn missing them on a slow machine.
+        waitFor(() -> e.live().stream().anyMatch(l -> l.agent().equals(agent) && !l.steps().isEmpty()), 30,
+            agent + " nu a pornit");
     }
 
     // ---------------------------------------------------------------- the CLI call log
