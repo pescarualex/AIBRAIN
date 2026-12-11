@@ -173,4 +173,46 @@ class ChatEngineDetailTest extends ChatEngineTestBase {
         assertTrue(e.live().isEmpty());
         assertEquals(2, e.count());
     }
+
+    @Test
+    void aMessageKeepsItsPlaceWhenTheOtherAgentFrees() throws Exception {
+        ChatEngine e = open(project("Loc"));
+        knob("MOCK_DELAY_CLAUDE", "4");
+        knob("MOCK_DELAY_CODEX", "1");
+        Thread t = sendLater(e, "@both lucrați", new Heard());
+        waitWorking(e, "claude");
+        waitWorking(e, "codex");
+        noKnobs();
+        assertTrue(e.claimOrQueue(ChatEngine.parse("@both împreună")).queued() > 0);
+        assertTrue(e.claimOrQueue(ChatEngine.parse("@codex după")).queued() > 0);
+        // Codex frees first: "după" still waits behind "împreună", which waits for Claude.
+        waitFor(() -> e.working().equals(List.of("claude")), MAX_WAIT, "codex liber");
+        Thread.sleep(500);
+        assertEquals(2, e.queued().size());
+        assertEquals(List.of("claude"), e.working());
+        join(t);
+        waitFor(() -> e.queued().isEmpty() && e.working().isEmpty(), MAX_WAIT, "coada");
+        List<String> texts = e.after(0).stream().filter(ChatEngine.Entry::isUser).map(ChatEngine.Entry::text).toList();
+        assertEquals(List.of("lucrați", "împreună", "după"), texts);
+    }
+
+    @Test
+    void aTakenAgentShowsAsLiveOnlyOnceItsMessageIsStored() throws Exception {
+        ChatEngine e = open(project("Rezervat"));
+        ChatEngine.Route r = ChatEngine.parse("@claude acum");
+        ChatEngine.Claim c = e.claimOrQueue(r);
+        assertEquals(List.of("claude"), e.working());
+        assertEquals(List.of(), e.live());
+        e.send(c, r, new Heard());
+    }
+
+    @Test
+    void aRunningCommandShowsHowLongItHasRun() throws Exception {
+        ChatEngine e = open(project("Durată"));
+        e.command("!sleep 1");
+        Thread.sleep(300);
+        long ms = e.live().get(0).elapsedMs();
+        assertTrue(ms >= 250 && ms < 5_000, "durata: " + ms);
+        e.awaitChecks();
+    }
 }
