@@ -192,6 +192,7 @@ public final class ChatEngine implements AutoCloseable {
         this.files = new TurnFiles(thread);
         this.checks = new ThreadChecks(store, project, thread, workdir, files);
         this.changes = new TurnChanges(store, thread, workdir, files);
+        this.git = new ThreadGit(store, thread, root, workdir, branch);
     }
 
     /** The files kept next to this thread's messages: diffs, big-file lists, check outputs. */
@@ -202,6 +203,9 @@ public final class ChatEngine implements AutoCloseable {
 
     /** What the thread's turns changed in the project, and undoing it. */
     private final TurnChanges changes;
+
+    /** A topic thread's commit, update and merge. */
+    private final ThreadGit git;
 
     /** Where the agents work: the topic thread's own worktree, or the project itself. */
     private final Path workdir;
@@ -658,46 +662,22 @@ public final class ChatEngine implements AutoCloseable {
         checks.await();
     }
 
-    // ---- the topic thread's git (its own worktree and branch) ----
-
-    private void requireWorktree() {
-        if (branch == null) throw new IllegalStateException("firul principal nu are branch propriu");
-    }
+    // ---- the topic thread's git (its own worktree and branch, see ThreadGit) ----
 
     public ThreadTree.Status gitStatus() throws Exception {
-        requireWorktree();
-        return ThreadTree.status(root, workdir, branch);
-    }
-
-    /** A line in the thread for a git action: the agents get it as history (as an undo line). */
-    private Entry gitNote(String text) throws Exception {
-        int seq = store.append(thread, ChatStore.SYSTEM, GIT, null, "ok", text, null);
-        return new Entry(seq, ChatStore.SYSTEM, GIT, null, true, text, null);
-    }
-
-    private void requireIdle(boolean project) throws BusyException {
-        if (!Agenda.projectRuns(workdir).isEmpty()) throw new BusyException("Așteaptă să termine agenții acestui fir.");
-        if (project && !Agenda.projectRuns(root).isEmpty())
-            throw new BusyException("Așteaptă să termine agenții de pe firul principal: merge-ul schimbă fișierele lor.");
+        return git.status();
     }
 
     public Entry commit(String message) throws Exception {
-        requireWorktree();
-        requireIdle(false);
-        String hash = ThreadTree.commit(workdir, message);
-        return gitNote("Commit " + hash + " pe " + branch + ": " + message.strip());
+        return git.commit(message);
     }
 
     public Entry update() throws Exception {
-        requireWorktree();
-        requireIdle(false);
-        return gitNote(ThreadTree.update(root, workdir) + ".");
+        return git.update();
     }
 
     public Entry merge() throws Exception {
-        requireWorktree();
-        requireIdle(true);
-        return gitNote(ThreadTree.merge(root, workdir, branch) + ".");
+        return git.merge();
     }
 
     /** Recipients of a git action line (commit, update, merge of a topic thread). */
