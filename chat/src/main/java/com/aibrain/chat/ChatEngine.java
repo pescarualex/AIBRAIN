@@ -191,6 +191,7 @@ public final class ChatEngine implements AutoCloseable {
         this.branch = branch;
         this.files = new TurnFiles(thread);
         this.checks = new ThreadChecks(store, project, thread, workdir, files);
+        this.changes = new TurnChanges(store, thread, workdir, files);
     }
 
     /** The files kept next to this thread's messages: diffs, big-file lists, check outputs. */
@@ -198,6 +199,9 @@ public final class ChatEngine implements AutoCloseable {
 
     /** The thread's checks and commands. */
     private final ThreadChecks checks;
+
+    /** What the thread's turns changed in the project, and undoing it. */
+    private final TurnChanges changes;
 
     /** Where the agents work: the topic thread's own worktree, or the project itself. */
     private final Path workdir;
@@ -551,7 +555,7 @@ public final class ChatEngine implements AutoCloseable {
             r = new Result(false, null, null, String.valueOf(e.getMessage()), false);
         }
         List<Step> done = steps.finished(r.ok() ? r.text() : null);
-        Turn turn = changes(before, steps.overlap);
+        TurnChanges.Turn turn = changes.measure(before, steps.overlap);
         Changes changes = turn == null ? null : turn.changes();
         try {
             final Result res = r;
@@ -560,7 +564,7 @@ public final class ChatEngine implements AutoCloseable {
                 int reply = store.append(thread, name, "user", seq, res.ok() ? "ok" : "error",
                     res.ok() ? res.text() : res.error(), res.sessionId());
                 saveSteps(reply, done);
-                Changes ch = saveChanges(reply, turn);
+                Changes ch = this.changes.save(reply, turn);
                 if (res.ok()) {
                     // Advance only after a successful turn: the session now holds everything up to #seq.
                     store.saveState(thread, name, res.sessionId(), seq);
@@ -584,63 +588,9 @@ public final class ChatEngine implements AutoCloseable {
         }
     }
 
-    /** A finished turn's changes and its diff, to save with the answer. */
-    private record Turn(Changes changes, byte[] diff) {}
-
-    /**
-     * The turn's changes: the project now against {@code before}; null when nothing changed (or not
-     * git). Big untracked files are left out of both sides; the ones the turn made big are listed.
-     */
-    private Turn changes(TurnGit.Snap before, boolean overlap) {
-        if (before == null) return null;
-        TurnGit.Snap after = TurnGit.snapshot(workdir);
-        if (after == null) return null;
-        // Left out on either side; the turn's are those it created, changed (size, time) or deleted.
-        java.util.Set<String> out = new java.util.TreeSet<>(before.big().keySet());
-        out.addAll(after.big().keySet());
-        List<String> big = new ArrayList<>();
-        for (String p : out)
-            if (!java.util.Objects.equals(before.big().get(p), after.big().get(p))) big.add(p);
-        if (after.tree().equals(before.tree()) && big.isEmpty()) return null;
-        try {
-            TurnGit.Stat st = TurnGit.stat(workdir, before.tree(), after.tree(), out);
-            byte[] diff = TurnGit.diffBytes(workdir, before.tree(), after.tree(), out);
-            if (st.files() == 0 && big.isEmpty()) return null;
-            return new Turn(new Changes(before.tree(), after.tree(), st.files(), st.added(), st.removed(), overlap, false,
-                null, List.copyOf(big)), diff);
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    /** Store the turn's changes with answer #reply and save its diff; returns them as shown. */
-    private Changes saveChanges(int reply, Turn turn) {
-        if (turn == null) return null;
-        Changes ch = turn.changes();
-        try {
-            store.saveChanges(thread, reply, ch);
-        } catch (Exception e) {
-            System.err.println("aibrain-chat: modificările turului nu au fost salvate: " + e.getMessage());
-            return null;
-        }
-        try {
-            files.save(reply, ch, turn.diff());
-        } catch (Exception e) {
-            System.err.println("aibrain-chat: diff-ul turului nu a fost salvat: " + e.getMessage());
-        }
-        return files.withSaved(reply, ch);
-    }
-
-    private Changes stored(int seq) throws Exception {
-        Changes ch = files.withSaved(seq, store.changes(thread, seq - 1, seq).get(seq));
-        if (ch == null) throw new IllegalStateException("răspunsul #" + seq + " nu are modificări înregistrate");
-        return ch;
-    }
-
     /** The unified diff of what the turn answered by #seq changed in the project. */
     public String diff(int seq) throws Exception {
-        Changes ch = stored(seq);
-        return TurnGit.shown(files.read(seq, ch, workdir), 400_000);
+        return changes.diff(seq);
     }
 
     /**
@@ -649,20 +599,7 @@ public final class ChatEngine implements AutoCloseable {
      * as history. Throws with the reason (Romanian) when it cannot.
      */
     public Entry revert(int seq) throws Exception {
-        Changes ch = stored(seq);
-        if (ch.reverted()) throw new IllegalStateException("modificările turului #" + seq + " au fost deja anulate");
-        if (!Agenda.projectRuns(workdir).isEmpty())
-            throw new BusyException("Așteaptă să termine agenții (de pe toate firele proiectului) înainte de a anula modificări.");
-        String why = TurnGit.revert(workdir, files.read(seq, ch, workdir));
-        if (why != null) throw new IllegalStateException(why);
-        String text = "Utilizatorul a anulat modificările făcute în proiect de răspunsul #" + seq
-            + " (" + ch.files() + (ch.files() == 1 ? " fișier" : " fișiere") + ")"
-            + (ch.big().isEmpty() ? "." : "; fișierele mari, neincluse în diff, au rămas: " + String.join(", ", ch.big()) + ".");
-        int marker = store.atomically(() -> {
-            store.markReverted(thread, seq);
-            return store.append(thread, ChatStore.SYSTEM, REVERT, null, "ok", text, null);
-        });
-        return new Entry(marker, ChatStore.SYSTEM, REVERT, null, true, text, null);
+        return changes.revert(seq);
     }
 
     /** A rewind: its line in the thread and the answers whose changes it undid. */
@@ -674,50 +611,7 @@ public final class ChatEngine implements AutoCloseable {
      * the ones already undone are put back and nothing changes. One line in the thread records it.
      */
     public Rewind rewind(int before) throws Exception {
-        if (!Agenda.projectRuns(workdir).isEmpty())
-            throw new BusyException("Așteaptă să termine agenții (de pe toate firele proiectului) înainte de a reveni.");
-        Map<Integer, Changes> all = store.changes(thread, before, Integer.MAX_VALUE);
-        List<Integer> seqs = new ArrayList<>();
-        for (Map.Entry<Integer, Changes> e : all.entrySet()) if (!e.getValue().reverted()) seqs.add(e.getKey());
-        seqs.sort(java.util.Comparator.reverseOrder());
-        if (seqs.isEmpty()) throw new IllegalStateException("nicio modificare de anulat după #" + before);
-        // Every diff first: a missing one stops it before any file changes.
-        Map<Integer, byte[]> diffs = new HashMap<>();
-        for (int s : seqs) diffs.put(s, files.read(s, files.withSaved(s, all.get(s)), workdir));
-        List<Integer> undone = new ArrayList<>();
-        for (int s : seqs) {
-            byte[] d = diffs.get(s);
-            String why = d.length == 0 ? null : TurnGit.revert(workdir, d);   // empty: only big files, nothing to undo
-            if (why == null) {
-                undone.add(s);
-                continue;
-            }
-            List<Integer> stuck = new ArrayList<>();
-            for (int i = undone.size() - 1; i >= 0; i--)
-                if (TurnGit.apply(workdir, diffs.get(undone.get(i))) != null) stuck.add(undone.get(i));
-            throw new IllegalStateException("nu pot anula modificările răspunsului #" + s + ": " + why
-                + (stuck.isEmpty() ? (undone.isEmpty() ? "" : "\nCele anulate deja au fost puse la loc; proiectul a rămas cum era.")
-                    : "\nATENȚIE: nu am putut pune la loc modificările răspunsurilor " + refs(stuck) + "; verifică proiectul."));
-        }
-        java.util.Set<String> big = new java.util.TreeSet<>();
-        // The big files are kept next to the saved diff, not in the database: read them from there, as revert does.
-        for (int s : undone) big.addAll(files.withSaved(s, all.get(s)).big());
-        List<Integer> asc = new ArrayList<>(undone);
-        java.util.Collections.sort(asc);
-        String text = "Utilizatorul a revenit la starea proiectului de dinainte de #" + before
-            + ": a anulat, de la cel mai nou, modificările răspunsurilor " + refs(asc)
-            + (big.isEmpty() ? "." : "; fișierele mari, neincluse în diff, au rămas: " + String.join(", ", big) + ".");
-        int marker = store.atomically(() -> {
-            for (int s : asc) store.markReverted(thread, s);
-            return store.append(thread, ChatStore.SYSTEM, REVERT, null, "ok", text, null);
-        });
-        return new Rewind(new Entry(marker, ChatStore.SYSTEM, REVERT, null, true, text, null), asc);
-    }
-
-    private static String refs(List<Integer> seqs) {
-        List<String> out = new ArrayList<>();
-        for (int s : seqs) out.add("#" + s);
-        return String.join(", ", out);
+        return changes.rewind(before);
     }
 
     /** Recipients of a revert marker: a system line the agents get as history (others they do not). */

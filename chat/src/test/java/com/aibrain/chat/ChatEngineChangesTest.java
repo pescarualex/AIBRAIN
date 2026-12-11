@@ -101,7 +101,7 @@ class ChatEngineChangesTest extends ChatEngineTestBase {
         git(p, "commit", "-qm", "x");
         ChatEngine main = open(p), main2 = open(p);
         ChatEngine topic = open(p, "separat");
-        knob("MOCK_DELAY_CLAUDE", "2");
+        knob("MOCK_DELAY_CLAUDE", "6");   // the two Codex turns below must start while it works, even on a busy machine
         knob("MOCK_EDIT_CLAUDE", "y.txt");
         Heard first = new Heard();
         Thread t = sendLater(main, "@claude lung", first);
