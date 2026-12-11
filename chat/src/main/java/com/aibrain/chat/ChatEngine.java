@@ -190,10 +190,14 @@ public final class ChatEngine implements AutoCloseable {
         this.workdir = workdir;
         this.branch = branch;
         this.files = new TurnFiles(thread);
+        this.checks = new ThreadChecks(store, project, thread, workdir, files);
     }
 
     /** The files kept next to this thread's messages: diffs, big-file lists, check outputs. */
     private final TurnFiles files;
+
+    /** The thread's checks and commands. */
+    private final ThreadChecks checks;
 
     /** Where the agents work: the topic thread's own worktree, or the project itself. */
     private final Path workdir;
@@ -485,7 +489,7 @@ public final class ChatEngine implements AutoCloseable {
                 tasks.add(() -> {
                     Entry reply = runAgent(agent, seq, asked, recipients, state, built, route.plan());
                     // Counted as running before the agent is free: "nobody works" comes with the check's line.
-                    Runnable check = reply.changes() != null && reply.seq() > 0 ? checkAfter(reply.seq()) : null;
+                    Runnable check = reply.changes() != null && reply.seq() > 0 ? checks.after(reply.seq()) : null;
                     // Shown first, then free: a message to this agent sent right after its answer is accepted.
                     try {
                         listener.reply(reply);
@@ -493,7 +497,7 @@ public final class ChatEngine implements AutoCloseable {
                         Agenda.release(thread, name, mine);
                     }
                     finished(reply);
-                    if (check != null) CHECK_POOL.execute(check);
+                    if (check != null) ThreadChecks.start(check);
                 });
             }
         } catch (Exception e) {
@@ -736,18 +740,9 @@ public final class ChatEngine implements AutoCloseable {
     static final String CHECK = "check";
     /** Recipients of a settings line: for the user only. */
     static final String SETTING = "setting";
-    private static final String CHECK_KEY = "check";
-
-    private static final java.util.concurrent.atomic.AtomicInteger MANUAL = new java.util.concurrent.atomic.AtomicInteger();
-    private static final ExecutorService CHECK_POOL = Executors.newCachedThreadPool(r -> {
-        Thread t = new Thread(r, "aibrain-check");
-        t.setDaemon(true);
-        return t;
-    });
-
     /** The project's check command, or null. */
     public String checkCommand() throws Exception {
-        return store.setting(project, CHECK_KEY);
+        return checks.command();
     }
 
     /** Whether {@code input} is a thread command: {@code /check …} or {@code !command}. */
@@ -761,78 +756,12 @@ public final class ChatEngine implements AutoCloseable {
      * {@code !CMD} runs CMD now in the thread's folder (its line comes when it ends, so this returns null).
      */
     public Entry command(String input) throws Exception {
-        String t = input.strip();
-        if (t.startsWith("!")) {
-            String cmd = t.substring(1).strip();
-            if (cmd.isEmpty()) throw new IllegalArgumentException("Scrie comanda după !, de exemplu !git status.");
-            CHECK_POOL.execute(check(cmd, null));
-            return null;
-        }
-        if (!isCommand(t)) throw new IllegalArgumentException("nu e o comandă: " + t);
-        String arg = t.substring("/check".length()).strip();
-        String text;
-        if (arg.isEmpty()) {
-            String c = checkCommand();
-            text = c == null ? "Nicio verificare după tururi. Setează una cu /check <comandă>, de exemplu /check ./gradlew test."
-                : "Verificarea după tururi: " + c + ". Rulează în folderul firului după fiecare tur care schimbă fișiere; /check off o oprește.";
-        } else if (arg.equals("off")) {
-            store.saveSetting(project, CHECK_KEY, null);
-            text = "Verificarea după tururi e oprită.";
-        } else {
-            store.saveSetting(project, CHECK_KEY, arg);
-            text = "Verificarea după tururi: " + arg + ". Rulează în folderul firului după fiecare tur care schimbă fișiere"
-                + " (pentru tot proiectul); /check off o oprește.";
-        }
-        int seq = store.append(thread, ChatStore.SYSTEM, SETTING, null, "ok", text, null);
-        return new Entry(seq, ChatStore.SYSTEM, SETTING, null, true, text, null);
-    }
-
-    /** The check after answer #reply, registered as running; null when the project has none. */
-    private Runnable checkAfter(int reply) {
-        try {
-            String cmd = checkCommand();
-            return cmd == null ? null : check(cmd, reply);
-        } catch (Exception e) {
-            System.err.println("aibrain-chat: verificarea nu a pornit: " + e.getMessage());
-            return null;
-        }
-    }
-
-    /** Register a check (it shows as running from now) and return what runs it. */
-    private Runnable check(String cmd, Integer after) {
-        int id = after != null ? after : -MANUAL.incrementAndGet();
-        Agenda.CheckRun c = new Agenda.CheckRun(id, (after != null ? "verificare după #" + after : "comanda") + ": " + cmd,
-            System.currentTimeMillis());
-        Agenda.checkStarted(thread, c);
-        return () -> {
-            try {
-                String text;
-                String name = after != null ? after + ".check" : "cmd-" + System.currentTimeMillis() + "-" + (-id) + ".check";
-                Path out = files.output(name);
-                String head = after != null ? "Verificare după #" + after : "Comanda " + cmd;
-                try {
-                    TurnCheck.Outcome o = TurnCheck.run(workdir, cmd, out);
-                    String verdict = o.stopped() != null ? "❌ oprită (" + o.stopped() + ")"
-                        : o.ok() ? (after != null ? "✅ trece" : "✅ cod 0") : "❌ " + (after != null ? "pică" : "eșuată") + " (cod " + o.code() + ")";
-                    text = head + ": " + verdict + (after != null ? " · " + cmd : "") + " · " + TurnCheck.duration(o.ms())
-                        + " · ieșirea: " + out;
-                    // A check that passes says so in one line; anything else shows its last lines.
-                    if ((!o.ok() || after == null) && !o.tail().isBlank()) text += "\n" + o.tail();
-                } catch (Exception e) {
-                    text = head + ": ❌ nu a pornit: " + e.getMessage();
-                }
-                store.append(thread, ChatStore.SYSTEM, CHECK, null, "ok", text, null);
-            } catch (Exception e) {
-                System.err.println("aibrain-chat: rezultatul verificării nu a fost salvat: " + e.getMessage());
-            } finally {
-                Agenda.checkEnded(thread, c);
-            }
-        };
+        return checks.command(input);
     }
 
     /** Wait until no check of this thread runs (the terminal chat shows their lines in order). */
     public void awaitChecks() throws InterruptedException {
-        Agenda.awaitChecks(thread);
+        checks.await();
     }
 
     // ---- the topic thread's git (its own worktree and branch) ----
