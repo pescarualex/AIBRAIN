@@ -1,0 +1,37 @@
+package com.aibrain.chat;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** A turn in progress: its message (0 until stored), start time and steps so far. */
+final class TurnRun {
+    volatile int seq;
+    /** Another agent of the thread worked at the same time (its changes may show in this turn's diff). */
+    volatile boolean overlap;
+    final long start = System.currentTimeMillis();
+    final List<ChatEngine.Step> steps = new ArrayList<>();
+    int dropped;
+
+    synchronized void add(ChatEngine.Step s) {
+        if (steps.size() < ChatEngine.MAX_STEPS) steps.add(s); else dropped++;
+    }
+
+    synchronized List<ChatEngine.Step> snapshot() {
+        List<ChatEngine.Step> out = new ArrayList<>(steps);
+        if (dropped > 0) out.add(new ChatEngine.Step("note", "încă " + dropped + " pași, neafișați"));
+        return out;
+    }
+
+    /** The steps to keep with the answer: without a last note that is the answer's own beginning. */
+    synchronized List<ChatEngine.Step> finished(String answer) {
+        List<ChatEngine.Step> out = snapshot();
+        if (!out.isEmpty() && answer != null) {
+            ChatEngine.Step last = out.get(out.size() - 1);
+            String t = last.text().endsWith("…") ? last.text().substring(0, last.text().length() - 1) : last.text();
+            // Steps are one line: compare with the answer's whitespace collapsed the same way.
+            String a = answer.strip().replaceAll("\\s+", " ");
+            if (last.kind().equals("note") && !t.isBlank() && a.startsWith(t.strip())) out.remove(out.size() - 1);
+        }
+        return out;
+    }
+}

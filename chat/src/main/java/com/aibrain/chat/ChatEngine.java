@@ -368,7 +368,7 @@ public final class ChatEngine implements AutoCloseable {
 
     /** A recipient works, or has an earlier message waiting. */
     private static boolean mustWait(long thread, List<String> recipients) {
-        Map<String, Run> w = WORKING.getOrDefault(thread, Map.of());
+        Map<String, TurnRun> w = WORKING.getOrDefault(thread, Map.of());
         for (String a : recipients) if (w.containsKey(a)) return true;
         for (QueuedMessage q : QUEUES.getOrDefault(thread, List.of()))
             for (String a : recipients) if (q.route.recipients().contains(a)) return true;
@@ -380,13 +380,13 @@ public final class ChatEngine implements AutoCloseable {
         List<QueuedMessage> l = QUEUES.get(thread);
         if (l == null) return;
         Set<String> before = new java.util.HashSet<>();
-        Map<String, Run> w = WORKING.getOrDefault(thread, Map.of());
+        Map<String, TurnRun> w = WORKING.getOrDefault(thread, Map.of());
         for (QueuedMessage q : l) {
             List<String> to = q.route.recipients();
             boolean free = !q.starting && to.stream().noneMatch(a -> w.containsKey(a) || before.contains(a));
             before.addAll(to);
             if (!free) continue;
-            Map<String, Run> runs;
+            Map<String, TurnRun> runs;
             try {
                 runs = claim(thread, q.workdir, to);
             } catch (BusyException e) {
@@ -400,7 +400,7 @@ public final class ChatEngine implements AutoCloseable {
     }
 
     /** A waiting message goes now, through an engine of its own (the one that queued it may be closed). */
-    private static void sendQueued(long thread, QueuedMessage q, Map<String, Run> runs) {
+    private static void sendQueued(long thread, QueuedMessage q, Map<String, TurnRun> runs) {
         try (ChatEngine e = open(q.root, q.topic)) {
             e.sendClaimed(q.route, new Listener() {
                 @Override public void sent(Entry message) { unqueue(thread, q); }
@@ -410,7 +410,7 @@ public final class ChatEngine implements AutoCloseable {
             System.err.println("aibrain-chat: mesajul din coadă nu a plecat: " + ex.getMessage());
         } finally {
             unqueue(thread, q);
-            for (Map.Entry<String, Run> r : runs.entrySet()) release(thread, r.getKey(), r.getValue());
+            for (Map.Entry<String, TurnRun> r : runs.entrySet()) release(thread, r.getKey(), r.getValue());
         }
     }
 
@@ -469,7 +469,7 @@ public final class ChatEngine implements AutoCloseable {
      * Agents working, per thread, across every engine of this process (the desktop tab and the web
      * server it runs share it). Another agent of the same thread can take a message meanwhile.
      */
-    private static final Map<Long, Map<String, Run>> WORKING = new HashMap<>();
+    private static final Map<Long, Map<String, TurnRun>> WORKING = new HashMap<>();
 
     /**
      * The project directory of each thread in WORKING: the threads of one project (topics) share
@@ -480,50 +480,17 @@ public final class ChatEngine implements AutoCloseable {
     /** Most steps kept per turn; a long turn keeps its first ones and says how many came after. */
     static final int MAX_STEPS = 400;
 
-    /** A turn in progress: its message (0 until stored), start time and steps so far. */
-    private static final class Run {
-        volatile int seq;
-        /** Another agent of the thread worked at the same time (its changes may show in this turn's diff). */
-        volatile boolean overlap;
-        final long start = System.currentTimeMillis();
-        final List<Step> steps = new ArrayList<>();
-        int dropped;
-
-        synchronized void add(Step s) {
-            if (steps.size() < MAX_STEPS) steps.add(s); else dropped++;
-        }
-
-        synchronized List<Step> snapshot() {
-            List<Step> out = new ArrayList<>(steps);
-            if (dropped > 0) out.add(new Step("note", "încă " + dropped + " pași, neafișați"));
-            return out;
-        }
-
-        /** The steps to keep with the answer: without a last note that is the answer's own beginning. */
-        synchronized List<Step> finished(String answer) {
-            List<Step> out = snapshot();
-            if (!out.isEmpty() && answer != null) {
-                Step last = out.get(out.size() - 1);
-                String t = last.text().endsWith("…") ? last.text().substring(0, last.text().length() - 1) : last.text();
-                // Steps are one line: compare with the answer's whitespace collapsed the same way.
-                String a = answer.strip().replaceAll("\\s+", " ");
-                if (last.kind().equals("note") && !t.isBlank() && a.startsWith(t.strip())) out.remove(out.size() - 1);
-            }
-            return out;
-        }
-    }
-
-    private static synchronized Map<String, Run> claim(long thread, Path root, List<String> agents) throws BusyException {
-        Map<String, Run> working = WORKING.computeIfAbsent(thread, k -> new HashMap<>());
+    private static synchronized Map<String, TurnRun> claim(long thread, Path root, List<String> agents) throws BusyException {
+        Map<String, TurnRun> working = WORKING.computeIfAbsent(thread, k -> new HashMap<>());
         String why = busyMessage(working.keySet(), agents);
         if (why != null) throw new BusyException(why);
         ROOTS.put(thread, root);
-        List<Run> project = projectRuns(root);
+        List<TurnRun> project = projectRuns(root);
         boolean together = !project.isEmpty() || agents.size() > 1;
-        if (together) for (Run r : project) r.overlap = true;
-        Map<String, Run> mine = new HashMap<>();
+        if (together) for (TurnRun r : project) r.overlap = true;
+        Map<String, TurnRun> mine = new HashMap<>();
         for (String a : agents) {
-            Run r = new Run();
+            TurnRun r = new TurnRun();
             r.overlap = together;
             working.put(a, r);
             mine.put(a, r);
@@ -532,28 +499,28 @@ public final class ChatEngine implements AutoCloseable {
     }
 
     /** Turns in progress in any thread of the project at {@code root} (this process only). */
-    private static synchronized List<Run> projectRuns(Path root) {
-        List<Run> out = new ArrayList<>();
-        for (Map.Entry<Long, Map<String, Run>> e : WORKING.entrySet())
+    private static synchronized List<TurnRun> projectRuns(Path root) {
+        List<TurnRun> out = new ArrayList<>();
+        for (Map.Entry<Long, Map<String, TurnRun>> e : WORKING.entrySet())
             if (root.equals(ROOTS.get(e.getKey()))) out.addAll(e.getValue().values());
         return out;
     }
 
     /** The agent is free again, if {@code run} is still its turn; a message waiting for it starts now. */
-    private static synchronized void release(long thread, String agent, Run run) {
-        Map<String, Run> working = WORKING.get(thread);
+    private static synchronized void release(long thread, String agent, TurnRun run) {
+        Map<String, TurnRun> working = WORKING.get(thread);
         if (working != null && working.remove(agent, run)) dispatch(thread);
     }
 
-    private static synchronized Run run(long thread, String agent) {
-        Map<String, Run> working = WORKING.get(thread);
+    private static synchronized TurnRun run(long thread, String agent) {
+        Map<String, TurnRun> working = WORKING.get(thread);
         return working == null ? null : working.get(agent);
     }
 
     /** Agents of this thread working on a turn started in this process. */
     public List<String> working() {
         synchronized (ChatEngine.class) {
-            Map<String, Run> w = WORKING.get(thread);
+            Map<String, TurnRun> w = WORKING.get(thread);
             List<String> out = new ArrayList<>();
             for (String a : AGENTS) if (w != null && w.containsKey(a)) out.add(a);
             return out;
@@ -565,7 +532,7 @@ public final class ChatEngine implements AutoCloseable {
         List<Live> out = new ArrayList<>();
         long now = System.currentTimeMillis();
         for (String a : AGENTS) {
-            Run r = run(thread, a);
+            TurnRun r = run(thread, a);
             if (r != null && r.seq > 0) out.add(new Live(a, r.seq, now - r.start, r.snapshot()));
         }
         synchronized (ChatEngine.class) {
@@ -578,7 +545,7 @@ public final class ChatEngine implements AutoCloseable {
     /** Why a message to {@code recipients} cannot go now (Romanian), or null when it can. */
     public String busyMessage(List<String> recipients) {
         synchronized (ChatEngine.class) {
-            Map<String, Run> w = WORKING.get(thread);
+            Map<String, TurnRun> w = WORKING.get(thread);
             return busyMessage(w == null ? Set.of() : w.keySet(), recipients);
         }
     }
@@ -613,9 +580,9 @@ public final class ChatEngine implements AutoCloseable {
     /** The agents taken for a message ({@link #claimOrQueue}), or the id of the message put in the queue. */
     public static final class Claim {
         private final int queued;
-        private final Map<String, Run> runs;
+        private final Map<String, TurnRun> runs;
 
-        private Claim(int queued, Map<String, Run> runs) {
+        private Claim(int queued, Map<String, TurnRun> runs) {
             this.queued = queued;
             this.runs = runs;
         }
@@ -645,11 +612,11 @@ public final class ChatEngine implements AutoCloseable {
         try {
             sendClaimed(route, listener, claim.runs);
         } finally {
-            for (Map.Entry<String, Run> e : claim.runs.entrySet()) release(thread, e.getKey(), e.getValue());   // no-op when already free
+            for (Map.Entry<String, TurnRun> e : claim.runs.entrySet()) release(thread, e.getKey(), e.getValue());   // no-op when already free
         }
     }
 
-    private void sendClaimed(Route route, Listener listener, Map<String, Run> runs) throws Exception {
+    private void sendClaimed(Route route, Listener listener, Map<String, TurnRun> runs) throws Exception {
         List<String> recipients = route.recipients();
         String text = route.text();
         // Marked with the message: every screen shows it as a plan from the start.
@@ -660,7 +627,7 @@ public final class ChatEngine implements AutoCloseable {
         });
         String asked = route.plan() ? PLAN_NOTE + text : text;
         for (String name : recipients) {
-            Run r = run(thread, name);
+            TurnRun r = run(thread, name);
             if (r != null) r.seq = seq;
         }
         List<Runnable> tasks = new ArrayList<>();
@@ -672,7 +639,7 @@ public final class ChatEngine implements AutoCloseable {
                 boolean fresh = state.sessionId() == null;
                 Prompts.Built built = Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, seq, asked,
                     recipients, fresh, state.deliveredSeq());
-                Run mine = runs.get(name);
+                TurnRun mine = runs.get(name);
                 tasks.add(() -> {
                     Entry reply = runAgent(agent, seq, asked, recipients, state, built, route.plan());
                     // Counted as running before the agent is free: "nobody works" comes with the check's line.
@@ -721,8 +688,8 @@ public final class ChatEngine implements AutoCloseable {
         String name = agent.name();
         String note = null;
         Result r;
-        Run live = run(thread, name);
-        Run steps = live != null ? live : new Run();
+        TurnRun live = run(thread, name);
+        TurnRun steps = live != null ? live : new TurnRun();
         Consumer<Step> onStep = steps::add;
         TurnGit.Snap before = TurnGit.snapshot(workdir);
         try {
