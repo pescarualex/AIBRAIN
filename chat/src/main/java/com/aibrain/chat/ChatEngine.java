@@ -69,58 +69,11 @@ public final class ChatEngine implements AutoCloseable {
         }
     }
 
-    /** Where each turn's diff is kept: ~/.aibrain/turns/<thread>/<seq>.diff (and .big, the files left out). */
-    static Path turnsDir() {
-        return Path.of(System.getenv().getOrDefault("HOME", System.getProperty("user.home")), ".aibrain", "turns");
-    }
-
     /** Saved diffs are kept this long, then deleted (the turn's buttons then say so). */
-    static final java.time.Duration KEEP_DIFFS = java.time.Duration.ofDays(90);
+    static final java.time.Duration KEEP_DIFFS = TurnFiles.KEEP;
 
     /** A saved diff bigger than this is not kept (shown and undone from git while its objects last). */
-    static final int MAX_SAVED_DIFF = 20_000_000;
-
-    private static final java.util.concurrent.atomic.AtomicBoolean DIFFS_CLEANED = new java.util.concurrent.atomic.AtomicBoolean();
-
-    /** Once per process, in the background: drop saved diffs older than {@link #KEEP_DIFFS}. */
-    private static void cleanDiffs() {
-        if (!DIFFS_CLEANED.compareAndSet(false, true)) return;
-        Thread t = new Thread(() -> {
-            java.nio.file.attribute.FileTime limit = java.nio.file.attribute.FileTime.from(java.time.Instant.now().minus(KEEP_DIFFS));
-            try (java.util.stream.Stream<Path> s = java.nio.file.Files.walk(turnsDir())) {
-                s.filter(java.nio.file.Files::isRegularFile).forEach(f -> {
-                    try {
-                        if (java.nio.file.Files.getLastModifiedTime(f).compareTo(limit) < 0) java.nio.file.Files.delete(f);
-                    } catch (Exception ignore) {
-                        // gone
-                    }
-                });
-            } catch (Exception ignore) {
-                // no diffs yet
-            }
-        }, "aibrain-turn-diffs");
-        t.setDaemon(true);
-        t.start();
-    }
-
-    private Path diffFile(int seq) { return turnsDir().resolve(String.valueOf(thread)).resolve(seq + ".diff"); }
-
-    private Path bigFile(int seq) { return turnsDir().resolve(String.valueOf(thread)).resolve(seq + ".big"); }
-
-    /** A stored turn's changes with what is saved next to it. */
-    private Changes saved(int seq, Changes ch) {
-        if (ch == null) return null;
-        Path d = diffFile(seq), b = bigFile(seq);
-        List<String> big = List.of();
-        try {
-            if (java.nio.file.Files.exists(b))
-                big = java.nio.file.Files.readAllLines(b, java.nio.charset.StandardCharsets.UTF_8).stream()
-                    .filter(l -> !l.isBlank()).toList();
-        } catch (Exception ignore) {
-            // shown without them
-        }
-        return ch.with(java.nio.file.Files.exists(d) ? d.toString() : null, big);
-    }
+    static final int MAX_SAVED_DIFF = TurnFiles.MAX_DIFF;
 
     /** An agent working on #seq right now, with the steps so far. */
     public record Live(String agent, int seq, long elapsedMs, List<Step> steps) {}
@@ -236,7 +189,11 @@ public final class ChatEngine implements AutoCloseable {
         this.root = root;
         this.workdir = workdir;
         this.branch = branch;
+        this.files = new TurnFiles(thread);
     }
+
+    /** The files kept next to this thread's messages: diffs, big-file lists, check outputs. */
+    private final TurnFiles files;
 
     /** Where the agents work: the topic thread's own worktree, or the project itself. */
     private final Path workdir;
@@ -268,7 +225,7 @@ public final class ChatEngine implements AutoCloseable {
         String project = ChatBridge.projectKey(root.toString());
         String t = ChatStore.topic(topic);
         ChatStore store = new ChatStore(ChatBridge.open());
-        cleanDiffs();
+        TurnFiles.cleanOnce();
         try {
             long thread = store.thread(project, t, root.toString());
             Path workdir = root;
@@ -351,7 +308,7 @@ public final class ChatEngine implements AutoCloseable {
             boolean plan = plans.contains(m.seq()) || (m.replyTo() != null && plans.contains(m.replyTo()));
             Entry e = entry(m, plan ? PLAN : null);
             List<Step> s = steps.getOrDefault(m.seq(), List.of());
-            Changes ch = saved(m.seq(), changes.get(m.seq()));
+            Changes ch = files.withSaved(m.seq(), changes.get(m.seq()));
             out.add(s.isEmpty() && ch == null ? e
                 : new Entry(e.seq(), e.author(), e.recipients(), e.replyTo(), e.ok(), e.text(), e.note(), s, ch));
         }
@@ -854,40 +811,23 @@ public final class ChatEngine implements AutoCloseable {
             return null;
         }
         try {
-            java.nio.file.Files.createDirectories(diffFile(reply).getParent());
-            // Never keep an older file under this name (a database made anew reuses thread ids).
-            if (turn.diff().length <= MAX_SAVED_DIFF) java.nio.file.Files.write(diffFile(reply), turn.diff());
-            else java.nio.file.Files.deleteIfExists(diffFile(reply));
-            if (!ch.big().isEmpty())
-                java.nio.file.Files.writeString(bigFile(reply), String.join("\n", ch.big()) + "\n");
-            else java.nio.file.Files.deleteIfExists(bigFile(reply));
+            files.save(reply, ch, turn.diff());
         } catch (Exception e) {
             System.err.println("aibrain-chat: diff-ul turului nu a fost salvat: " + e.getMessage());
         }
-        return saved(reply, ch);
+        return files.withSaved(reply, ch);
     }
 
     private Changes stored(int seq) throws Exception {
-        Changes ch = saved(seq, store.changes(thread, seq - 1, seq).get(seq));
+        Changes ch = files.withSaved(seq, store.changes(thread, seq - 1, seq).get(seq));
         if (ch == null) throw new IllegalStateException("răspunsul #" + seq + " nu are modificări înregistrate");
         return ch;
-    }
-
-    /** The turn's diff: saved with its answer; for turns from before that, from git while its objects last. */
-    private byte[] diffOf(int seq, Changes ch) throws Exception {
-        if (ch.file() != null) return java.nio.file.Files.readAllBytes(Path.of(ch.file()));
-        try {
-            return TurnGit.diffBytes(workdir, ch.before(), ch.after(), null);
-        } catch (IllegalStateException e) {
-            throw new IllegalStateException("diff-ul turului #" + seq + " nu mai există (păstrat "
-                + KEEP_DIFFS.toDays() + " de zile)");
-        }
     }
 
     /** The unified diff of what the turn answered by #seq changed in the project. */
     public String diff(int seq) throws Exception {
         Changes ch = stored(seq);
-        return TurnGit.shown(diffOf(seq, ch), 400_000);
+        return TurnGit.shown(files.read(seq, ch, workdir), 400_000);
     }
 
     /**
@@ -900,7 +840,7 @@ public final class ChatEngine implements AutoCloseable {
         if (ch.reverted()) throw new IllegalStateException("modificările turului #" + seq + " au fost deja anulate");
         if (!projectRuns(workdir).isEmpty())
             throw new BusyException("Așteaptă să termine agenții (de pe toate firele proiectului) înainte de a anula modificări.");
-        String why = TurnGit.revert(workdir, diffOf(seq, ch));
+        String why = TurnGit.revert(workdir, files.read(seq, ch, workdir));
         if (why != null) throw new IllegalStateException(why);
         String text = "Utilizatorul a anulat modificările făcute în proiect de răspunsul #" + seq
             + " (" + ch.files() + (ch.files() == 1 ? " fișier" : " fișiere") + ")"
@@ -930,7 +870,7 @@ public final class ChatEngine implements AutoCloseable {
         if (seqs.isEmpty()) throw new IllegalStateException("nicio modificare de anulat după #" + before);
         // Every diff first: a missing one stops it before any file changes.
         Map<Integer, byte[]> diffs = new HashMap<>();
-        for (int s : seqs) diffs.put(s, diffOf(s, saved(s, all.get(s))));
+        for (int s : seqs) diffs.put(s, files.read(s, files.withSaved(s, all.get(s)), workdir));
         List<Integer> undone = new ArrayList<>();
         for (int s : seqs) {
             byte[] d = diffs.get(s);
@@ -948,7 +888,7 @@ public final class ChatEngine implements AutoCloseable {
         }
         java.util.Set<String> big = new java.util.TreeSet<>();
         // The big files are kept next to the saved diff, not in the database: read them from there, as revert does.
-        for (int s : undone) big.addAll(saved(s, all.get(s)).big());
+        for (int s : undone) big.addAll(files.withSaved(s, all.get(s)).big());
         List<Integer> asc = new ArrayList<>(undone);
         java.util.Collections.sort(asc);
         String text = "Utilizatorul a revenit la starea proiectului de dinainte de #" + before
@@ -1066,7 +1006,7 @@ public final class ChatEngine implements AutoCloseable {
             try {
                 String text;
                 String name = after != null ? after + ".check" : "cmd-" + System.currentTimeMillis() + "-" + (-id) + ".check";
-                Path out = turnsDir().resolve(String.valueOf(thread)).resolve(name);
+                Path out = files.output(name);
                 String head = after != null ? "Verificare după #" + after : "Comanda " + cmd;
                 try {
                     TurnCheck.Outcome o = TurnCheck.run(workdir, cmd, out);
