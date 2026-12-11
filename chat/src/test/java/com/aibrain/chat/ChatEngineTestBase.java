@@ -63,6 +63,17 @@ abstract class ChatEngineTestBase {
                 + agent + " \"$@\"\n");
             Files.setPosixFilePermissions(w, PosixFilePermissions.fromString("rwxr-xr-x"));
         }
+        // Saved diffs from long ago, before the first engine of this process cleans them (once per process).
+        Path turns = Path.of(env("HOME"), ".aibrain", "turns", "999999");
+        if (!Files.exists(turns)) {
+            Files.createDirectories(turns);
+            Files.writeString(turns.resolve("1.diff"), "vechi\n");
+            Files.setLastModifiedTime(turns.resolve("1.diff"),
+                java.nio.file.attribute.FileTime.from(java.time.Instant.now().minus(java.time.Duration.ofDays(91))));
+            Files.writeString(turns.resolve("3.diff"), "nou\n");
+            Files.setLastModifiedTime(turns.resolve("3.diff"),
+                java.nio.file.attribute.FileTime.from(java.time.Instant.now().minus(java.time.Duration.ofDays(89))));
+        }
     }
 
     @BeforeEach

@@ -312,4 +312,66 @@ class ChatEngineChangesTest extends ChatEngineTestBase {
         assertNull(r.changes());
         assertTrue(Files.exists(d.resolve("x.txt")));
     }
+
+    @Test
+    void savedDiffsOlderThan90DaysAreDropped() throws Exception {
+        open(project("Curățenie"));
+        Path old = Path.of(env("HOME"), ".aibrain", "turns", "999999");
+        waitFor(() -> !Files.exists(old.resolve("1.diff")), 10, "diff-ul vechi șters");
+        assertTrue(Files.exists(old.resolve("3.diff")));
+    }
+
+    @Test
+    void aBigFileThatWasThereBeforeIsNotTheTurns() throws Exception {
+        Path p = project("MareDinainte");
+        Files.write(p.resolve("mare.bin"), new byte[10_000]);
+        ChatEngine e = open(p);
+        knob("MOCK_EDIT_CLAUDE", "README.md");
+        ChatEngine.Changes ch = send(e, "@claude schimbă").reply("claude").changes();
+        assertEquals(List.of(), ch.big());
+        // Changed by the turn, it is.
+        noKnobs();
+        knob("MOCK_DELAY_CLAUDE", "2");
+        Heard h = new Heard();
+        Thread t = sendLater(e, "@claude schimbă-l", h);
+        waitWorking(e, "claude");
+        Files.write(p.resolve("mare.bin"), new byte[10_001]);
+        t.join(30_000);
+        assertEquals(List.of("mare.bin"), h.reply("claude").changes().big());
+        assertEquals(0, h.reply("claude").changes().files());
+    }
+
+    @Test
+    void blankLinesOfTheBigListAreIgnored() throws Exception {
+        Path p = project("Linii");
+        ChatEngine e = open(p);
+        knob("MOCK_EDIT_CLAUDE", "README.md");
+        send(e, "@claude schimbă");
+        Files.writeString(turns(e).resolve("2.big"), "\n a.bin\n\n   \nb.bin\n");
+        assertEquals(List.of(" a.bin", "b.bin"), e.entry(2).changes().big());
+    }
+
+    @Test
+    void aHugeDiffIsNotSavedButStillShownAndUndone() throws Exception {
+        Path p = project("Uriaș");
+        ChatEngine e = open(p);
+        knob("MOCK_DELAY_CLAUDE", "2");
+        Heard h = new Heard();
+        Thread t = sendLater(e, "@claude scrie mult", h);
+        waitWorking(e, "claude");
+        String line = "x".repeat(99) + "\n";
+        String body = line.repeat(40);                          // 4000 bytes: under the big-file limit
+        Files.createDirectories(p.resolve("multe"));
+        for (int i = 0; i < 5200; i++) Files.writeString(p.resolve("multe/f" + i + ".txt"), body);
+        t.join(60_000);
+        ChatEngine.Changes ch = h.reply("claude").changes();
+        assertEquals(5200, ch.files());
+        assertNull(ch.file());
+        assertFalse(Files.exists(turns(e).resolve("2.diff")));
+        String d = e.diff(2);
+        assertTrue(d.startsWith("diff --git a/multe/f0.txt b/multe/f0.txt"), d.substring(0, 100));   // from git
+        assertTrue(d.length() > 400_000 && d.length() < 401_000, "afișat tăiat: " + d.length());
+        e.revert(2);
+        assertFalse(Files.exists(p.resolve("multe/f0.txt")));
+    }
 }

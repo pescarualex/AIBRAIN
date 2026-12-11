@@ -203,6 +203,38 @@ class ChatEngineQueueTest extends ChatEngineTestBase {
         assertEquals("claude răspunde la: apoi", watcher.entry(4).text());
     }
 
+    @Test
+    void aFreeAgentGoesPastMessagesWaitingForTheOther() throws Exception {
+        ChatEngine e = open(project("Trece"));
+        knob("MOCK_DELAY_CLAUDE", "2");
+        Thread t = sendLater(e, "@claude lung", new Heard());
+        waitWorking(e, "claude");
+        noKnobs();
+        assertTrue(e.claimOrQueue(ChatEngine.parse("@claude apoi")).queued() > 0);
+        ChatEngine.Route r = ChatEngine.parse("@codex acum");
+        ChatEngine.Claim c = e.claimOrQueue(r);
+        assertEquals(0, c.queued());
+        Heard h = new Heard();
+        e.send(c, r, h);
+        assertEquals("codex răspunde la: acum", h.reply("codex").text());
+        assertEquals(1, e.queued().size());
+        t.join(30_000);
+    }
+
+    @Test
+    void stopAlsoStopsARunningCommand() throws Exception {
+        ChatEngine e = open(project("StopComandă"));
+        e.command("!sleep 30");
+        waitFor(() -> !e.live().isEmpty(), 5, "comanda pornită");
+        Thread.sleep(300);
+        long t0 = System.currentTimeMillis();
+        ChatEngine.cancel();
+        e.awaitChecks();
+        assertTrue(System.currentTimeMillis() - t0 < 10_000);
+        String text = e.last(1).get(0).text();
+        assertTrue(text.startsWith("Comanda sleep 30: ❌ oprită (oprit de utilizator) · "), text);
+    }
+
     private static List<String> texts(ChatEngine e) {
         try {
             return e.after(0).stream().map(ChatEngine.Entry::text).toList();

@@ -69,6 +69,23 @@ class ChatEngineTurnTest extends ChatEngineTestBase {
         assertEquals(e.threadId(), open(p, "un subiect").threadId());
     }
 
+    @Test
+    void aTopicWhoseWorktreeCannotBeMadeDoesNotOpen() throws Exception {
+        Path p = project("FărăWorktree");
+        ChatEngine e = ChatEngine.open(p, "blocat");
+        Path wt = e.workdir();
+        e.close();
+        git(p, "worktree", "remove", "--force", wt.toString());
+        Files.writeString(wt, "un fișier unde ar fi folderul\n");
+        try {
+            IllegalStateException x = assertThrows(IllegalStateException.class, () -> ChatEngine.open(p, "blocat"));
+            assertTrue(x.getMessage().startsWith("nu am putut crea worktree-ul firului: "), x.getMessage());
+        } finally {
+            Files.delete(wt);
+        }
+        assertEquals(wt, open(p, "blocat").workdir());           // made again once the way is clear
+    }
+
     // ---------------------------------------------------------------- one turn
 
     @Test
