@@ -41,24 +41,31 @@ final class PhoneDialog {
         how.getStyleClass().add("phone-text");
 
         ImageView qr = new ImageView();
-        try {
-            qr.setImage(image(ChatServer.qrModules(h.url)));
-        } catch (Exception e) {
-            how.setText("Codul QR nu a putut fi generat (" + e.getMessage() + "). Folosește linkul de mai jos.");
-        }
-
-        TextField link = new TextField(h.url);
+        TextField link = new TextField();
         link.setEditable(false);
         link.getStyleClass().add("phone-link");
         HBox.setHgrow(link, Priority.ALWAYS);
+        // A one-time pairing link: a new one each time the dialog opens or "Link nou" is pressed.
+        Runnable fresh = () -> {
+            String url = h.pairingUrl();
+            link.setText(url);
+            try {
+                qr.setImage(image(ChatServer.qrModules(url)));
+            } catch (Exception e) {
+                how.setText("Codul QR nu a putut fi generat (" + e.getMessage() + "). Folosește linkul de mai jos.");
+            }
+        };
+        fresh.run();
         Button copy = new Button("Copiază linkul");
         copy.setOnAction(e -> {
             ClipboardContent c = new ClipboardContent();
-            c.putString(h.url);
+            c.putString(link.getText());
             Clipboard.getSystemClipboard().setContent(c);
             copy.setText("Copiat");
         });
-        HBox linkRow = new HBox(8, link, copy);
+        Button renew = new Button("Link nou");
+        renew.setOnAction(e -> { fresh.run(); copy.setText("Copiază linkul"); });
+        HBox linkRow = new HBox(8, link, copy, renew);
         linkRow.setAlignment(Pos.CENTER_LEFT);
 
         VBox notes = new VBox(4);
@@ -68,8 +75,55 @@ final class PhoneDialog {
             l.getStyleClass().add(n.startsWith("Atenție") || n.startsWith("Pentru aplicație") ? "phone-warn" : "phone-dim");
             notes.getChildren().add(l);
         }
-        Label secret = new Label("Linkul conține tokenul de acces: nu-l trimite altcuiva.");
+        Label secret = new Label("Linkul asociază un dispozitiv nou: merge o singură dată, "
+            + com.aibrain.chat.WebAccess.PAIR_MINUTES + " minute. Nu-l trimite altcuiva.");
+        secret.setWrapText(true);
         secret.getStyleClass().add("phone-dim");
+
+        // The paired devices: a lost phone is revoked from here.
+        Label devTitle = new Label("Dispozitive asociate");
+        devTitle.getStyleClass().add("phone-title");
+        VBox devList = new VBox(6);
+        Runnable[] refresh = new Runnable[1];
+        refresh[0] = () -> {
+            devList.getChildren().clear();
+            try {
+                var devices = h.access().devices();
+                if (devices.isEmpty()) {
+                    Label none = new Label("Niciunul încă.");
+                    none.getStyleClass().add("phone-dim");
+                    devList.getChildren().add(none);
+                }
+                java.time.format.DateTimeFormatter f = java.time.format.DateTimeFormatter.ofPattern("d MMM HH:mm");
+                for (var d : devices) {
+                    String seen = java.time.Instant.ofEpochMilli(d.lastSeen()).atZone(java.time.ZoneId.systemDefault()).format(f);
+                    Label l = new Label(d.name + "  ·  folosit " + seen + (h.https ? (d.hasPasskey() ? "  ·  cu amprentă" : "  ·  fără amprentă") : ""));
+                    l.setWrapText(true);
+                    l.getStyleClass().add("phone-text");
+                    Region g = new Region();
+                    HBox.setHgrow(g, Priority.ALWAYS);
+                    Button revoke = new Button("Revocă");
+                    revoke.setOnAction(e -> {
+                        try {
+                            if (h.access().revoke(d.id)) h.access().audit(null, null, "revocat", d.name + " (din aplicația desktop)");
+                        } catch (Exception ex) {
+                            System.err.println("[desktop] revocarea a eșuat: " + ex);
+                        }
+                        refresh[0].run();
+                    });
+                    HBox row = new HBox(8, l, g, revoke);
+                    row.setAlignment(Pos.CENTER_LEFT);
+                    devList.getChildren().add(row);
+                }
+            } catch (Exception e) {
+                Label err = new Label("Lista nu a putut fi citită: " + e.getMessage());
+                err.getStyleClass().add("phone-warn");
+                devList.getChildren().add(err);
+            }
+        };
+        refresh[0].run();
+        Button reload = new Button("Reîmprospătează");
+        reload.setOnAction(e -> refresh[0].run());
 
         Button close = new Button("Închide");
         close.setDefaultButton(true);
@@ -78,7 +132,10 @@ final class PhoneDialog {
         HBox.setHgrow(gap, Priority.ALWAYS);
         HBox buttons = new HBox(gap, close);
 
-        VBox root = new VBox(14, title, how, qr, linkRow, notes, secret, buttons);
+        HBox devHead = new HBox(8, devTitle, new Region(), reload);
+        HBox.setHgrow(devHead.getChildren().get(1), Priority.ALWAYS);
+        devHead.setAlignment(Pos.CENTER_LEFT);
+        VBox root = new VBox(14, title, how, qr, linkRow, notes, secret, devHead, devList, buttons);
         root.setAlignment(Pos.TOP_CENTER);
         root.setPadding(new Insets(22));
         root.setPrefWidth(520);

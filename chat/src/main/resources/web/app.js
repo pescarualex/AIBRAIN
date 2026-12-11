@@ -358,6 +358,56 @@ $('usageBtn').addEventListener('click', () => {
   localStorage.setItem('aibrain.usage', open ? '1' : '');
 });
 
+// ------------------------------------------------------------------ devices and access log
+
+const when = (ms) => new Date(ms).toLocaleString('ro-RO', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+async function loadDevices() {
+  const box = $('devices');
+  try {
+    const r = await api('/api/devices');
+    let h = '<div class="lbl">Dispozitive asociate</div>';
+    for (const d of r.devices) {
+      h += '<div class="dev"><div><b>' + esc(d.name) + '</b>' + (d.id === r.current ? '<span class="me">acesta</span>' : '')
+        + '<div class="dim">' + esc(d.login || '') + ' · asociat ' + when(d.created) + ' · folosit ' + when(d.lastSeen)
+        + (r.passkey ? (d.passkey ? ' · cu amprentă' : ' · fără amprentă încă') : '') + '</div></div>'
+        + '<button class="btn revoke" data-id="' + esc(d.id) + '" data-name="' + esc(d.name) + '">Revocă</button></div>';
+    }
+    h += '<div class="dim" style="margin-top:6px">Un dispozitiv nefolosit ' + r.idleDays + ' de zile e uitat singur.'
+      + (r.passkey ? ' Amprenta se cere din nou la fiecare ' + r.unlockHours + ' ore.' : '') + '</div>';
+    if (r.passkey) h += '<div style="margin-top:8px"><button class="btn" id="lockBtn">Blochează acum</button></div>';
+    h += '<div class="lbl">Jurnal de acces</div><div class="audit">';
+    for (const a of r.audit) {
+      const bad = a.action === 'refuzat' || /refuzat|refuzată|expirat/.test(a.action);
+      h += '<div' + (bad ? ' class="bad"' : '') + '><span class="dim">' + esc((a.t || '').replace('T', ' ').slice(0, 16)) + '</span> '
+        + esc(a.action) + (a.kind ? ' (' + esc(a.kind) + ')' : '') + (a.name ? ' · ' + esc(a.name) : '')
+        + (a.from ? ' · ' + esc(a.from) : '') + (a.detail ? ' · ' + esc(a.detail) : '') + '</div>';
+    }
+    box.innerHTML = h + '</div>';
+  } catch (e) { box.innerHTML = '<div class="dim">' + esc(e.message) + '</div>'; }
+}
+
+$('devBtn').addEventListener('click', () => {
+  const open = $('devices').classList.toggle('open');
+  $('devBtn').classList.toggle('on', open);
+  if (open) loadDevices();
+});
+
+$('devices').addEventListener('click', async (ev) => {
+  const b = ev.target.closest && ev.target.closest('button');
+  if (!b) return;
+  if (b.id === 'lockBtn') {
+    try { await api('/api/lock', {}); } catch (e) { /* locked anyway on reload */ }
+    location.reload();
+    return;
+  }
+  if (b.classList.contains('revoke')) {
+    if (!confirm('Revoc „' + b.dataset.name + '”? Pe el chatul nu mai merge până nu e asociat din nou cu un cod QR de pe PC.')) return;
+    try { await api('/api/devices/revoke', { id: b.dataset.id }); } catch (e) { showHint(e.message, true); }
+    loadDevices();
+  }
+});
+
 // ------------------------------------------------------------------ composer
 
 const ROUTE = /^@(claude|codex|both)\b/i;

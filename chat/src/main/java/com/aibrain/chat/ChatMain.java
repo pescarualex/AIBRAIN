@@ -126,7 +126,7 @@ public final class ChatMain {
 
     static final String USAGE = """
         dual-cli [--project PATH] [--thread SUBIECT] [--new] [--history N] [--migrate]
-        dual-cli --serve [--https] [--bind tailscale|lan|ADRESĂ] [--port N] [--url URL] [--new-token]
+        dual-cli --serve [--https [--url URL]] [--bind tailscale|ADRESĂ] [--port N] [--new-token]
 
           Pornește chatul pentru proiectul (repo-ul git) din directorul curent,
           sau din PATH cu --project. --thread SUBIECT: alt fir al proiectului, cu sesiunile
@@ -147,9 +147,12 @@ public final class ChatMain {
 
           --serve           chatul în browser (telefon), pentru toate proiectele cu fir;
                             ascultă pe Tailscale (tailscale0) sau, fără el, doar local;
-                            linkul cu token și codul QR apar la pornire (port implicit 8765)
+                            intră doar contul tău Tailscale. Linkul de asociere (o singură
+                            dată, 10 minute) și codul QR apar la pornire; Enter dă unul nou
           --https           în spatele `tailscale serve` (HTTPS pe numele MagicDNS, se poate
-                            instala ca aplicație pe telefon): ascultă doar local""";
+                            instala ca aplicație pe telefon, cu amprentă): ascultă doar local
+          --bind ADRESĂ     doar localhost sau o adresă Tailscale (rețeaua locală, nu)
+          --new-token       uită toate dispozitivele asociate (se asociază din nou)""";
 
     void loop(boolean startNew, BufferedReader in) throws Exception {
         int count = engine.count();

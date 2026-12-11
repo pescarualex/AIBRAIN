@@ -29,11 +29,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.PosixFilePermissions;
-import java.security.MessageDigest;
-import java.security.SecureRandom;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -48,22 +44,39 @@ import java.util.concurrent.TimeUnit;
  * The chat in a browser (phone), served from this computer: the agents, projects and memory stay
  * here, the browser only sends messages and shows the thread.
  *
- * <p>Access: every request needs the token from {@code ~/.aibrain/web-token} (created on first
- * start), given once through the printed link ({@code /login?t=…}, which sets an HttpOnly,
- * SameSite=Lax cookie) or as {@code Authorization: Bearer …}. Through the chat the agents can
- * read and change files and run commands, so the server listens by default only on the Tailscale
- * interface (private network between the user's devices), or on localhost when there is none.
- * Only threads that already exist can be opened, so a request cannot point the agents at another
- * directory.
+ * <p>Through the chat the agents can read and change files and run commands, so every request
+ * passes these locks, in order:
+ * <ol>
+ *   <li>It reaches the server only over Tailscale (private network between the user's devices) or
+ *       localhost: never another network, never through Funnel (the server refuses to start with
+ *       Funnel on, and stops answering if it is turned on later).</li>
+ *   <li>Its {@code Host} is one of this server's own names (no DNS rebinding).</li>
+ *   <li>It comes from the owner's Tailscale account: the {@code Tailscale-User-Login} header that
+ *       {@code tailscale serve} sets (it drops any the client sends), or {@code tailscale whois} of
+ *       the peer's address on the Tailscale interface.</li>
+ *   <li>It carries the cookie of a paired device ({@link WebAccess}): paired once through a
+ *       one-time code in the QR link, revocable, forgotten after 30 days unused.</li>
+ *   <li>Over HTTPS, the device has unlocked with its passkey (fingerprint) in the last hours.</li>
+ * </ol>
+ * Write actions are logged per device. Only threads that already exist can be opened, so a request
+ * cannot point the agents at another directory.
  */
 public final class ChatServer {
 
     public static final int DEFAULT_PORT = 8765;
     private static final ObjectMapper M = new ObjectMapper();
-    private static final String COOKIE = "aibrain_t";
+    private static final String COOKIE = "aibrain_d";
     private static final int MAX_BODY = 256 * 1024;
     private static final long WAIT_MS = 25_000;
     private static final int PAGE = 60;
+    private static final long CHALLENGE_MS = TimeUnit.MINUTES.toMillis(3);
+
+    /**
+     * How requests reach the server. LOCAL: only from this computer (localhost), no proxy.
+     * SERVE: HTTPS through {@code tailscale serve}, which names the account in a header.
+     * TAILNET: plain HTTP on the Tailscale interface; the account comes from {@code tailscale whois}.
+     */
+    enum Mode { LOCAL, SERVE, TAILNET }
 
     /** A project thread opened by the server. */
     private static final class Project {
@@ -72,20 +85,68 @@ public final class ChatServer {
         Project(ChatEngine engine) { this.engine = engine; }
     }
 
-    private final byte[] token;
+    /** Who sent a request: the Tailscale account (null on LOCAL), the device's tailnet name, the address. */
+    record Who(String login, String node, String address) {}
+
+    /** A request refused before it reaches the chat. */
+    private static final class Denied extends Exception {
+        final String kind;
+        final int status;
+        Denied(String kind, int status, String message) {
+            super(message);
+            this.kind = kind;
+            this.status = status;
+        }
+    }
+
+    private final WebAccess access;
+    private final Mode mode;
     private final Map<String, Project> projects = new ConcurrentHashMap<>();
     private final PrintStream log;
-    /** Reached through HTTPS (tailscale serve): the cookie is marked Secure. */
+    /** Reached through HTTPS (tailscale serve): the cookie is marked Secure and a passkey is required. */
     private final boolean secure;
+    /** The Host values this server answers to (lower case). */
+    private final java.util.Set<String> hosts;
+    /** The Tailscale accounts let in (SERVE and TAILNET). */
+    private final java.util.Set<String> logins;
+    /** The site of the passkeys (MagicDNS name) and the page origin; null without HTTPS. */
+    private final String rpId, origin;
+    private final long unlockMs;
+    /** Set when Funnel is found on: every request is refused until it is off. */
+    volatile String funnel;
+    private final Map<String, String[]> whois = new ConcurrentHashMap<>();
+    /** Pending passkey challenges by device id: {challenge, expiry}. */
+    private final Map<String, String[]> challenges = new ConcurrentHashMap<>();
+    /** The request in progress (device, account) for the audit log. */
+    private final ThreadLocal<WebAccess.Device> currentDevice = new ThreadLocal<>();
+    private final ThreadLocal<Who> currentWho = new ThreadLocal<>();
+    private final ThreadLocal<Boolean> audited = new ThreadLocal<>();
 
     /** Phone notifications (set by start). */
     WebPush push;
     AutoCloseable unwatch = () -> { };
 
-    ChatServer(String token, PrintStream log, boolean secure) {
-        this.token = token.getBytes(StandardCharsets.UTF_8);
+    ChatServer(WebAccess access, PrintStream log, Mode mode, java.util.Set<String> hosts, java.util.Set<String> logins,
+               String rpId) {
+        this.access = access;
         this.log = log;
-        this.secure = secure;
+        this.mode = mode;
+        this.hosts = hosts;
+        this.logins = logins;
+        this.secure = mode == Mode.SERVE;
+        this.rpId = mode == Mode.SERVE ? rpId : null;
+        this.origin = this.rpId == null ? null : "https://" + this.rpId;
+        this.unlockMs = TimeUnit.HOURS.toMillis(unlockHours());
+    }
+
+    /** How long an unlock with the passkey lasts: 12 hours, or AIBRAIN_WEB_UNLOCK_HOURS (1–168). */
+    static int unlockHours() {
+        try {
+            int h = Integer.parseInt(System.getenv().getOrDefault("AIBRAIN_WEB_UNLOCK_HOURS", "12").strip());
+            return Math.max(1, Math.min(168, h));
+        } catch (NumberFormatException e) {
+            return 12;
+        }
     }
 
     // ---------------------------------------------------------------- start
@@ -94,31 +155,44 @@ public final class ChatServer {
     public static final class Handle {
         private final HttpServer http;
         private final java.util.concurrent.ExecutorService pool;
+        private final java.util.concurrent.ScheduledExecutorService watch;
         private final ChatServer server;
-        /** The login link with the token: what the QR code holds. */
-        public final String url;
+        /** Where the phone opens the chat; {@link #pairingUrl()} adds a one-time code to it. */
+        private final String base;
         /** Whether it is reached over HTTPS (tailscale serve): the phone can install it as an app. */
         public final boolean https;
         /** Romanian lines about how the phone reaches it. */
         public final List<String> notes = new ArrayList<>();
-        public final Path tokenFile;
         public final String address;
 
-        private Handle(HttpServer http, java.util.concurrent.ExecutorService pool, ChatServer server, String url,
-                       boolean https, Path tokenFile, String address) {
+        private Handle(HttpServer http, java.util.concurrent.ExecutorService pool,
+                       java.util.concurrent.ScheduledExecutorService watch, ChatServer server, String base,
+                       boolean https, String address) {
             this.http = http;
             this.pool = pool;
+            this.watch = watch;
             this.server = server;
-            this.url = url;
+            this.base = base;
             this.https = https;
-            this.tokenFile = tokenFile;
             this.address = address;
         }
+
+        /**
+         * A new link for pairing a device: what the QR code holds. Valid once, for
+         * {@value WebAccess#PAIR_MINUTES} minutes.
+         */
+        public String pairingUrl() {
+            return base + "/login?t=" + server.access.newPairingCode();
+        }
+
+        /** The paired devices and the audit log. */
+        public WebAccess access() { return server.access; }
 
         /** Stop listening. A turn already running finishes and is stored. */
         public void stop() {
             http.stop(0);
             pool.shutdownNow();
+            if (watch != null) watch.shutdownNow();
             try {
                 server.unwatch.close();
             } catch (Exception ignore) {
@@ -129,21 +203,29 @@ public final class ChatServer {
 
     /**
      * Start listening.
-     * {@code bind}: an address, "lan", "tailscale", or null for Tailscale else localhost.
+     * {@code bind}: a localhost or Tailscale address, "tailscale", or null for Tailscale else localhost.
      * {@code https}: behind {@code tailscale serve} (HTTPS with a real certificate on the MagicDNS
      * name, which the phone can install as an app): listen on localhost only, link to that name.
-     * {@code publicUrl}: the address the phone uses, when it is not this server's own.
+     * {@code publicUrl}: with {@code https}, the address the phone uses when it is not the MagicDNS name.
+     * {@code forgetDevices}: every paired device must pair again.
      */
-    public static Handle start(String bind, int port, boolean newToken, boolean https, String publicUrl,
+    public static Handle start(String bind, int port, boolean forgetDevices, boolean https, String publicUrl,
                                PrintStream log) throws Exception {
         ChatEngine.migrate();
-        Path tokenFile = tokenFile();
-        String token = token(tokenFile, newToken);
+        WebAccess access = WebAccess.open();
+        if (forgetDevices) {
+            int n = access.revokeAll();
+            access.audit(null, null, "toate revocate", n + " dispozitive (--new-token)");
+            log.println("Toate dispozitivele asociate au fost uitate (" + n + "): asociază-le din nou cu un link nou.");
+        }
+        if (publicUrl != null && !https)
+            throw new IllegalArgumentException("--url merge doar cu --https (în spatele tailscale serve)");
         String base = publicUrl == null ? null : publicUrl.replaceAll("/+$", "");
+        String name = null;
         if (https) {
             if (bind == null) bind = "127.0.0.1";
+            name = tailscaleName();
             if (base == null) {
-                String name = tailscaleName();
                 if (name == null)
                     throw new IllegalArgumentException("nu am aflat numele MagicDNS al acestui PC (tailscale status); "
                         + "Tailscale e pornit, cu MagicDNS activat?");
@@ -151,9 +233,45 @@ public final class ChatServer {
             }
         }
         InetAddress addr = address(bind);
-        ChatServer server = new ChatServer(token, log, base != null && base.startsWith("https://"));
+        if (https && !addr.isLoopbackAddress())
+            throw new IllegalArgumentException("cu --https serverul ascultă doar local: tailscale serve îi aduce cererile");
+        Mode mode = https ? Mode.SERVE : addr.isLoopbackAddress() ? Mode.LOCAL : Mode.TAILNET;
+        java.util.Set<String> logins = java.util.Set.of();
+        if (mode != Mode.LOCAL) {
+            logins = allowedLogins();
+            if (logins.isEmpty())
+                throw new IllegalStateException("nu am aflat contul Tailscale al acestui PC (tailscale status): "
+                    + "fără el nu pot verifica cine se conectează");
+            String f = funnelOn();
+            if (f != null)
+                throw new IllegalStateException("Tailscale Funnel e pornit (" + f + "): chatul ar fi public pe internet. "
+                    + "Oprește-l cu: sudo tailscale funnel reset");
+            if (name == null) name = tailscaleName();
+        }
+        HttpServer http;
         try {
-            server.push = new WebPush(tokenFile.toAbsolutePath().getParent(), log);
+            http = HttpServer.create(new InetSocketAddress(addr, port), 0);
+        } catch (java.net.BindException e) {
+            throw new IllegalStateException("portul " + port + " e ocupat pe " + addr.getHostAddress()
+                + ": serverul web rulează probabil deja (din terminal sau serviciul aibrain-web)");
+        }
+        int bound = http.getAddress().getPort();
+        String host = addr.getHostAddress();
+        if (base == null) base = "http://" + (host.contains(":") ? "[" + host + "]" : host) + ":" + bound;
+        java.util.Set<String> hosts = new java.util.HashSet<>();
+        for (String local : List.of("127.0.0.1", "localhost", "[::1]")) hosts.add(local + ":" + bound);
+        java.net.URI b = java.net.URI.create(base);
+        String bh = b.getHost().toLowerCase(java.util.Locale.ROOT);
+        hosts.add(b.getPort() < 0 ? bh : bh + ":" + b.getPort());
+        if (b.getPort() < 0) hosts.add(bh + (base.startsWith("https://") ? ":443" : ":80"));
+        if (mode == Mode.TAILNET && name != null) {
+            hosts.add(name.toLowerCase(java.util.Locale.ROOT) + ":" + bound);
+            hosts.add(name.toLowerCase(java.util.Locale.ROOT).split("\\.")[0] + ":" + bound);
+        }
+        ChatServer server = new ChatServer(access, log, mode, java.util.Set.copyOf(hosts), logins,
+            mode == Mode.SERVE ? bh : null);
+        try {
+            server.push = new WebPush(stateDir(), log);
         } catch (Exception e) {
             // A broken key file must not keep the chat from starting: only notifications are off.
             log.println("[web] notificările nu sunt disponibile: " + e);
@@ -169,13 +287,6 @@ public final class ChatServer {
                 "#" + reply.seq() + (text.isEmpty() ? "" : " · " + text), "aibrain-" + engine.threadId() + "-" + reply.author(),
                 engine.root().toString(), engine.topic());
         });
-        HttpServer http;
-        try {
-            http = HttpServer.create(new InetSocketAddress(addr, port), 0);
-        } catch (java.net.BindException e) {
-            throw new IllegalStateException("portul " + port + " e ocupat pe " + addr.getHostAddress()
-                + ": serverul web rulează probabil deja (din terminal sau serviciul aibrain-web)");
-        }
         http.createContext("/", server::handle);
         var pool = Executors.newFixedThreadPool(16, r -> {
             Thread t = new Thread(r, "aibrain-web");
@@ -183,28 +294,42 @@ public final class ChatServer {
             return t;
         });
         http.setExecutor(pool);
+        // Funnel turned on while the server runs: refuse everything until it is off again.
+        java.util.concurrent.ScheduledExecutorService watch = null;
+        if (mode != Mode.LOCAL) {
+            watch = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "aibrain-web-funnel");
+                t.setDaemon(true);
+                return t;
+            });
+            watch.scheduleWithFixedDelay(() -> {
+                String f = funnelOn();
+                if (f != null && server.funnel == null) {
+                    log.println("[web] Tailscale Funnel a fost pornit (" + f + "): refuz toate cererile până e oprit");
+                    access.refused("funnel", null, f);
+                }
+                server.funnel = f;
+            }, 30, 30, TimeUnit.SECONDS);
+        }
         http.start();
 
-        String host = addr.getHostAddress();
-        int bound = http.getAddress().getPort();
-        String url = (base != null ? base : "http://" + host + ":" + bound) + "/login?t=" + token;
-        Handle h = new Handle(http, pool, server, url, base != null && base.startsWith("https://"), tokenFile,
-            host + ":" + bound);
-        if (https) {
-            h.notes.add("HTTPS prin tailscale serve: " + base + " (doar în rețeaua ta Tailscale).");
+        Handle h = new Handle(http, pool, watch, server, base, mode == Mode.SERVE, host + ":" + bound);
+        if (mode == Mode.SERVE) {
+            h.notes.add("HTTPS prin tailscale serve: " + base + " (doar în rețeaua ta Tailscale, doar contul "
+                + String.join(", ", logins) + ").");
             if (!servesPort(bound))
                 h.notes.add("Atenție: tailscale serve nu trimite încă la portul " + bound
                     + ". Rulează o dată: sudo tailscale serve --bg " + bound);
-            h.notes.add("Pe telefon, din Chrome: meniu → Instalează aplicația.");
-        } else if (addr.isLoopbackAddress()) {
+            h.notes.add("Pe telefon, din Chrome: meniu → Instalează aplicația. La prima deschidere îl protejezi cu amprenta.");
+        } else if (mode == Mode.LOCAL) {
             h.notes.add("Doar pe acest calculator (localhost): nu am găsit interfața Tailscale (tailscale0).");
             h.notes.add("Pentru telefon: instalează Tailscale pe PC și pe telefon, apoi repornește serverul.");
-        } else if (isTailscale(addr)) {
-            h.notes.add("Prin Tailscale: telefonul trebuie să fie în aceeași rețea Tailscale (aplicația pornită).");
         } else {
-            h.notes.add("Atenție: adresă în afara Tailscale. Oricine din rețeaua aceasta ajunge la pagină;");
-            h.notes.add("fără token nu vede nimic, dar folosește asta doar într-o rețea în care ai încredere.");
+            h.notes.add("Prin Tailscale: telefonul trebuie să fie în aceeași rețea Tailscale (aplicația pornită), "
+                + "pe contul " + String.join(", ", logins) + ".");
+            h.notes.add("Atenție: fără HTTPS nu se poate cere amprenta pe telefon.");
         }
+        h.notes.add("Linkul de asociere merge o singură dată, " + WebAccess.PAIR_MINUTES + " minute.");
         return h;
     }
 
@@ -220,7 +345,7 @@ public final class ChatServer {
                 + "Pornește-l cu: sudo tailscale up");
         Handle h = start("tailscale", port, false, false, null, log);
         if (name != null)
-            h.notes.add("Pentru aplicație instalabilă pe telefon (HTTPS): rulează o dată sudo tailscale serve --bg "
+            h.notes.add("Pentru aplicație instalabilă pe telefon (HTTPS, cu amprentă): rulează o dată sudo tailscale serve --bg "
                 + port + ", apoi pornește din nou accesul.");
         return h;
     }
@@ -236,16 +361,33 @@ public final class ChatServer {
         out.println("AIBRAIN web chat · ascult pe " + h.address);
         h.notes.forEach(out::println);
         out.println();
-        out.println("Deschide pe telefon (o singură dată; apoi rămâi autentificat):");
-        out.println(h.url);
+        printPairing(h, out);
+        out.println("Enter: un link nou de asociere · dispozitivele asociate: în pagină, 🔐 · toate uitate: --new-token"
+            + " · oprire: Ctrl+C");
+        // Each Enter prints a fresh one-time link (the last one expires after a few minutes).
+        Thread keys = new Thread(() -> {
+            try {
+                var in = new java.io.BufferedReader(new java.io.InputStreamReader(System.in, StandardCharsets.UTF_8));
+                while (in.readLine() != null) printPairing(h, out);
+            } catch (IOException ignored) {
+                // no terminal: one link at start is all
+            }
+        }, "aibrain-web-keys");
+        keys.setDaemon(true);
+        keys.start();
+        Thread.currentThread().join();
+    }
+
+    private static void printPairing(Handle h, PrintStream out) {
+        String url = h.pairingUrl();
+        out.println("Deschide pe telefon (o singură dată, în " + WebAccess.PAIR_MINUTES + " minute; apoi rămâi asociat):");
+        out.println(url);
         out.println();
         try {
-            out.print(qr(h.url));
+            out.print(qr(url));
         } catch (Exception e) {
             out.println("(codul QR nu a putut fi generat: " + e.getMessage() + ")");
         }
-        out.println("Tokenul e în " + h.tokenFile + " · un token nou: --new-token · oprire: Ctrl+C");
-        Thread.currentThread().join();
     }
 
     private static String tailscaleBin() {
@@ -287,34 +429,79 @@ public final class ChatServer {
         return status != null && (status.contains("127.0.0.1:" + port) || status.contains("localhost:" + port));
     }
 
-    static Path tokenFile() {
-        String override = System.getenv("AIBRAIN_WEB_TOKEN_FILE");
-        if (override != null && !override.isBlank()) return Path.of(override);
-        return Path.of(System.getenv().getOrDefault("HOME", System.getProperty("user.home")), ".aibrain", "web-token");
+    /**
+     * The Tailscale accounts let in: the account this PC is logged in with, plus any listed in
+     * AIBRAIN_WEB_LOGINS (comma-separated). Empty when Tailscale does not answer.
+     */
+    static java.util.Set<String> allowedLogins() {
+        java.util.Set<String> out = new java.util.TreeSet<>();
+        String json = tailscale("status", "--json");
+        if (json != null) {
+            try {
+                JsonNode root = M.readTree(json);
+                String id = root.path("Self").path("UserID").asText("");
+                String login = root.path("User").path(id).path("LoginName").asText("");
+                if (!login.isBlank()) out.add(login.toLowerCase(java.util.Locale.ROOT));
+            } catch (Exception ignore) {
+                // unreadable status: nobody from Tailscale
+            }
+        }
+        if (out.isEmpty()) return out;   // the extra accounts only along with the owner's
+        for (String extra : System.getenv().getOrDefault("AIBRAIN_WEB_LOGINS", "").split(","))
+            if (!extra.isBlank()) out.add(extra.strip().toLowerCase(java.util.Locale.ROOT));
+        return out;
     }
 
-    /** The stored token, created (owner-only file) when missing or when a new one is asked for. */
-    static String token(Path file, boolean renew) throws IOException {
-        if (!renew && Files.exists(file)) {
-            String t = Files.readString(file, StandardCharsets.UTF_8).strip();
-            if (t.length() >= 32) return t;
-        }
-        byte[] b = new byte[32];
-        new SecureRandom().nextBytes(b);
-        String t = Base64.getUrlEncoder().withoutPadding().encodeToString(b);
-        Files.createDirectories(file.getParent());
-        Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
-        Files.writeString(tmp, t + "\n", StandardCharsets.UTF_8);
+    /** Where Funnel (public internet access) is on for this PC ("host:443"), or null when it is off. */
+    static String funnelOn() {
+        String json = tailscale("serve", "status", "--json");
+        if (json == null || json.isBlank()) return null;
         try {
-            Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rw-------"));
-        } catch (UnsupportedOperationException ignored) {
-            // not a POSIX file system
+            List<String> on = new ArrayList<>();
+            M.readTree(json).path("AllowFunnel").fields().forEachRemaining(e -> {
+                if (e.getValue().asBoolean(false)) on.add(e.getKey());
+            });
+            return on.isEmpty() ? null : String.join(", ", on);
+        } catch (Exception e) {
+            return null;
         }
-        Files.move(tmp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-            java.nio.file.StandardCopyOption.ATOMIC_MOVE);
-        return t;
     }
 
+    /** The account and device behind a Tailscale address: {login, node, tagged}, cached for a minute. */
+    private String[] whois(String ip) {
+        String[] cached = whois.get(ip);
+        long now = System.currentTimeMillis();
+        if (cached != null && Long.parseLong(cached[3]) > now) return cached;
+        String login = "", node = "", tagged = "";
+        String json = tailscale("whois", "--json", ip);
+        if (json != null) {
+            try {
+                JsonNode r = M.readTree(json);
+                login = r.path("UserProfile").path("LoginName").asText("").toLowerCase(java.util.Locale.ROOT);
+                node = r.path("Node").path("ComputedName").asText("");
+                if (node.isEmpty()) node = r.path("Node").path("Name").asText("").replaceAll("\\..*", "");
+                tagged = r.path("Node").path("Tags").isArray() && r.path("Node").path("Tags").size() > 0 ? "1" : "";
+            } catch (Exception ignore) {
+                // unknown peer
+            }
+        }
+        String[] out = {login, node, tagged, String.valueOf(now + 60_000)};
+        if (whois.size() > 1000) whois.clear();
+        whois.put(ip, out);
+        return out;
+    }
+
+    /** ~/.aibrain, or the folder of AIBRAIN_WEB_TOKEN_FILE (tests): devices, audit log, push keys. */
+    static Path stateDir() {
+        String override = System.getenv("AIBRAIN_WEB_TOKEN_FILE");
+        if (override != null && !override.isBlank()) return Path.of(override).toAbsolutePath().getParent();
+        return Path.of(System.getenv().getOrDefault("HOME", System.getProperty("user.home")), ".aibrain");
+    }
+
+    /**
+     * Where to listen: localhost or the Tailscale interface, never another network ({@code --bind lan}
+     * and addresses like 0.0.0.0 are refused: anyone on that network would reach the agents).
+     */
     static InetAddress address(String bind) throws Exception {
         if (bind == null || bind.equals("tailscale")) {
             InetAddress ts = interfaceAddress("tailscale0");
@@ -322,16 +509,14 @@ public final class ChatServer {
             if (bind != null) throw new IllegalArgumentException("nu există interfața tailscale0 (Tailscale pornit?)");
             return InetAddress.getLoopbackAddress();
         }
-        if (bind.equals("lan")) {
-            for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                if (!ni.isUp() || ni.isLoopback() || ni.isVirtual() || ni.getName().startsWith("docker")
-                        || ni.getName().startsWith("br-") || ni.getName().startsWith("veth")) continue;
-                for (InetAddress a : Collections.list(ni.getInetAddresses()))
-                    if (a instanceof Inet4Address && a.isSiteLocalAddress()) return a;
-            }
-            throw new IllegalArgumentException("nu am găsit o adresă în rețeaua locală");
-        }
-        return InetAddress.getByName(bind);
+        if (bind.equals("lan"))
+            throw new IllegalArgumentException("--bind lan nu mai există: rețeaua locală nu e sigură pentru agenți. "
+                + "Folosește Tailscale (implicit) sau --https");
+        InetAddress a = InetAddress.getByName(bind);
+        if (!a.isLoopbackAddress() && !isTailscale(a))
+            throw new IllegalArgumentException("--bind acceptă doar localhost sau o adresă Tailscale (100.64.0.0/10), nu "
+                + a.getHostAddress());
+        return a;
     }
 
     private static InetAddress interfaceAddress(String name) throws Exception {
@@ -342,9 +527,12 @@ public final class ChatServer {
         return null;
     }
 
-    /** Tailscale hands out addresses in 100.64.0.0/10. */
+    /** Tailscale hands out addresses in 100.64.0.0/10 and fd7a:115c:a1e0::/48. */
     static boolean isTailscale(InetAddress a) {
         byte[] b = a.getAddress();
+        if (b.length == 16)
+            return (b[0] & 0xff) == 0xfd && (b[1] & 0xff) == 0x7a && (b[2] & 0xff) == 0x11 && (b[3] & 0xff) == 0x5c
+                && (b[4] & 0xff) == 0xa1 && (b[5] & 0xff) == 0xe0;
         return b.length == 4 && (b[0] & 0xff) == 100 && (b[1] & 0xc0) == 64;
     }
 
@@ -380,7 +568,16 @@ public final class ChatServer {
         try {
             String path = x.getRequestURI().getPath();
             String method = x.getRequestMethod();
-            if (path.equals("/login") && method.equals("GET")) { login(x); return; }
+            Who who;
+            try {
+                who = gate(x);
+            } catch (Denied d) {
+                access.refused(d.kind, remote(x), d.getMessage());
+                log.println("[web] refuzat (" + d.kind + ") de la " + remote(x) + ": " + d.getMessage());
+                if (path.startsWith("/api/")) json(x, d.status, error(d.getMessage()));
+                else html(x, d.status, notice("Acces refuzat", d.getMessage()));
+                return;
+            }
             if (path.equals("/manifest.webmanifest")) { resource(x, "manifest.webmanifest", "application/manifest+json"); return; }
             if (path.equals("/icon.svg")) { resource(x, "icon.svg", "image/svg+xml"); return; }
             // The service worker that shows notifications (static, nothing private in it).
@@ -389,35 +586,62 @@ public final class ChatServer {
                 send(x, 200, "image/png", bytes(path.substring(1)));
                 return;
             }
-            if (!authorized(x)) {
-                if (path.startsWith("/api/")) json(x, 401, error("neautentificat: deschide linkul cu token afișat de server"));
+            if (path.equals("/login") && method.equals("GET")) { login(x, who); return; }
+            WebAccess.Device device = access.device(cookie(x));
+            if (device == null) {
+                if (path.startsWith("/api/")) json(x, 401, error("neautentificat: asociază dispozitivul cu linkul (codul QR) de pe PC"));
                 else html(x, 401, NO_TOKEN);
                 return;
             }
-            switch (method + " " + path) {
-                case "GET /" -> page(x);
-                case "GET /app.js" -> resource(x, "app.js", "text/javascript; charset=utf-8");
-                case "GET /thread.js" -> resource(x, "thread.js", "text/javascript; charset=utf-8");
-                case "GET /api/threads" -> threads(x);
-                case "GET /api/thread" -> thread(x);
-                case "GET /api/older" -> older(x);
-                case "POST /api/send" -> send(x);
-                case "POST /api/new" -> newSessions(x);
-                case "POST /api/stop" -> stop(x);
-                case "POST /api/unqueue" -> unqueue(x);
-                case "POST /api/rewind" -> rewind(x);
-                case "GET /api/diff" -> diff(x);
-                case "POST /api/topic" -> newTopic(x);
-                case "GET /api/branch" -> branch(x);
-                case "POST /api/commit" -> gitAction(x, "commit");
-                case "POST /api/update" -> gitAction(x, "update");
-                case "POST /api/merge" -> gitAction(x, "merge");
-                case "GET /api/push" -> pushInfo(x);
-                case "POST /api/push/subscribe" -> pushSubscribe(x);
-                case "POST /api/push/unsubscribe" -> pushUnsubscribe(x);
-                case "POST /api/push/test" -> pushTest(x);
-                case "POST /api/revert" -> revert(x);
-                default -> json(x, 404, error("nu există: " + method + " " + path));
+            currentDevice.set(device);
+            currentWho.set(who);
+            audited.set(false);
+            try {
+                // Over HTTPS a device works only after unlocking with its passkey (fingerprint).
+                if (secure && !(device.hasPasskey() && device.unlocked(System.currentTimeMillis()))) {
+                    locked(x, method + " " + path, device);
+                    return;
+                }
+                switch (method + " " + path) {
+                    case "GET /" -> page(x);
+                    case "GET /app.js" -> resource(x, "app.js", "text/javascript; charset=utf-8");
+                    case "GET /thread.js" -> resource(x, "thread.js", "text/javascript; charset=utf-8");
+                    case "GET /unlock" -> redirect(x, "/");
+                    case "GET /unlock.js" -> resource(x, "unlock.js", "text/javascript; charset=utf-8");
+                    case "GET /api/threads" -> threads(x);
+                    case "GET /api/thread" -> thread(x);
+                    case "GET /api/older" -> older(x);
+                    case "POST /api/send" -> send(x);
+                    case "POST /api/new" -> newSessions(x);
+                    case "POST /api/stop" -> stop(x);
+                    case "POST /api/unqueue" -> unqueue(x);
+                    case "POST /api/rewind" -> rewind(x);
+                    case "GET /api/diff" -> diff(x);
+                    case "POST /api/topic" -> newTopic(x);
+                    case "GET /api/branch" -> branch(x);
+                    case "POST /api/commit" -> gitAction(x, "commit");
+                    case "POST /api/update" -> gitAction(x, "update");
+                    case "POST /api/merge" -> gitAction(x, "merge");
+                    case "GET /api/push" -> pushInfo(x);
+                    case "POST /api/push/subscribe" -> pushSubscribe(x);
+                    case "POST /api/push/unsubscribe" -> pushUnsubscribe(x);
+                    case "POST /api/push/test" -> pushTest(x);
+                    case "POST /api/revert" -> revert(x);
+                    case "GET /api/devices" -> devices(x, device);
+                    case "POST /api/devices/revoke" -> revokeDevice(x, device);
+                    case "POST /api/lock" -> lock(x, device);
+                    case "GET /api/passkey", "POST /api/passkey/register", "POST /api/passkey/unlock" -> {
+                        if (!secure) throw new BadRequest(404, "passkey doar prin HTTPS (--https)");
+                        locked(x, method + " " + path, device);
+                    }
+                    default -> json(x, 404, error("nu există: " + method + " " + path));
+                }
+                // A write that named nothing more specific still leaves a line.
+                if (method.equals("POST") && !Boolean.TRUE.equals(audited.get())) did(path, null, null);
+            } finally {
+                currentDevice.remove();
+                currentWho.remove();
+                audited.remove();
             }
         } catch (BadRequest e) {
             json(x, e.status, error(e.getMessage()));
@@ -434,53 +658,276 @@ public final class ChatServer {
         BadRequest(int status, String message) { super(message); this.status = status; }
     }
 
-    private boolean authorized(HttpExchange x) {
-        String auth = x.getRequestHeaders().getFirst("Authorization");
-        if (auth != null && auth.startsWith("Bearer ") && matches(auth.substring(7).strip())) return true;
+    /**
+     * The locks before any page: this server's own Host, no Funnel, the owner's Tailscale account.
+     * Returns who sent the request.
+     */
+    private Who gate(HttpExchange x) throws Denied {
+        String host = x.getRequestHeaders().getFirst("Host");
+        host = host == null ? "" : host.strip().toLowerCase(java.util.Locale.ROOT).replaceAll("\\.(?=$|:)", "");
+        if (!hosts.contains(host)) throw new Denied("host", 421, "adresă necunoscută: " + host);
+        if (funnel != null) throw new Denied("funnel", 503, "Tailscale Funnel e pornit pe acest PC: chatul nu răspunde până nu e oprit");
+        var h = x.getRequestHeaders();
+        if (h.containsKey("Tailscale-Funnel-Request")) throw new Denied("funnel", 403, "cerere venită prin Funnel (internet)");
+        String ip = remote(x);
+        switch (mode) {
+            case LOCAL -> {
+                // Only from this PC, directly: a proxy in front (tailscale serve, another) would let others in.
+                for (String proxy : List.of("Tailscale-User-Login", "X-Forwarded-For", "Forwarded", "X-Forwarded-Host"))
+                    if (h.containsKey(proxy))
+                        throw new Denied("proxy", 403, "serverul local nu primește cereri prin proxy; pornește-l cu --https");
+                return new Who(null, "acest PC", ip);
+            }
+            case SERVE -> {
+                if (!x.getRemoteAddress().getAddress().isLoopbackAddress())
+                    throw new Denied("adresă", 403, "cererea nu vine prin tailscale serve");
+                String login = h.getFirst("Tailscale-User-Login");
+                if (login == null || login.isBlank())
+                    throw new Denied("identitate", 403, "cererea nu are contul Tailscale (nu vine prin tailscale serve, "
+                        + "sau vine de la un dispozitiv cu etichetă)");
+                login = login.strip().toLowerCase(java.util.Locale.ROOT);
+                if (!logins.contains(login)) throw new Denied("cont", 403, "contul Tailscale " + login + " nu are acces");
+                // The device's tailnet name, for the device list: tailscale serve puts the peer's address here.
+                String node = "";
+                String fwd = h.getFirst("X-Forwarded-For");
+                if (fwd != null) {
+                    String peer = fwd.split(",")[fwd.split(",").length - 1].strip();
+                    try {
+                        if (isTailscale(InetAddress.getByName(peer))) {
+                            String[] w = whois(peer);
+                            if (w[0].equals(login)) node = w[1];
+                        }
+                    } catch (Exception ignore) {
+                        // not an address: no name
+                    }
+                }
+                return new Who(login, node, fwd == null ? ip : fwd);
+            }
+            default -> {
+                String[] w = whois(x.getRemoteAddress().getAddress().getHostAddress());
+                if (w[0].isEmpty()) throw new Denied("identitate", 403, "adresa " + ip + " nu e un dispozitiv Tailscale cunoscut");
+                if (!w[2].isEmpty()) throw new Denied("identitate", 403, "dispozitivele cu etichetă Tailscale nu au acces");
+                if (!logins.contains(w[0])) throw new Denied("cont", 403, "contul Tailscale " + w[0] + " nu are acces");
+                return new Who(w[0], w[1], ip);
+            }
+        }
+    }
+
+    private static String remote(HttpExchange x) {
+        InetSocketAddress a = x.getRemoteAddress();
+        return a == null ? "?" : a.getAddress().getHostAddress();
+    }
+
+    /** The device cookie's value, or null. */
+    private static String cookie(HttpExchange x) {
         List<String> cookies = x.getRequestHeaders().get("Cookie");
-        if (cookies == null) return false;
+        if (cookies == null) return null;
         for (String header : cookies)
             for (String c : header.split(";")) {
                 String kv = c.strip();
-                if (kv.startsWith(COOKIE + "=") && matches(kv.substring(COOKIE.length() + 1))) return true;
+                if (kv.startsWith(COOKIE + "=")) return kv.substring(COOKIE.length() + 1);
             }
-        return false;
+        return null;
     }
 
-    private boolean matches(String given) {
-        return MessageDigest.isEqual(token, given.getBytes(StandardCharsets.UTF_8));
-    }
-
-    private void login(HttpExchange x) throws IOException {
+    /** Pairing: a one-time code from the QR link becomes this device's own token, in its cookie. */
+    private void login(HttpExchange x, Who who) throws IOException {
         String t = query(x).getOrDefault("t", "");
-        if (!matches(t)) {
-            html(x, 403, NO_TOKEN);
+        if (!access.takePairingCode(t)) {
+            access.refused("asociere", who.address(), "cod de asociere greșit, folosit sau expirat");
+            html(x, 403, notice("Link expirat", "Linkul de asociere merge o singură dată, " + WebAccess.PAIR_MINUTES
+                + " minute. Cere unul nou pe PC: comutatorul „Telefon” → codul QR, sau Enter în terminalul serverului."));
             return;
         }
-        // The token leaves the address bar at once (a page that refreshes to /, so it is not kept in
-        // the history as a redirect target); the cookie carries it from now on.
-        setCookie(x);
+        String name = deviceName(x, who);
+        WebAccess.Paired p = access.pair(name, who.login());
+        access.audit(p.device(), who.login(), "asociere", name + " · " + who.address());
+        log.println("[web] dispozitiv nou asociat: " + name);
+        if (push != null)
+            push.notifyAll("AIBRAIN · dispozitiv nou", name + " are acum acces la chat. Nu ești tu? Revocă-l din 🔐.",
+                "aibrain-device", null, null);
+        // The code leaves the address bar at once (a page that refreshes to /, so it is not kept in the
+        // history as a redirect target); the cookie carries the device's token from now on.
+        setCookie(x, p.token());
         html(x, 200, LOGGED_IN);
     }
 
+    /** "alexandrus-a54 · Android · Chrome": the tailnet name when known, and the browser. */
+    private static String deviceName(HttpExchange x, Who who) {
+        String ua = String.valueOf(x.getRequestHeaders().getFirst("User-Agent"));
+        String os = ua.contains("Android") ? "Android" : ua.contains("iPhone") || ua.contains("iPad") ? "iOS"
+            : ua.contains("Windows") ? "Windows" : ua.contains("Mac OS") ? "macOS" : ua.contains("Linux") ? "Linux" : "";
+        String browser = ua.contains("Firefox/") ? "Firefox" : ua.contains("EdgA/") || ua.contains("Edg/") ? "Edge"
+            : ua.contains("SamsungBrowser/") ? "Samsung Internet" : ua.contains("Chrome/") ? "Chrome"
+            : ua.contains("Safari/") ? "Safari" : "";
+        List<String> parts = new ArrayList<>();
+        if (who.node() != null && !who.node().isBlank()) parts.add(who.node());
+        if (!os.isEmpty()) parts.add(os);
+        if (!browser.isEmpty()) parts.add(browser);
+        String name = parts.isEmpty() ? "dispozitiv necunoscut" : String.join(" · ", parts);
+        return name.length() > 80 ? name.substring(0, 80) : name;
+    }
+
     /**
-     * The session cookie. SameSite=Lax, not Strict: the page is opened from other apps (the QR
-     * scanner, the installed app's icon on Android), which are cross-site navigations, and a Strict
-     * cookie would not go with them. Lax still keeps it off cross-site POSTs and fetches; those also
-     * need the X-AIBRAIN header (see body), and every GET only reads.
+     * The session cookie: the device's own token. SameSite=Lax, not Strict: the page is opened from
+     * other apps (the QR scanner, the installed app's icon on Android), which are cross-site
+     * navigations, and a Strict cookie would not go with them. Lax still keeps it off cross-site POSTs
+     * and fetches; those also need the X-AIBRAIN header (see body), and every GET only reads.
      */
-    private void setCookie(HttpExchange x) {
-        x.getResponseHeaders().add("Set-Cookie", COOKIE + "=" + new String(token, StandardCharsets.UTF_8)
+    private void setCookie(HttpExchange x, String value) {
+        x.getResponseHeaders().add("Set-Cookie", COOKIE + "=" + value
             + "; Path=/; HttpOnly; SameSite=Lax" + (secure ? "; Secure" : "")
-            + "; Max-Age=" + TimeUnit.DAYS.toSeconds(365));
+            + "; Max-Age=" + TimeUnit.DAYS.toSeconds(WebAccess.IDLE_DAYS));
     }
 
     private void page(HttpExchange x) throws IOException {
         String html = text("index.html").replace("/*THREAD_CSS*/", ThreadHtml.CSS);
-        // Renewed on every load: a year from the last use, and a cookie set by an older version
-        // (SameSite=Strict) becomes Lax the next time the page is opened in the browser.
-        setCookie(x);
+        // Renewed on every load: the device stays paired while it is used.
+        String c = cookie(x);
+        if (c != null) setCookie(x, c);
         html(x, 200, html);
+    }
+
+    private static void redirect(HttpExchange x, String to) throws IOException {
+        x.getResponseHeaders().set("Location", to);
+        send(x, 302, "text/plain; charset=utf-8", new byte[0]);
+    }
+
+    // ---------------------------------------------------------------- passkey
+
+    /** A device that has no passkey yet, or has not unlocked lately: only the unlock page works. */
+    private void locked(HttpExchange x, String route, WebAccess.Device d) throws Exception {
+        switch (route) {
+            case "GET /unlock" -> {
+                String c = cookie(x);
+                if (c != null) setCookie(x, c);
+                resource(x, "unlock.html", "text/html; charset=utf-8");
+            }
+            case "GET /unlock.js" -> resource(x, "unlock.js", "text/javascript; charset=utf-8");
+            case "GET /api/passkey" -> passkeyOptions(x, d);
+            case "POST /api/passkey/register" -> passkeyRegister(x, d);
+            case "POST /api/passkey/unlock" -> passkeyUnlock(x, d);
+            default -> {
+                if (route.contains(" /api/")) {
+                    ObjectNode o = error("blocat: deblochează cu amprenta");
+                    o.put("locked", true);
+                    json(x, 401, o);
+                } else if (route.startsWith("GET ")) {
+                    redirect(x, "/unlock");
+                } else {
+                    json(x, 401, error("blocat: deblochează cu amprenta"));
+                }
+            }
+        }
+    }
+
+    /** What the unlock page asks the browser for: a new passkey, or a signature with this device's one. */
+    private void passkeyOptions(HttpExchange x, WebAccess.Device d) throws IOException {
+        String challenge = WebAccess.random(32);
+        challenges.put(d.id, new String[]{challenge, String.valueOf(System.currentTimeMillis() + CHALLENGE_MS)});
+        ObjectNode o = M.createObjectNode();
+        o.put("register", !d.hasPasskey());
+        o.put("rpId", rpId);
+        o.put("challenge", challenge);
+        o.put("userId", Passkey.enc(d.id.getBytes(StandardCharsets.UTF_8)));
+        o.put("user", d.login.isEmpty() ? "aibrain" : d.login);
+        o.put("device", d.name);
+        if (d.hasPasskey()) o.put("credId", d.credId);
+        o.put("hours", unlockHours());
+        json(x, 200, o);
+    }
+
+    /** The challenge given to this device, used up (valid once, for a few minutes). */
+    private String challenge(WebAccess.Device d) {
+        String[] c = challenges.remove(d.id);
+        return c == null || Long.parseLong(c[1]) < System.currentTimeMillis() ? null : c[0];
+    }
+
+    private void passkeyRegister(HttpExchange x, WebAccess.Device d) throws Exception {
+        JsonNode body = body(x);
+        if (d.hasPasskey()) throw new BadRequest(409, "dispozitivul are deja un passkey");
+        Passkey.Registered r;
+        try {
+            r = Passkey.register(body, rpId, origin, challenge(d));
+        } catch (Passkey.Refused e) {
+            access.audit(d, null, "passkey refuzat", e.getMessage());
+            throw new BadRequest(400, "passkey refuzat: " + e.getMessage());
+        }
+        access.setPasskey(d, r.credId(), r.publicKey(), r.alg(), r.signCount());
+        d.unlockedUntil = System.currentTimeMillis() + unlockMs;
+        access.audit(d, null, "passkey înregistrat", null);
+        log.println("[web] passkey înregistrat · " + d.name);
+        json(x, 200, M.createObjectNode().put("ok", true));
+    }
+
+    private void passkeyUnlock(HttpExchange x, WebAccess.Device d) throws Exception {
+        JsonNode body = body(x);
+        if (!d.hasPasskey()) throw new BadRequest(409, "dispozitivul nu are încă un passkey");
+        long count;
+        try {
+            count = Passkey.verify(body, rpId, origin, challenge(d), d.credId, d.publicKey, d.alg, d.signCount);
+        } catch (Passkey.Refused e) {
+            access.audit(d, null, "deblocare refuzată", e.getMessage());
+            throw new BadRequest(403, "deblocare refuzată: " + e.getMessage());
+        }
+        access.setSignCount(d, count);
+        d.unlockedUntil = System.currentTimeMillis() + unlockMs;
+        access.audit(d, null, "deblocat", null);
+        json(x, 200, M.createObjectNode().put("ok", true));
+    }
+
+    private void lock(HttpExchange x, WebAccess.Device d) throws Exception {
+        body(x);
+        d.unlockedUntil = 0;
+        did("blocat", null, null);
+        json(x, 200, M.createObjectNode().put("ok", true));
+    }
+
+    // ---------------------------------------------------------------- devices
+
+    /** The paired devices and the latest lines of the audit log. */
+    private void devices(HttpExchange x, WebAccess.Device me) throws Exception {
+        ObjectNode o = M.createObjectNode();
+        o.put("current", me.id);
+        o.put("passkey", secure);
+        o.put("unlockHours", unlockHours());
+        o.put("idleDays", WebAccess.IDLE_DAYS);
+        ArrayNode list = o.putArray("devices");
+        long now = System.currentTimeMillis();
+        for (WebAccess.Device d : access.devices()) {
+            ObjectNode n = list.addObject();
+            n.put("id", d.id);
+            n.put("name", d.name);
+            n.put("login", d.login);
+            n.put("created", d.created);
+            n.put("lastSeen", d.lastSeen());
+            n.put("passkey", d.hasPasskey());
+            n.put("unlocked", d.unlocked(now));
+        }
+        ArrayNode audit = o.putArray("audit");
+        for (JsonNode line : access.auditTail(60)) audit.add(line);
+        json(x, 200, o);
+    }
+
+    private void revokeDevice(HttpExchange x, WebAccess.Device me) throws Exception {
+        String id = body(x).path("id").asText("");
+        WebAccess.Device target = null;
+        for (WebAccess.Device d : access.devices()) if (d.id.equals(id)) target = d;
+        if (target == null || !access.revoke(id)) throw new BadRequest(404, "dispozitivul nu mai e asociat");
+        did("revocat", null, target.name + (target.id.equals(me.id) ? " (acesta)" : ""));
+        log.println("[web] dispozitiv revocat: " + target.name);
+        json(x, 200, M.createObjectNode().put("ok", true));
+    }
+
+    /** One write action in the audit log, by the device of the request in progress. */
+    private void did(String action, Project p, String detail) {
+        audited.set(true);
+        String where = p == null ? "" : p.engine.root().getFileName() + (p.engine.topic().isEmpty() ? "" : " · " + p.engine.topic());
+        String d = detail == null ? "" : detail.strip();
+        if (d.length() > 2000) d = d.substring(0, 2000) + "…";
+        Who who = currentWho.get();
+        access.audit(currentDevice.get(), who == null ? null : who.login(), action,
+            where.isEmpty() ? d : d.isEmpty() ? where : where + ": " + d);
     }
 
     private void threads(HttpExchange x) throws Exception {
@@ -557,6 +1004,9 @@ public final class ChatServer {
         JsonNode body = body(x);
         Project p = project(body.path("root").asText(null), body.path("topic").asText(""));
         String text = body.path("text").asText("").strip();
+        // Written before it runs: a command that hangs or fails is in the log all the same.
+        did(text.startsWith("!") ? "comandă" : text.startsWith("/check") ? "verificare"
+            : text.equals("/new") ? "sesiuni noi" : "mesaj", p, text);
         if (text.equals("/new")) {
             newSessions(x, p);
             return;
@@ -623,6 +1073,7 @@ public final class ChatServer {
     }
 
     private void newSessions(HttpExchange x, Project p) throws Exception {
+        if (!Boolean.TRUE.equals(audited.get())) did("sesiuni noi", p, null);
         Entry marker;
         try {
             marker = p.engine.newSessions();
@@ -654,6 +1105,7 @@ public final class ChatServer {
     private void gitAction(HttpExchange x, String what) throws Exception {
         JsonNode body = body(x);
         Project p = project(body.path("root").asText(null), body.path("topic").asText(""));
+        did(what, p, what.equals("commit") ? body.path("message").asText("") : null);
         Entry note;
         try {
             note = switch (what) {
@@ -679,6 +1131,7 @@ public final class ChatServer {
         String topic = ChatStore.topic(body.path("topic").asText(""));
         if (topic.isEmpty()) throw new BadRequest(400, "scrie subiectul firului nou");
         Project p = project(body.path("root").asText(null), topic, true);
+        did("fir nou", p, null);
         log.println("[web] fir nou „" + topic + "” · " + p.engine.root().getFileName());
         ObjectNode o = M.createObjectNode();
         o.put("id", p.engine.threadId());
@@ -755,6 +1208,7 @@ public final class ChatServer {
         Project p = project(body.path("root").asText(null), body.path("topic").asText(""));
         int seq = body.path("seq").asInt(0);
         changes(p, seq);
+        did("anulare", p, "#" + seq);
         Entry marker;
         try {
             marker = p.engine.revert(seq);
@@ -773,6 +1227,7 @@ public final class ChatServer {
     private void rewind(HttpExchange x) throws Exception {
         JsonNode body = body(x);
         Project p = project(body.path("root").asText(null), body.path("topic").asText(""));
+        did("revenire", p, "înainte de #" + body.path("seq").asInt());
         ChatEngine.Rewind r;
         try {
             r = p.engine.rewind(body.path("seq").asInt());
@@ -790,6 +1245,7 @@ public final class ChatServer {
     private void unqueue(HttpExchange x) throws Exception {
         JsonNode body = body(x);
         Project p = project(body.path("root").asText(null), body.path("topic").asText(""));
+        did("scos din coadă", p, "#" + body.path("id").asInt());
         boolean removed;
         try {
             removed = p.engine.cancelQueued(body.path("id").asInt());
@@ -804,6 +1260,7 @@ public final class ChatServer {
 
     private void stop(HttpExchange x) throws Exception {
         body(x);
+        did("stop", null, "toți agenții");
         ChatEngine.cancel();
         ObjectNode o = M.createObjectNode();
         o.put("ok", true);
@@ -1015,13 +1472,22 @@ public final class ChatServer {
         font:17px/1.6 "Noto Sans",sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center}
         a{color:#E3B04B}</style></head><body><p><a href="/">Deschide chatul</a></p></body></html>""";
 
-    private static final String NO_TOKEN = """
-        <!doctype html><html lang="ro"><head><meta charset="utf-8">
-        <meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>AIBRAIN</title><style>body{margin:0;background:#0F1115;color:#E8EAF0;
-        font:17px/1.6 "Noto Sans",sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center}
-        div{max-width:420px;padding:24px}</style></head><body><div>
-        <h2>AIBRAIN chat</h2><p>Deschide linkul complet afișat de server la pornire (cel cu
-        <code>/login?t=…</code>) sau scanează codul QR. După aceea rămâi autentificat pe acest dispozitiv.</p>
-        </div></body></html>""";
+    private static final String NO_TOKEN = notice("AIBRAIN chat", "Acest dispozitiv nu e asociat (sau a fost revocat, "
+        + "ori nu a mai fost folosit " + WebAccess.IDLE_DAYS + " de zile). Pe PC, în tab-ul Chat: comutatorul „Telefon” → "
+        + "codul QR, și scanează-l. Linkul merge o singură dată, " + WebAccess.PAIR_MINUTES + " minute.");
+
+    /** A small page with a title and a line of text (escaped). */
+    static String notice(String title, String text) {
+        return """
+            <!doctype html><html lang="ro"><head><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width,initial-scale=1">
+            <title>AIBRAIN</title><style>body{margin:0;background:#0F1115;color:#E8EAF0;
+            font:17px/1.6 "Noto Sans",sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center}
+            div{max-width:420px;padding:24px}</style></head><body><div>
+            <h2>%s</h2><p>%s</p></div></body></html>""".formatted(esc(title), esc(text));
+    }
+
+    static String esc(String s) {
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+    }
 }

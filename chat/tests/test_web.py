@@ -12,6 +12,8 @@ import subprocess
 import sys
 import time
 import unittest
+import base64
+import hashlib
 import urllib.error
 import urllib.request
 
@@ -19,6 +21,52 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_chat  # noqa: E402  (shared harness: temp HOME, DB, mock CLIs)
 
 CHAT_JAR = test_chat.CHAT_JAR
+PASSKEY = Path(__file__).resolve().parent / "passkey.mjs"
+OWNER = "eu@example.com"
+RP = "pc.tail1234.ts.net"
+
+
+def b64u(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def unb64u(s):
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+class Authenticator:
+    """The phone's passkey, played by node: an ES256 key, its counter, the WebAuthn byte layouts."""
+
+    def __init__(self, rp=RP, origin="https://" + RP):
+        out = subprocess.run(["node", str(PASSKEY), "new"], capture_output=True, text=True, check=True, timeout=30)
+        k = json.loads(out.stdout)
+        self.spki, self.pkcs8 = k["spki"], k["pkcs8"]
+        self.cred = os.urandom(16)
+        self.rp, self.origin, self.count = rp, origin, 0
+
+    def auth_data(self, flags=0x05, attested=False, rp=None):
+        self.count += 1
+        d = hashlib.sha256((rp or self.rp).encode()).digest() + bytes([flags | (0x40 if attested else 0)])
+        d += self.count.to_bytes(4, "big")
+        if attested:
+            d += bytes(16) + len(self.cred).to_bytes(2, "big") + self.cred + b"\xa0"   # aaguid, id, (COSE key unused)
+        return d
+
+    def client(self, kind, challenge, origin=None):
+        return json.dumps({"type": kind, "challenge": challenge, "origin": origin or self.origin,
+                           "crossOrigin": False}).encode()
+
+    def register(self, opts, **kw):
+        return {"id": b64u(self.cred), "clientDataJSON": b64u(self.client("webauthn.create", opts["challenge"])),
+                "authenticatorData": b64u(self.auth_data(attested=True, **kw)), "publicKey": self.spki, "alg": -7}
+
+    def sign(self, opts, flags=0x05, origin=None, rp=None):
+        auth = self.auth_data(flags=flags, rp=rp)
+        client = self.client("webauthn.get", opts["challenge"], origin)
+        data = auth + hashlib.sha256(client).digest()
+        sig = subprocess.run(["node", str(PASSKEY), "sign", self.pkcs8, b64u(data)], capture_output=True, text=True,
+                             check=True, timeout=30).stdout.strip()
+        return {"id": b64u(self.cred), "clientDataJSON": b64u(client), "authenticatorData": b64u(auth), "signature": sig}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -45,7 +93,7 @@ class WebTest(unittest.TestCase):
         self.token_file = self.tmp / "web-token"
         p = subprocess.Popen(["java", "-jar", str(CHAT_JAR), "--serve", *args, "--port", str(port)],
                              env=dict(self.env, AIBRAIN_WEB_TOKEN_FILE=str(self.token_file), **env),
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.addCleanup(self.stop_server, p)
         url = None
         self.banner = []
@@ -62,19 +110,29 @@ class WebTest(unittest.TestCase):
         self.url = url
         self.port = port
         self.base = f"http://127.0.0.1:{port}"
-        self.token = url.split("t=", 1)[1]
+        self.token = url.split("t=", 1)[1]   # the one-time pairing code
         self.cookie = None
+        self.headers = {}
         return p
 
-    def fake_tailscale(self, serves_port=None):
-        """A tailscale command that knows this PC as pc.tail1234.ts.net."""
-        status = json.dumps({"Self": {"DNSName": "pc.tail1234.ts.net."}})
+    def fake_tailscale(self, serves_port=None, funnel=False, whois=None):
+        """A tailscale command that knows this PC as pc.tail1234.ts.net, logged in as OWNER.
+        whois: {ip: (login, node name)}; funnel: Funnel on for the HTTPS port."""
+        status = json.dumps({"Self": {"DNSName": "pc.tail1234.ts.net.", "UserID": 42},
+                             "User": {"42": {"LoginName": OWNER}}})
         serve = f"https://pc.tail1234.ts.net (tailnet only)\n|-- / proxy http://127.0.0.1:{serves_port}" if serves_port else ""
+        serve_json = json.dumps({"AllowFunnel": {"pc.tail1234.ts.net:443": True}} if funnel else {})
+        lines = ["#!/bin/sh",
+                 f"if [ \"$1\" = status ]; then echo '{status}'; exit 0; fi",
+                 f"if [ \"$1\" = serve ] && [ \"$3\" = --json ]; then echo '{serve_json}'; exit 0; fi",
+                 f"if [ \"$1\" = serve ]; then printf '%s\\n' '{serve}'; exit 0; fi"]
+        for ip, (login, node) in (whois or {}).items():
+            w = json.dumps({"Node": {"ComputedName": node, "Name": node + ".tail1234.ts.net."},
+                            "UserProfile": {"LoginName": login}})
+            lines.append(f"if [ \"$1\" = whois ] && [ \"$3\" = {ip} ]; then echo '{w}'; exit 0; fi")
+        lines.append("exit 1")
         bin_ = self.tmp / "bin" / "tailscale"
-        bin_.write_text("#!/bin/sh\n"
-                        f"if [ \"$1\" = status ]; then echo '{status}'; exit 0; fi\n"
-                        f"if [ \"$1\" = serve ]; then printf '%s\\n' '{serve}'; exit 0; fi\n"
-                        "exit 1\n")
+        bin_.write_text("\n".join(lines) + "\n")
         bin_.chmod(0o755)
         return str(bin_)
 
@@ -89,6 +147,7 @@ class WebTest(unittest.TestCase):
 
     def req(self, path, body=None, headers=None, auth=True):
         h = {"X-AIBRAIN": "1", "Content-Type": "application/json"} if body is not None else {}
+        h.update(getattr(self, "headers", None) or {})
         if auth and self.cookie:
             h["Cookie"] = self.cookie
         h.update(headers or {})
@@ -110,8 +169,13 @@ class WebTest(unittest.TestCase):
         cookie = headers["set-cookie"]
         self.assertIn("HttpOnly", cookie)
         self.assertIn("SameSite=Lax", cookie)
+        self.assertIn(f"Max-Age={30 * 86400}", cookie)
         self.cookie = cookie.split(";", 1)[0]
-        # Every page load renews it (a cookie from an older, Strict version becomes Lax).
+        self.assertTrue(self.cookie.startswith("aibrain_d="), self.cookie)
+        self.assertNotIn(self.token, self.cookie)           # the device's own token, not the pairing code
+        if getattr(self, "https", False):
+            return
+        # Every page load renews it: the device stays paired while it is used.
         status, headers, _ = self.req("/")
         self.assertEqual(status, 200)
         self.assertIn("SameSite=Lax", headers["set-cookie"])
@@ -141,20 +205,30 @@ class WebTest(unittest.TestCase):
 
     # ---------------------------------------------------------------- tests
 
-    def test_access_needs_the_token(self):
+    def audit(self):
+        f = self.token_file.parent / "web-audit.log"
+        return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
+
+    def test_access_needs_a_paired_device(self):
         self.serve()
         self.assertEqual(self.req("/api/threads")[0], 401)
         status, _, body = self.req("/")
         self.assertEqual(status, 401)
-        self.assertIn("/login?t=", body)
+        self.assertIn("codul QR", body)
         self.assertEqual(self.req("/login?t=gresit", auth=False)[0], 403)
-        self.assertEqual(self.req("/api/threads", headers={"Cookie": "aibrain_t=gresit"})[0], 401)
-        self.assertEqual(self.req("/api/threads", headers={"Authorization": "Bearer " + self.token})[0], 200)
-        self.assertEqual(oct(self.token_file.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(self.req("/api/threads", headers={"Cookie": "aibrain_d=gresit"})[0], 401)
+        # The pairing code is not a session: neither as a bearer token nor as the old cookie.
+        self.assertEqual(self.req("/api/threads", headers={"Authorization": "Bearer " + self.token})[0], 401)
+        self.assertEqual(self.req("/api/threads", headers={"Cookie": "aibrain_t=" + self.token})[0], 401)
         self.assertGreaterEqual(len(self.token), 40)
         # The manifest and icon are public (no thread data in them).
         self.assertEqual(self.req("/manifest.webmanifest")[0], 200)
         self.login()
+        devices = self.token_file.parent / "web-devices.json"
+        self.assertEqual(oct(devices.stat().st_mode & 0o777), "0o600")
+        self.assertNotIn(self.cookie.split("=", 1)[1].split(".", 1)[1], devices.read_text())   # only a hash is kept
+        # The code is used up: a second device cannot pair with the same link.
+        self.assertEqual(self.req(f"/login?t={self.token}", auth=False)[0], 403)
         status, headers, page = self.req("/")
         self.assertEqual(status, 200)
         self.assertIn('<script src="/app.js">', page)
@@ -165,6 +239,178 @@ class WebTest(unittest.TestCase):
         self.assertNotIn("unsafe-inline' ;", csp)
         self.assertNotIn("script-src 'self' 'unsafe-inline'", csp)
         self.assertEqual(self.req("/app.js")[0], 200)
+        actions = [a["action"] for a in self.audit()]
+        self.assertIn("asociere", actions)
+        self.assertIn("refuzat", actions)
+
+    def test_host_must_be_the_servers_own(self):
+        """DNS rebinding: a page on another name that points at this server is refused."""
+        self.serve()
+        self.login()
+        self.assertEqual(self.req("/api/threads")[0], 200)
+        self.assertEqual(self.req("/api/threads", headers={"Host": "rau.example.com"})[0], 421)
+        self.assertEqual(self.req("/api/threads", headers={"Host": f"rau.example.com:{self.port}"})[0], 421)
+        self.assertEqual(self.req("/api/threads", headers={"Host": f"localhost:{self.port}"})[0], 200)
+
+    def test_local_server_refuses_proxied_requests(self):
+        """A local server behind a proxy (tailscale serve without --https) would let the whole tailnet in."""
+        self.serve()
+        self.login()
+        for h in ({"X-Forwarded-For": "100.64.0.9"}, {"Tailscale-User-Login": OWNER}, {"Forwarded": "for=1.2.3.4"}):
+            self.assertEqual(self.req("/api/threads", headers=h)[0], 403, h)
+
+    def test_bind_only_localhost_or_tailscale(self):
+        for bind in ("lan", "0.0.0.0", "192.168.1.10", "::"):
+            r = subprocess.run(["java", "-jar", str(CHAT_JAR), "--serve", "--bind", bind, "--port", "1"],
+                               env=dict(self.env, AIBRAIN_WEB_TOKEN_FILE=str(self.tmp / "t")),
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(r.returncode, 0, bind)
+            self.assertTrue("lan nu mai există" in r.stderr or "doar localhost sau o adresă Tailscale" in r.stderr,
+                            bind + ": " + r.stderr[-300:])
+
+    def test_url_only_with_https(self):
+        r = subprocess.run(["java", "-jar", str(CHAT_JAR), "--serve", "--bind", "127.0.0.1", "--port", "1",
+                            "--url", "https://rau.example.com"],
+                           env=dict(self.env, AIBRAIN_WEB_TOKEN_FILE=str(self.tmp / "t")),
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--url merge doar cu --https", r.stderr)
+
+    def test_https_refuses_to_start_with_funnel_on(self):
+        r = subprocess.run(["java", "-jar", str(CHAT_JAR), "--serve", "--https", "--port", "1"],
+                           env=dict(self.env, AIBRAIN_WEB_TOKEN_FILE=str(self.tmp / "t"),
+                                    AIBRAIN_TAILSCALE_BIN=self.fake_tailscale(funnel=True)),
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Funnel e pornit", r.stderr)
+
+    def test_https_needs_the_owners_tailscale_account(self):
+        self.serve(args=("--https",), AIBRAIN_TAILSCALE_BIN=self.fake_tailscale())
+        self.https = True
+        # Not through tailscale serve (no account header), another account, through Funnel: refused.
+        self.assertEqual(self.req(f"/login?t={self.token}", auth=False)[0], 403)
+        self.assertEqual(self.req("/manifest.webmanifest", headers={"Tailscale-User-Login": "altul@example.com"})[0], 403)
+        self.assertEqual(self.req("/manifest.webmanifest", headers={"Tailscale-User-Login": OWNER,
+                                                                    "Tailscale-Funnel-Request": "?1"})[0], 403)
+        self.headers = {"Tailscale-User-Login": OWNER.upper(), "Host": RP}
+        self.assertEqual(self.req("/manifest.webmanifest")[0], 200)
+        # The code was not used up by the refused tries.
+        self.login()
+        kinds = {a.get("kind") for a in self.audit() if a["action"] == "refuzat"}
+        self.assertTrue({"identitate", "cont", "funnel"} <= kinds, kinds)
+
+    def test_passkey_over_https(self):
+        """Over HTTPS a device works only with its passkey: registered once, then an unlock every few hours."""
+        self.serve(args=("--https",), AIBRAIN_TAILSCALE_BIN=self.fake_tailscale())
+        self.https = True
+        self.headers = {"Tailscale-User-Login": OWNER, "Host": RP}
+        self.login()
+        # Paired but no passkey yet: the page sends to /unlock, the API says locked.
+        status, headers, _ = self.req("/")
+        self.assertEqual((status, headers.get("location")), (302, "/unlock"))
+        status, _, body = self.req("/api/threads")
+        self.assertEqual(status, 401)
+        self.assertTrue(json.loads(body)["locked"])
+        self.assertEqual(self.post_json("/api/send", {"root": "/", "text": "!id"})[0], 401)
+        status, _, page = self.req("/unlock")
+        self.assertEqual(status, 200)
+        self.assertIn('<script src="/unlock.js">', page)
+        opts = self.get_json("/api/passkey")
+        self.assertTrue(opts["register"])
+        self.assertEqual(opts["rpId"], RP)
+        phone = Authenticator()
+        # A passkey for another site: refused; each try uses up its challenge.
+        bad = phone.register(opts, rp="rau.example.com")
+        self.assertEqual(self.post_json("/api/passkey/register", bad)[0], 400)
+        opts = self.get_json("/api/passkey")
+        self.assertEqual(self.post_json("/api/passkey/register", phone.register(opts))[0], 200)
+        # A second passkey for the same device: refused.
+        status, body = self.post_json("/api/passkey/register", phone.register(opts))
+        self.assertEqual(status, 409, body)
+        self.assertEqual(self.req("/api/threads")[0], 200)        # unlocked for a few hours
+        # Lock: the next request needs the fingerprint again.
+        self.assertEqual(self.post_json("/api/lock", {})[0], 200)
+        self.assertEqual(self.req("/api/threads")[0], 401)
+        opts = self.get_json("/api/passkey")
+        self.assertFalse(opts["register"])
+        self.assertEqual(opts["credId"], b64u(phone.cred))
+        for kw in ({"flags": 0x01}, {"origin": "https://rau.example.com"}, {"rp": "rau.example.com"}):
+            status, body = self.post_json("/api/passkey/unlock", phone.sign(opts, **kw))
+            self.assertEqual(status, 403, (kw, body))
+            opts = self.get_json("/api/passkey")
+        forged = phone.sign(opts)
+        forged["signature"] = Authenticator().sign(opts)["signature"]   # another key's signature
+        self.assertEqual(self.post_json("/api/passkey/unlock", forged)[0], 403)
+        opts = self.get_json("/api/passkey")
+        good = phone.sign(opts)
+        self.assertEqual(self.post_json("/api/passkey/unlock", good)[0], 200)
+        self.assertEqual(self.req("/api/threads")[0], 200)
+        # A replayed unlock (same challenge, same counter) does nothing.
+        self.assertEqual(self.post_json("/api/lock", {})[0], 200)
+        self.get_json("/api/passkey")
+        self.assertEqual(self.post_json("/api/passkey/unlock", good)[0], 403)
+        actions = [a["action"] for a in self.audit()]
+        for a in ("passkey refuzat", "passkey înregistrat", "deblocare refuzată", "deblocat", "blocat"):
+            self.assertIn(a, actions)
+
+    def test_devices_list_and_revoke(self):
+        self.serve()
+        self.login()
+        r = self.get_json("/api/devices")
+        self.assertEqual(len(r["devices"]), 1)
+        self.assertEqual(r["current"], r["devices"][0]["id"])
+        self.assertIn("asociere", [a["action"] for a in r["audit"]])
+        # Revoke itself: the cookie stops working at once.
+        status, _ = self.post_json("/api/devices/revoke", {"id": r["current"]})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.req("/api/threads")[0], 401)
+        self.assertIn("revocat", [a["action"] for a in self.audit()])
+        self.assertEqual(json.loads((self.token_file.parent / "web-devices.json").read_text())["devices"], [])
+
+    def test_idle_device_is_forgotten(self):
+        p = self.serve()
+        self.login()
+        cookie = self.cookie
+        self.stop_server(p)
+        devices = self.token_file.parent / "web-devices.json"
+        data = json.loads(devices.read_text())
+        for d in data["devices"]:
+            d["lastSeen"] -= 31 * 86400 * 1000
+        devices.write_text(json.dumps(data))
+        self.serve()
+        self.cookie = cookie
+        self.assertEqual(self.req("/api/threads")[0], 401)
+        self.assertIn("expirat", [a["action"] for a in self.audit()])
+
+    def test_commands_from_the_phone_are_logged(self):
+        self.chat("@claude salut")
+        self.serve()
+        self.login()
+        root = str(self.proj)
+        status, body = self.post_json("/api/send", {"root": root, "text": "!echo urmă"})
+        self.assertEqual(status, 200, body)
+        status, body = self.post_json("/api/send", {"root": root, "text": "/check echo ok"})
+        self.assertEqual(status, 200, body)
+        log = self.audit()
+        cmd = [a for a in log if a["action"] == "comandă"]
+        self.assertEqual(len(cmd), 1, log)
+        self.assertIn("!echo urmă", cmd[0]["detail"])
+        self.assertIn("Simbo", cmd[0]["detail"])
+        self.assertIn("device", cmd[0])
+        self.assertIn("verificare", [a["action"] for a in log])
+
+    def test_new_token_forgets_every_device(self):
+        p = self.serve()
+        self.login()
+        cookie = self.cookie
+        self.stop_server(p)
+        r = subprocess.run(["java", "-jar", str(CHAT_JAR), "--serve", "--bind", "127.0.0.1", "--port", "1", "--new-token"],
+                           env=dict(self.env, AIBRAIN_WEB_TOKEN_FILE=str(self.token_file)),
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0)                 # port 1 is not ours, but the devices were forgotten first
+        self.serve()
+        self.cookie = cookie
+        self.assertEqual(self.req("/api/threads")[0], 401)
 
     def test_https_behind_tailscale_serve(self):
         ts = self.fake_tailscale()
@@ -173,13 +419,16 @@ class WebTest(unittest.TestCase):
         self.assertTrue(self.url.startswith("https://pc.tail1234.ts.net/login?t="), self.url)
         self.assertIn("ascult pe 127.0.0.1:", "\n".join(self.banner))
         self.assertIn(f"sudo tailscale serve --bg {self.port}", "\n".join(self.banner))   # not set up yet
+        self.headers = {"Tailscale-User-Login": OWNER, "Host": RP}
         status, headers, _ = self.req(f"/login?t={self.token}", auth=False)
         self.assertEqual(status, 200)
         self.assertIn("; Secure", headers["set-cookie"])
         for icon in ("/icon-192.png", "/icon-512.png"):
-            with urllib.request.urlopen(self.base + icon, timeout=30) as r:   # public, like the manifest
-                self.assertEqual(r.headers["Content-Type"], "image/png")
-                self.assertEqual(r.read()[:8], b"\x89PNG\r\n\x1a\n")
+            # Public, like the manifest (but only for the owner's account).
+            r = urllib.request.Request(self.base + icon, headers=self.headers)
+            with urllib.request.urlopen(r, timeout=30) as resp:
+                self.assertEqual(resp.headers["Content-Type"], "image/png")
+                self.assertEqual(resp.read()[:8], b"\x89PNG\r\n\x1a\n")
         manifest = json.loads(self.req("/manifest.webmanifest")[2])
         self.assertEqual({i["sizes"] for i in manifest["icons"]}, {"192x192", "512x512"})
 
@@ -198,19 +447,6 @@ class WebTest(unittest.TestCase):
                            capture_output=True, text=True, timeout=60)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("MagicDNS", r.stderr + r.stdout)
-
-    def test_same_token_after_restart_and_new_token(self):
-        p = self.serve()
-        first = self.token
-        self.stop_server(p)
-        self.serve()
-        self.assertEqual(self.token, first)
-        status, _, out = 0, None, None
-        r = subprocess.run(["java", "-jar", str(CHAT_JAR), "--serve", "--bind", "127.0.0.1", "--port", "1", "--new-token"],
-                           env=dict(self.env, AIBRAIN_WEB_TOKEN_FILE=str(self.token_file)),
-                           capture_output=True, text=True, timeout=60)
-        self.assertNotEqual(r.returncode, 0)                 # port 1 is not ours, but the token was renewed first
-        self.assertNotEqual(self.token_file.read_text().strip(), first)
 
     def test_only_existing_threads(self):
         self.chat("@claude propune o soluție")
