@@ -215,4 +215,19 @@ class ChatEngineDetailTest extends ChatEngineTestBase {
         assertTrue(ms >= 250 && ms < 5_000, "durata: " + ms);
         e.awaitChecks();
     }
+
+    @Test
+    void claudeMayNotLeaveAWakeupBehind() throws Exception {
+        ChatEngine e = open(project("Trezire"));
+        send(e, "@claude x");
+        send(e, "/plan @claude y");
+        for (var call : calls("claude")) {
+            List<String> argv = new ArrayList<>();
+            call.path("argv").forEach(a -> argv.add(a.asText()));
+            int i = argv.indexOf("--disallowedTools");
+            assertTrue(i >= 0, argv.toString());
+            assertEquals("ScheduleWakeup,CronCreate", argv.get(i + 1));
+            assertTrue(argv.get(i + 2).startsWith("--"), "lista se încheie înaintea altei opțiuni: " + argv);
+        }
+    }
 }

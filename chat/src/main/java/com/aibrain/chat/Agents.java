@@ -149,6 +149,9 @@ final class Agents {
         return null;
     }
 
+    /** Tools a chat turn of Claude may not use: each outlives the answer. */
+    static final String CLAUDE_DISALLOWED = "ScheduleWakeup,CronCreate";
+
     static final class Claude implements Agent {
         public String name() { return "claude"; }
         public String display() { return "Claude"; }
@@ -157,6 +160,9 @@ final class Agents {
                           Consumer<ChatEngine.Step> onStep, boolean plan) throws Exception {
             List<String> cmd = new ArrayList<>(List.of(bin("AIBRAIN_CHAT_CLAUDE_BIN", "claude"),
                 "-p", "--output-format", "stream-json", "--verbose"));
+            // A turn ends with its answer: a wakeup or a scheduled task would keep the CLI (and the
+            // agent, and every message queued for it) waiting after the answer is written.
+            cmd.addAll(List.of("--disallowedTools", CLAUDE_DISALLOWED));
             // Plan mode: Claude Code's own (read only; the plan comes in its ExitPlanMode call).
             if (plan) cmd.addAll(List.of("--permission-mode", "plan"));
             String sid = sessionId;
