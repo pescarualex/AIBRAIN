@@ -33,22 +33,24 @@ final class TurnFiles {
     /** Once per process, in the background: drop the files older than {@link #KEEP}. */
     static void cleanOnce() {
         if (!CLEANED.compareAndSet(false, true)) return;
-        Thread t = new Thread(() -> {
-            FileTime limit = FileTime.from(Instant.now().minus(KEEP));
-            try (Stream<Path> s = Files.walk(root())) {
-                s.filter(Files::isRegularFile).forEach(f -> {
-                    try {
-                        if (Files.getLastModifiedTime(f).compareTo(limit) < 0) Files.delete(f);
-                    } catch (Exception ignore) {
-                        // gone
-                    }
-                });
-            } catch (Exception ignore) {
-                // no files yet
-            }
-        }, "aibrain-turn-diffs");
+        Thread t = new Thread(() -> clean(root(), FileTime.from(Instant.now().minus(KEEP))), "aibrain-turn-diffs");
         t.setDaemon(true);
         t.start();
+    }
+
+    /** Delete the files under {@code root} last written before {@code limit} (folders stay). */
+    static void clean(Path root, FileTime limit) {
+        try (Stream<Path> s = Files.walk(root)) {
+            s.filter(Files::isRegularFile).forEach(f -> {
+                try {
+                    if (Files.getLastModifiedTime(f).compareTo(limit) < 0) Files.delete(f);
+                } catch (Exception ignore) {
+                    // gone
+                }
+            });
+        } catch (Exception ignore) {
+            // no files yet
+        }
     }
 
     private final Path dir;
