@@ -94,6 +94,8 @@ final class ChatPane extends BorderPane {
     /** Turns started from this tab and not finished yet. */
     private int running;
     private String warning;
+    /** Shown while a message of this tab waits in the queue; it goes once nothing waits any more. */
+    private static final String QUEUED_HINT = "În coadă: pleacă singur când agentul e liber.";
 
     static final List<String> TARGETS = List.of("claude", "codex", "both");
     private static final String HINT = "Începe cu @claude, @codex sau @both · Tab completează";
@@ -313,6 +315,7 @@ final class ChatPane extends BorderPane {
                     for (Entry m : fresh) show(m, false);
                     script("running([" + String.join(",", items) + "])");
                     script("queued([" + String.join(",", queue) + "])");
+                    if (waiting.isEmpty() && QUEUED_HINT.equals(warning)) warn(null);
                     if (stop.isVisible() != isBusy()) updateBusy();
                     if (!fresh.isEmpty()) {
                         refreshStatus();
@@ -667,7 +670,7 @@ final class ChatPane extends BorderPane {
         }
         input.clear();
         if (claim.queued() > 0) {
-            warn("În coadă: pleacă singur când agentul e liber.");
+            warn(QUEUED_HINT);
             pollLive();
             return;
         }

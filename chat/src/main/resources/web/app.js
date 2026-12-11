@@ -147,6 +147,7 @@ function apply(r) {
   S.sig = r.sig;
   setRunning(r.running);
   AIBRAIN.syncQueued(log, r.queued || [], prepare);
+  if (!(r.queued || []).length) clearQueuedHint();
   renderUsage(r.usage);
   if (stick) toBottom();
   if (!log.children.length) log.innerHTML = '<div class="empty">Niciun mesaj încă. Începe cu @claude, @codex sau @both.</div>';
@@ -222,7 +223,7 @@ log.addEventListener('click', async (ev) => {
   const seq = Number(b.dataset.seq);
   if (b.classList.contains('unqueue')) {
     b.disabled = true;
-    try { await api('/api/unqueue', { root: S.root, topic: S.topic, id: Number(b.dataset.id) }); b.closest('.queued').remove(); }
+    try { await api('/api/unqueue', { root: S.root, topic: S.topic, id: Number(b.dataset.id) }); b.closest('.queued').remove(); if (!log.querySelector('.queued')) clearQueuedHint(); }
     catch (e) { showHint(e.message, true); b.disabled = false; }
     return;
   }
@@ -420,6 +421,13 @@ function updateHint() {
   if (!hint.classList.contains('warn')) hint.textContent = '';
 }
 
+const QUEUED_HINT = 'În coadă: pleacă singur când agentul e liber.';
+
+/** The queue hint goes once nothing waits any more (taken out, or gone by itself). */
+function clearQueuedHint() {
+  if (hint.textContent === QUEUED_HINT) { clearTimeout(showHint.t); hint.textContent = ''; hint.classList.remove('warn'); }
+}
+
 function showHint(text, warn) {
   hint.textContent = text;
   hint.classList.toggle('warn', !!warn);
@@ -461,7 +469,7 @@ async function submit() {
   send.disabled = true;
   try {
     const r = await api('/api/send', { root: S.root, topic: S.topic, text });
-    if (r.queued) showHint('În coadă: pleacă singur când agentul e liber.', false);
+    if (r.queued) showHint(QUEUED_HINT, false);
     input.value = ''; localStorage.removeItem('aibrain.draft.' + S.key);
     grow(); updateHint();
     toBottom();
