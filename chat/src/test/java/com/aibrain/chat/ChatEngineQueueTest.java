@@ -35,7 +35,7 @@ class ChatEngineQueueTest extends ChatEngineTestBase {
         Heard c = send(e, "@codex eu sunt liber");
         assertEquals("codex răspunde la: eu sunt liber", c.reply("codex").text());
         assertEquals(List.of("claude"), e.working());
-        t.join(30_000);
+        join(t);
         assertNull(e.busyMessage(List.of("claude", "codex")));
     }
 
@@ -55,8 +55,8 @@ class ChatEngineQueueTest extends ChatEngineTestBase {
         assertEquals("Claude și Codex lucrează" + WAIT_SINGLE, e.busyMessage(List.of("claude", "codex")));
         ChatEngine.BusyException b = assertThrows(ChatEngine.BusyException.class, () -> send(e, "@both iar"));
         assertEquals("Claude și Codex lucrează" + WAIT_SINGLE, b.getMessage());
-        t.join(30_000);
-        u.join(30_000);
+        join(t);
+        join(u);
     }
 
     @Test
@@ -70,7 +70,7 @@ class ChatEngineQueueTest extends ChatEngineTestBase {
         assertNull(other.busyMessage(List.of("claude")));
         assertTrue(send(other, "@claude pe alt fir").reply("claude").ok());
         assertTrue(other.working().isEmpty());
-        t.join(30_000);
+        join(t);
     }
 
     @Test
@@ -107,7 +107,7 @@ class ChatEngineQueueTest extends ChatEngineTestBase {
         assertEquals(new ChatEngine.Queued(c.queued(), List.of("claude"), "al doilea", false), q.get(0));
         assertEquals(new ChatEngine.Queued(c3.queued(), List.of("claude"), "al treilea", false), q.get(1));
         assertEquals(1, e.count());                          // waiting messages are not in the thread yet
-        t.join(30_000);
+        join(t);
         // Each goes when Claude is free, in the order they were written.
         waitFor(() -> safeCount(e) == 6, 60, "mesajele din coadă");
         waitFor(() -> e.queued().isEmpty() && e.working().isEmpty(), 30, "coada goală");
@@ -131,7 +131,7 @@ class ChatEngineQueueTest extends ChatEngineTestBase {
         assertTrue(codex.queued() > 0);
         assertTrue(e.working().equals(List.of("claude")));
         // An unrelated agent with nothing waiting would go at once: here none is left (both have waits).
-        t.join(30_000);
+        join(t);
         waitFor(() -> e.queued().isEmpty() && e.working().isEmpty() && safeCount(e) == 7, 60, "coada");
         List<ChatEngine.Entry> all = e.after(0);
         int bothSeq = all.stream().filter(x -> x.text().equals("împreună")).findFirst().orElseThrow().seq();
@@ -155,7 +155,7 @@ class ChatEngineQueueTest extends ChatEngineTestBase {
         waitFor(() -> texts(e).contains("codex răspunde la: singur"), 30, "codex");
         assertEquals(List.of("claude"), e.working());
         assertTrue(e.queued().isEmpty());
-        t.join(30_000);
+        join(t);
         assertFalse(e.after(0).stream().anyMatch(x -> x.text().equals("împreună")));
         assertTrue(codex.queued() > 0);
     }
@@ -173,7 +173,7 @@ class ChatEngineQueueTest extends ChatEngineTestBase {
         e.claimOrQueue(ChatEngine.parse("@claude apoi asta"));
         assertEquals(1, e.queued().size());
         ChatEngine.cancel();
-        t.join(30_000);
+        join(t);
         assertTrue(System.currentTimeMillis() - t0 < 15_000, "oprit, nu așteptat");
         assertEquals(2, h.replies.size());
         assertFalse(h.reply("claude").ok());
@@ -197,7 +197,7 @@ class ChatEngineQueueTest extends ChatEngineTestBase {
         waitWorking(e, "claude");
         noKnobs();
         assertTrue(e.claimOrQueue(ChatEngine.parse("@claude apoi")).queued() > 0);
-        t.join(30_000);
+        join(t);
         e.close();
         waitFor(() -> safeCount(watcher) == 4, 60, "mesajul din coadă");
         assertEquals("claude răspunde la: apoi", watcher.entry(4).text());
@@ -218,7 +218,7 @@ class ChatEngineQueueTest extends ChatEngineTestBase {
         e.send(c, r, h);
         assertEquals("codex răspunde la: acum", h.reply("codex").text());
         assertEquals(1, e.queued().size());
-        t.join(30_000);
+        join(t);
     }
 
     @Test

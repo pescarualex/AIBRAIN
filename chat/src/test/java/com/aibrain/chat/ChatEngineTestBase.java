@@ -87,7 +87,15 @@ abstract class ChatEngineTestBase {
         // Nothing of this test may run into the next one: agents, queued messages, checks.
         try {
             for (ChatEngine e : open) {
-                waitFor(() -> e.working().isEmpty() && e.queued().isEmpty(), 60, "agenții nu s-au oprit");
+                try {
+                    waitFor(() -> e.working().isEmpty() && e.queued().isEmpty(), MAX_WAIT, "agenții nu s-au oprit");
+                } finally {
+                    // Whatever still runs is stopped, so it cannot spill into the next test.
+                    if (!e.working().isEmpty() || !e.queued().isEmpty()) {
+                        ChatEngine.cancel();
+                        waitFor(() -> e.working().isEmpty(), 5, "agenții opriți");
+                    }
+                }
                 e.awaitChecks();
             }
         } finally {
@@ -189,8 +197,17 @@ abstract class ChatEngineTestBase {
         return t;
     }
 
+    /** The longest any wait of a test lasts, in seconds. */
+    static final int MAX_WAIT = 20;
+
+    /** Wait for a background send, at most {@link #MAX_WAIT}. */
+    static void join(Thread t) throws InterruptedException {
+        t.join(MAX_WAIT * 1000L);
+    }
+
     static void waitFor(BooleanSupplier ok, int seconds, String what) throws InterruptedException {
-        long end = System.currentTimeMillis() + seconds * 1000L;
+        // Everything here ends in a few seconds; a hang (a mutant, a bug) fails fast instead of waiting long.
+        long end = System.currentTimeMillis() + Math.min(seconds, MAX_WAIT) * 1000L;
         while (!ok.getAsBoolean()) {
             if (System.currentTimeMillis() > end) fail("timp expirat: " + what);
             Thread.sleep(50);

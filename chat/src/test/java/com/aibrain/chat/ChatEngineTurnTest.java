@@ -329,7 +329,7 @@ class ChatEngineTurnTest extends ChatEngineTestBase {
         assertTrue(l.elapsedMs() >= 0 && l.elapsedMs() < 10_000);
         waitFor(() -> !e.live().isEmpty() && !e.live().get(0).steps().isEmpty(), 10, "pașii în curs");
         assertEquals("think", e.live().get(0).steps().get(0).kind());
-        t.join(30_000);
+        join(t);
         assertTrue(e.working().isEmpty());
         assertTrue(e.live().isEmpty());
         assertEquals(List.of("sent", "reply:claude"), h.order);
@@ -397,7 +397,7 @@ class ChatEngineTurnTest extends ChatEngineTestBase {
         waitWorking(e, "codex");
         ChatEngine.BusyException b = assertThrows(ChatEngine.BusyException.class, e::newSessions);
         assertEquals("Așteaptă să termine agenții înainte de o sesiune nouă (sau apasă Stop).", b.getMessage());
-        t.join(30_000);
+        join(t);
         assertEquals(3, e.newSessions().seq());
     }
 

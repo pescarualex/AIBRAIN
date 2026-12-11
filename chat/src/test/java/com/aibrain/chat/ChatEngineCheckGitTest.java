@@ -303,7 +303,7 @@ class ChatEngineCheckGitTest extends ChatEngineTestBase {
             ChatEngine.BusyException b = assertThrows(ChatEngine.BusyException.class, op::run);
             assertEquals("Așteaptă să termine agenții acestui fir.", b.getMessage());
         }
-        th.join(30_000);
+        join(th);
         t.commit("c");
         // An agent on the main thread blocks only the merge, which changes its files.
         th = sendLater(main, "@claude lucrez pe main", new Heard());
@@ -311,7 +311,7 @@ class ChatEngineCheckGitTest extends ChatEngineTestBase {
         assertEquals("firul avea deja tot din main.", t.update().text());
         ChatEngine.BusyException b = assertThrows(ChatEngine.BusyException.class, t::merge);
         assertEquals("Așteaptă să termine agenții de pe firul principal: merge-ul schimbă fișierele lor.", b.getMessage());
-        th.join(30_000);
+        join(th);
         assertTrue(t.merge().text().startsWith("am făcut merge"));
     }
 

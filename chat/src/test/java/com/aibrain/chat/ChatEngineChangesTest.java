@@ -111,7 +111,7 @@ class ChatEngineChangesTest extends ChatEngineTestBase {
         ChatEngine.Entry inTopic = send(topic, "@codex în worktree").reply("codex");
         assertFalse(inTopic.changes().overlap());            // its own folder: nothing of the other turn
         assertTrue(send(main2, "@codex în proiect").reply("codex").changes().overlap());
-        t.join(30_000);
+        join(t);
         assertTrue(first.reply("claude").changes().overlap()); // it learned of the other turn while working
     }
 
@@ -168,7 +168,7 @@ class ChatEngineChangesTest extends ChatEngineTestBase {
             b.getMessage());
         b = assertThrows(ChatEngine.BusyException.class, () -> e.rewind(1));
         assertEquals("Așteaptă să termine agenții (de pe toate firele proiectului) înainte de a reveni.", b.getMessage());
-        t.join(30_000);
+        join(t);
         assertEquals(5, e.revert(2).seq());
     }
 
@@ -235,7 +235,7 @@ class ChatEngineChangesTest extends ChatEngineTestBase {
         Thread t = sendLater(e, "@claude fă un fișier mare", h);
         waitWorking(e, "claude");
         Files.write(p.resolve("mare.bin"), new byte[10_000]);    // above AIBRAIN_TURN_MAX_FILE (4096)
-        t.join(30_000);
+        join(t);
         ChatEngine.Changes ch = h.reply("claude").changes();
         assertEquals(List.of("mare.bin"), ch.big());
         assertEquals(1, ch.files());                               // README only
@@ -257,7 +257,7 @@ class ChatEngineChangesTest extends ChatEngineTestBase {
         Thread t = sendLater(e, "@claude doar mare", h);
         waitWorking(e, "claude");
         Files.write(p.resolve("mare.bin"), new byte[10_000]);
-        t.join(30_000);
+        join(t);
         ChatEngine.Changes ch = h.reply("claude").changes();
         assertNotNull(ch);
         assertEquals(0, ch.files());
@@ -336,7 +336,7 @@ class ChatEngineChangesTest extends ChatEngineTestBase {
         Thread t = sendLater(e, "@claude schimbă-l", h);
         waitWorking(e, "claude");
         Files.write(p.resolve("mare.bin"), new byte[10_001]);
-        t.join(30_000);
+        join(t);
         assertEquals(List.of("mare.bin"), h.reply("claude").changes().big());
         assertEquals(0, h.reply("claude").changes().files());
     }
@@ -363,7 +363,7 @@ class ChatEngineChangesTest extends ChatEngineTestBase {
         String body = line.repeat(40);                          // 4000 bytes: under the big-file limit
         Files.createDirectories(p.resolve("multe"));
         for (int i = 0; i < 5200; i++) Files.writeString(p.resolve("multe/f" + i + ".txt"), body);
-        t.join(60_000);
+        join(t);
         ChatEngine.Changes ch = h.reply("claude").changes();
         assertEquals(5200, ch.files());
         assertNull(ch.file());
