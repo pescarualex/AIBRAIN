@@ -629,7 +629,8 @@ public final class ChatEngine implements AutoCloseable {
             if (route.plan()) store.markPlan(thread, s);
             return s;
         });
-        shadowRoute(seq, text, route.plan(), recipients);
+        // Microseconds the router took per agent; empty when it is off.
+        Map<String, Long> routed = RouterShadow.route(store, project, thread, seq, text, route.plan(), recipients);
         String asked = route.plan() ? PLAN_NOTE + text : text;
         for (String name : recipients) {
             TurnRun r = Agenda.run(thread, name);
@@ -646,7 +647,7 @@ public final class ChatEngine implements AutoCloseable {
                     recipients, fresh, state.deliveredSeq());
                 TurnRun mine = runs.get(name);
                 tasks.add(() -> {
-                    Entry reply = runAgent(agent, seq, asked, recipients, state, built, route.plan());
+                    Entry reply = runAgent(agent, seq, asked, recipients, state, built, route.plan(), routed.get(name));
                     // Counted as running before the agent is free: "nobody works" comes with the check's line.
                     Runnable check = reply.changes() != null && reply.seq() > 0 ? checks.after(reply.seq()) : null;
                     // Shown first, then free: a message to this agent sent right after its answer is accepted.
@@ -688,16 +689,15 @@ public final class ChatEngine implements AutoCloseable {
         }
     }
 
-    // ---- the model router, shadow mode only: it records what it would choose, the turn runs as before ----
+    // ---- the model router (shadow mode only) and telemetry ----
 
     /** "shadow" or "off" (the default) for this project. */
     public String routerMode() throws Exception {
-        return "shadow".equals(store.setting(project, "router")) ? "shadow" : "off";
+        return RouterShadow.mode(store, project);
     }
 
     public void setRouterMode(String mode) throws Exception {
-        if (!mode.equals("shadow") && !mode.equals("off")) throw new IllegalArgumentException("router: shadow sau off, nu " + mode);
-        store.saveSetting(project, "router", mode.equals("off") ? null : mode);
+        RouterShadow.setMode(store, project, mode);
     }
 
     /** The recorded shadow decisions of this thread, as JSON. */
@@ -705,18 +705,8 @@ public final class ChatEngine implements AutoCloseable {
         return store.routes(thread);
     }
 
-    private void shadowRoute(int seq, String text, boolean plan, List<String> recipients) {
-        try {
-            if (!routerMode().equals("shadow")) return;
-            Router.Task task = Router.classify(text, plan);
-            for (String name : recipients) store.saveRoute(thread, seq, Router.decide(task, Router.catalog(name)));
-        } catch (Exception e) {
-            System.err.println("aibrain-chat: routerul (shadow) nu a salvat decizia: " + e.getMessage());
-        }
-    }
-
     private Entry runAgent(Agent agent, int seq, String text, List<String> recipients, AgentState state, Prompts.Built built,
-                           boolean plan) {
+                           boolean plan, Long routeUs) {
         String name = agent.name();
         String note = null;
         Result r;
@@ -731,12 +721,16 @@ public final class ChatEngine implements AutoCloseable {
             exclude(name, sid);
             progress.session(sid);
         };
+        long measured = Telemetry.start(store, project, thread, seq, name, state.sessionId(), routeUs);
+        long began = System.nanoTime();
+        boolean retried = false;
         Agents.OWNER.set(owner);
         try {
             r = agent.run(state.sessionId(), built.text(), workdir, onSession, onStep, plan);
             if (!r.ok() && r.sessionMissing()) {
                 // The CLI no longer knows the stored session: start a new one with a limited recent history.
                 note = "sesiune nouă (cea veche nu mai există)";
+                retried = true;
                 Prompts.Built again = Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, seq, text,
                     recipients, true, 0);
                 r = agent.run(null, again.text(), workdir, onSession, onStep, plan);
@@ -747,9 +741,16 @@ public final class ChatEngine implements AutoCloseable {
             Agents.OWNER.remove();
             progress.close();
         }
+        long took = (System.nanoTime() - began) / 1_000_000;
         List<Step> done = steps.finished(r.ok() ? r.text() : null);
         TurnChanges.Turn turn = changes.measure(before, steps.overlap);
         Changes changes = turn == null ? null : turn.changes();
+        // Recorded after the answer is stored, so measuring never delays it.
+        boolean resumed = state.sessionId() != null && !retried;
+        boolean again = retried;
+        Integer files = changes == null ? null : changes.files();
+        Result outcome = r;
+        Runnable record = () -> Telemetry.finish(store, measured, name, outcome, took, again, resumed, files);
         try {
             final Result res = r;
             // One transaction: another screen sees the answer with its steps, changes and saved diff.
@@ -773,10 +774,13 @@ public final class ChatEngine implements AutoCloseable {
                 return new Object[]{reply, ch};
             });
             int reply = (Integer) saved[0];
+            record.run();
+            Telemetry.replied(store, measured, reply);
             changes = (Changes) saved[1];
             String shown = plan ? (note == null ? PLAN : PLAN + " · " + note) : note;
             return new Entry(reply, name, "user", seq, r.ok(), r.ok() ? r.text() : r.error(), shown, done, changes);
         } catch (Exception e) {
+            record.run();
             try {
                 store.endRunning(thread, name, TurnProgress.ME);   // shown below; the next open would show it as cut short
             } catch (Exception ignore) {
@@ -841,7 +845,7 @@ public final class ChatEngine implements AutoCloseable {
     /** Whether {@code input} is a thread command: {@code /check …} or {@code !command}. */
     public static boolean isCommand(String input) {
         String t = input.strip();
-        return t.equals("/check") || t.startsWith("/check ") || t.startsWith("!");
+        return t.equals("/check") || t.startsWith("/check ") || t.startsWith("!") || Telemetry.isCommand(t);
     }
 
     /**
@@ -849,7 +853,10 @@ public final class ChatEngine implements AutoCloseable {
      * {@code !CMD} runs CMD now in the thread's folder (its line comes when it ends, so this returns null).
      */
     public Entry command(String input) throws Exception {
-        return checks.command(input);
+        if (!Telemetry.isCommand(input.strip())) return checks.command(input);
+        String text = Telemetry.command(store, project, thread, input.strip());
+        int seq = store.append(thread, ChatStore.SYSTEM, SETTING, null, "ok", text, null);
+        return new Entry(seq, ChatStore.SYSTEM, SETTING, null, true, text, null);
     }
 
     /** Wait until no check of this thread runs (the terminal chat shows their lines in order). */

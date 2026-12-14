@@ -21,7 +21,7 @@ import java.util.List;
  */
 final class ChatStore implements AutoCloseable {
 
-    static final int SCHEMA_VERSION = 9;
+    static final int SCHEMA_VERSION = 10;
 
     /** Author of thread markers such as "new session"; shown in the thread, never sent as history. */
     static final String SYSTEM = "system";
@@ -82,6 +82,31 @@ final class ChatStore implements AutoCloseable {
         CREATE TABLE IF NOT EXISTS chat_routes(
           thread_id INTEGER NOT NULL, seq INTEGER NOT NULL, agent TEXT NOT NULL, policy TEXT NOT NULL,
           json TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(thread_id, seq, agent))""",
+        // v10: telemetry (see Telemetry). A NULL number was not measured: it is never read as zero.
+        // A row stays 'running' (no tokens) when the process that ran the turn ended first.
+        """
+        CREATE TABLE IF NOT EXISTS chat_turn_metrics(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, thread_id INTEGER NOT NULL, seq INTEGER NOT NULL,
+          reply_seq INTEGER, agent TEXT NOT NULL, task_key TEXT, session_id TEXT, started_at TEXT NOT NULL,
+          duration_ms INTEGER, outcome TEXT NOT NULL DEFAULT 'running', model TEXT, effort TEXT,
+          input_uncached INTEGER, cache_read INTEGER, cache_write INTEGER, output INTEGER, reasoning INTEGER,
+          api_cost_estimate REAL, token_source TEXT, cumulative_json TEXT, quota_json TEXT, concurrent INTEGER,
+          retries INTEGER, escalations INTEGER, files_changed INTEGER, gate TEXT, route_us INTEGER)""",
+        // v10: the DevTrack task a thread works on (its text is what the router classifies).
+        """
+        CREATE TABLE IF NOT EXISTS chat_task_context(
+          thread_id INTEGER PRIMARY KEY, task_key TEXT NOT NULL, text TEXT, requirement TEXT, objective TEXT,
+          risk TEXT, updated_at TEXT NOT NULL)""",
+        // v10: the route of each agent's current session (Router.Session as JSON).
+        """
+        CREATE TABLE IF NOT EXISTS chat_route_sessions(
+          thread_id INTEGER NOT NULL, agent TEXT NOT NULL, json TEXT NOT NULL, updated_at TEXT NOT NULL,
+          PRIMARY KEY(thread_id, agent))""",
+        // v10: what only the user knows: acceptance, rework, their own minutes, escaped defects.
+        """
+        CREATE TABLE IF NOT EXISTS chat_task_events(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, task_key TEXT NOT NULL, type TEXT NOT NULL,
+          minutes REAL, severity TEXT, note TEXT, created_at TEXT NOT NULL)""",
     };
 
     /** One thread line. status is "ok" or "error" (a failed agent turn, shown but never sent as history). */
@@ -212,17 +237,37 @@ final class ChatStore implements AutoCloseable {
         }
     }
 
-    synchronized void saveRoute(long thread, int seq, Router.Decision d) throws Exception {
-        try (PreparedStatement p = c.prepareStatement(
-                "INSERT OR REPLACE INTO chat_routes(thread_id,seq,agent,policy,json,created_at) VALUES(?,?,?,?,?,?)")) {
-            p.setLong(1, thread);
-            p.setInt(2, seq);
-            p.setString(3, d.provider());
-            p.setString(4, d.policy());
-            p.setString(5, JSON.writeValueAsString(d));
-            p.setString(6, now());
+    /** A write of the telemetry or router tables; returns the last inserted row id. */
+    synchronized long run(String sql, Object... args) throws SQLException {
+        try (PreparedStatement p = c.prepareStatement(sql)) {
+            for (int i = 0; i < args.length; i++) p.setObject(i + 1, args[i]);
             p.executeUpdate();
         }
+        try (Statement st = c.createStatement(); ResultSet r = st.executeQuery("SELECT last_insert_rowid()")) {
+            return r.next() ? r.getLong(1) : 0;
+        }
+    }
+
+    /** The rows of a read of the telemetry or router tables, by column name (NULL stays null). */
+    synchronized java.util.List<java.util.Map<String, Object>> rows(String sql, Object... args) throws SQLException {
+        java.util.List<java.util.Map<String, Object>> out = new java.util.ArrayList<>();
+        try (PreparedStatement p = c.prepareStatement(sql)) {
+            for (int i = 0; i < args.length; i++) p.setObject(i + 1, args[i]);
+            try (ResultSet r = p.executeQuery()) {
+                var meta = r.getMetaData();
+                while (r.next()) {
+                    java.util.Map<String, Object> row = new java.util.HashMap<>();
+                    for (int i = 1; i <= meta.getColumnCount(); i++) row.put(meta.getColumnLabel(i), r.getObject(i));
+                    out.add(row);
+                }
+            }
+        }
+        return out;
+    }
+
+    synchronized void saveRoute(long thread, int seq, String provider, String policy, String json) throws SQLException {
+        run("INSERT OR REPLACE INTO chat_routes(thread_id,seq,agent,policy,json,created_at) VALUES(?,?,?,?,?,?)",
+            thread, seq, provider, policy, json, now());
     }
 
     /** The shadow decisions of a thread, oldest first, as JSON. */

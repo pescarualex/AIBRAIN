@@ -68,7 +68,8 @@ class RealDatabaseCopyTest(unittest.TestCase):
     def strip_chat(self):
         """Turn the copy back into a pre-chat database (the source may already have been migrated)."""
         with closing(sqlite3.connect(self.db)) as c:
-            for t in ("chat_changes", "chat_steps", "chat_agent_usage", "chat_agent_state", "chat_messages", "chat_threads"):
+            for t in ("chat_turn_metrics", "chat_task_context", "chat_route_sessions", "chat_task_events", "chat_routes",
+                      "chat_running", "chat_settings", "chat_plans", "chat_changes", "chat_steps", "chat_agent_usage", "chat_agent_state", "chat_messages", "chat_threads"):
                 c.execute(f"DROP TABLE IF EXISTS {t}")
             c.execute("DELETE FROM meta WHERE key='chat_schema_version'")
             c.commit()
@@ -85,10 +86,12 @@ class RealDatabaseCopyTest(unittest.TestCase):
                 self.skipTest("no chat in this database")
             threads = c.execute("SELECT id, project, root, created_at FROM chat_threads ORDER BY id").fetchall()
             messages = c.execute("SELECT thread_id, count(*), max(seq) FROM chat_messages GROUP BY thread_id ORDER BY 1").fetchall()
+            has_topics = any(r[1] == "topic" for r in c.execute("PRAGMA table_info(chat_threads)"))
+            topics = dict(c.execute(f"SELECT id, {'topic' if has_topics else repr('')} FROM chat_threads"))
         self.run_jar(CHAT_JAR, "--migrate")
         with closing(sqlite3.connect(self.db)) as c:
             self.assertEqual(c.execute("SELECT id, project, root, created_at FROM chat_threads ORDER BY id").fetchall(), threads)
-            self.assertEqual({t for (t,) in c.execute("SELECT topic FROM chat_threads")}, {""} if threads else set())
+            self.assertEqual(dict(c.execute("SELECT id, topic FROM chat_threads")), topics)
             self.assertEqual(c.execute("SELECT thread_id, count(*), max(seq) FROM chat_messages GROUP BY thread_id ORDER BY 1").fetchall(),
                              messages)
         print(f"\nthreads kept through v5: {len(threads)}")
@@ -111,7 +114,7 @@ class RealDatabaseCopyTest(unittest.TestCase):
             core_tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master")}
             counts = {t: c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("sessions", "messages", "segments", "memories")}
         for _ in range(2):
-            self.assertIn("chat schema v7 ok", self.run_jar(CHAT_JAR, "--migrate"))
+            self.assertRegex(self.run_jar(CHAT_JAR, "--migrate"), r"chat schema v\d+ ok")
         with closing(sqlite3.connect(self.db)) as c:
             names = {r[0] for r in c.execute("SELECT name FROM sqlite_master")}
             added = names - core_tables

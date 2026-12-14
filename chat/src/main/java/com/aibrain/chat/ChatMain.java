@@ -183,6 +183,12 @@ public final class ChatMain {
           /check [CMD|off]  comanda de verificare a proiectului (ex. ./gradlew test), rulată
                             în folderul firului după fiecare tur care schimbă fișiere
           !CMD              rulează CMD acum în folderul firului; rezultatul intră în fir
+          /task [TASK-12 [risc=low|medium|high] [obiectiv]|off]  task-ul DevTrack la care lucrează firul
+          /accept /reject /reopen [TASK-12]      acceptarea ta (sau anularea ei)
+          /human [TASK-12] MIN [motiv]           minutele tale active; /wait: așteptare la aprobare
+          /defect [TASK-12] major [notă]         defect scăpat după acceptare
+          /kpi [zile]       indicatorii, separat pe Claude și Codex (implicit 30 de zile)
+          /router off|shadow|status              routerul: doar înregistrează ce ar alege
           /status           sesiunile agenților, istoricul livrat și consumul (context, tokeni, limite)
           /help, /quit
           O linie terminată cu \\ continuă pe linia următoare.

@@ -102,6 +102,8 @@ final class ThreadChecks {
                 String head = after != null ? "Verificare după #" + after : "Comanda " + cmd;
                 try {
                     TurnCheck.Outcome o = TurnCheck.run(workdir, cmd, out);
+                    // A stopped check says nothing about the turn.
+                    if (after != null && o.stopped() == null) Telemetry.gate(store, thread, after, o.ok());
                     String verdict = o.stopped() != null ? "❌ oprită (" + o.stopped() + ")"
                         : o.ok() ? (after != null ? "✅ trece" : "✅ cod 0") : "❌ " + (after != null ? "pică" : "eșuată") + " (cod " + o.code() + ")";
                     text = head + ": " + verdict + (after != null ? " · " + cmd : "") + " · " + TurnCheck.duration(o.ms())

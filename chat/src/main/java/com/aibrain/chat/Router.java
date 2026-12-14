@@ -178,6 +178,65 @@ final class Router {
         return new Next(-1, "limita de încercări atinsă: task nerezolvat");
     }
 
+    // ---- one route per session ----
+
+    /** The route a CLI session keeps: the task it was chosen for, the chain step, the changes made to it. */
+    record Session(String task, Decision decision, int step, int escalations, int riskRaises) {}
+
+    /** {@code transition}: why the route differs from before (null = unchanged). */
+    record Turn(Session session, String transition) {}
+
+    static final String CACHE_NOTE = " (schimbarea modelului ar reconstrui prompt cache-ul)";
+
+    private static final Pattern CONTINUATION = Pattern.compile(
+        "^(da|ok|okay|yes|continua|continue|fa-o|fa o|fa asta|fa$|mergi|go|proceed|aplica|implementeaza-o|sigur|perfect)\\b.*");
+
+    static boolean isContinuation(String message) {
+        String t = plain(message);
+        return t.length() < 60 && CONTINUATION.matcher(t).matches();
+    }
+
+    private static String label(Session s) {
+        if (s.decision().chain().isEmpty()) return s.decision().action().name();
+        Step step = s.decision().chain().get(s.step());
+        return step.model() + " " + step.effort();
+    }
+
+    /**
+     * The route for a turn. It is chosen when the session starts (or the task changes) from the task's
+     * text and the explicit risk, and kept: a continuation inherits it. A running session changes only
+     * when a message shows high risk, once; it never gets cheaper. {@code fresh}: no CLI session yet.
+     */
+    static Turn session(Session prev, String task, String taskText, Risk taskRisk, String message, boolean plan,
+                        boolean fresh, Catalog catalog) {
+        Task said = classify(message, plan);
+        boolean same = prev != null && java.util.Objects.equals(prev.task(), task);
+        if (same && (!fresh || isContinuation(message))) {
+            if (said.risk() != Risk.HIGH || prev.decision().risk() == Risk.HIGH || prev.riskRaises() > 0)
+                return new Turn(prev, null);
+            Decision d = decide(new Task(Kind.CRITICAL, Risk.HIGH, false, true, false), catalog);
+            Session raised = new Session(task, d, 0, prev.escalations(), prev.riskRaises() + 1);
+            return new Turn(raised, "risc ridicat într-un mesaj: " + label(prev) + " → " + label(raised) + CACHE_NOTE);
+        }
+        Task base = taskText == null ? said : classify(taskText, plan);
+        Risk risk = taskRisk != null ? taskRisk : base.risk();
+        if (base.risk() == Risk.HIGH || said.risk() == Risk.HIGH
+                || (same && task != null && prev.decision().risk() == Risk.HIGH)) risk = Risk.HIGH;
+        Kind kind = risk == Risk.HIGH ? Kind.CRITICAL : base.kind();
+        Session next = new Session(task, decide(new Task(kind, risk, false, true, false), catalog), 0, 0, 0);
+        String why = prev == null ? "inițializare" : (same ? "sesiune nouă" : "alt task") + ": " + label(prev) + " → " + label(next);
+        return new Turn(next, why);
+    }
+
+    /** After a verified failed check: the step to recommend next, within the escalation limit. */
+    static Turn verifiedFailure(Session s) {
+        if (s.decision().action() != Action.ROUTE) return new Turn(s, null);
+        Next n = next(s.decision(), s.step(), MAX_SAME_MODEL_RETRIES, s.escalations(), Failure.IMPLEMENTATION, false);
+        if (n.stop()) return new Turn(s, null);
+        Session up = new Session(s.task(), s.decision(), n.step(), s.escalations() + 1, s.riskRaises());
+        return new Turn(up, "verificare picată: " + n.reason() + " recomandată " + label(s) + " → " + label(up) + CACHE_NOTE);
+    }
+
     // ---- Virtual Lab ----
 
     /** Unfinished, so off. Deliberately not a setting: turning it on is a code change the user asks for. */
@@ -195,7 +254,7 @@ final class Router {
         return Pattern.compile("\\b(?:" + alternatives + ")");
     }
 
-    private static final Pattern CRITICAL_WORDS = words("securit|security|auth|autentific|parol|password|token|secret|credential"
+    private static final Pattern CRITICAL_WORDS = words("securit|security|auth|autentific|parol|password|token(?!s\\b|i\\b|ii\\b|ilor\\b)|secret|credential"
         + "|migra|concurr|concuren|race condition|deadlock|integrit|corup|corrupt|permisiun|permission|passkey|cript|encrypt"
         + "|drop table|sterge[a-z]* (?:date|datele|baza|tabel)|delete (?:data|database|table)|billing|plata|payment");
     private static final Pattern DESIGN_WORDS = words("arhitectur|architect|proiecteaz|design");
@@ -208,13 +267,17 @@ final class Router {
     private static final Pattern READ_WORDS = Pattern.compile(
         "^(?:ce |cum |de ce |unde |care |cat |explica|listeaza|arata|what |how |why |where |explain|list |show )");
 
+    /** Lower case, without diacritics. */
+    private static String plain(String s) {
+        return Normalizer.normalize(s.toLowerCase(Locale.ROOT), Normalizer.Form.NFD).replaceAll("\\p{M}", "").strip();
+    }
+
     /**
      * A conservative reading of one chat message. It sees only this message, so a follow-up such as
      * "da, fă-o" is UNKNOWN risk on the standard route, whatever was discussed before.
      */
     static Task classify(String message, boolean plan) {
-        String t = Normalizer.normalize(message.toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
-            .replaceAll("\\p{M}", "").strip();
+        String t = plain(message);
         Kind kind = Kind.STANDARD;
         Risk risk = Risk.UNKNOWN;
         if (CRITICAL_WORDS.matcher(t).find()) {

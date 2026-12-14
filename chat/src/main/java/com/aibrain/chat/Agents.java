@@ -127,9 +127,10 @@ final class Agents {
     /** Stored for a turn that ended normally without text, so the thread shows it was answered. */
     static final String EMPTY = "(răspuns gol)";
 
-    record Result(boolean ok, String sessionId, String text, String error, boolean sessionMissing, Usage usage) {
+    record Result(boolean ok, String sessionId, String text, String error, boolean sessionMissing, Usage usage,
+                  Telemetry.Tokens tokens) {
         Result(boolean ok, String sessionId, String text, String error, boolean sessionMissing) {
-            this(ok, sessionId, text, error, sessionMissing, null);
+            this(ok, sessionId, text, error, sessionMissing, null, null);
         }
     }
 
@@ -271,13 +272,15 @@ final class Agents {
                 || !result.path("subtype").asText("success").equals("success");
             if (error) {
                 return new Result(false, returned, null, text.isBlank()
-                    ? "Claude a terminat fără răspuns (" + result.path("subtype").asText("?") + ")" : text, false);
+                    ? "Claude a terminat fără răspuns (" + result.path("subtype").asText("?") + ")" : text, false, null,
+                    Telemetry.claude(result));
             }
             // In plan mode the plan itself is in the ExitPlanMode call; the final text may only say it is ready.
             if (proposed[0] != null && !proposed[0].isBlank() && !text.contains(proposed[0].strip()))
                 text = proposed[0].strip() + (text.isBlank() ? "" : "\n\n" + text.strip());
             // A successful turn with no text (e.g. "don't answer") is still a turn: the session saw the history.
-            return new Result(true, returned, text.isBlank() ? EMPTY : text.strip(), null, false, claudeUsage(result, rate[0]));
+            return new Result(true, returned, text.isBlank() ? EMPTY : text.strip(), null, false, claudeUsage(result, rate[0]),
+                Telemetry.claude(result));
         }
     }
 
@@ -344,26 +347,11 @@ final class Agents {
 
     /** Codex keeps usage in its session file (rollout), not in `exec --json`: last token_count and model. */
     static Usage codexUsage(String threadId) {
-        if (threadId == null) return null;
         try {
-            Path file = rollout(threadId);
-            if (file == null) return null;
-            String model = null;
-            JsonNode tokens = null;
-            try (var lines = Files.lines(file, StandardCharsets.UTF_8)) {
-                for (String l : (Iterable<String>) lines::iterator) {
-                    if (l.contains("\"turn_context\"")) {
-                        JsonNode n = JSON.readTree(l);
-                        if ("turn_context".equals(n.path("type").asText()))
-                            model = n.path("payload").path("model").asText(model);
-                    } else if (l.contains("\"token_count\"")) {
-                        JsonNode n = JSON.readTree(l);
-                        if ("token_count".equals(n.path("payload").path("type").asText())
-                                && !n.path("payload").path("info").isNull())
-                            tokens = n.path("payload");
-                    }
-                }
-            }
+            Rollout r = readRollout(threadId);
+            if (r == null) return null;
+            String model = r.model();
+            JsonNode tokens = r.tokens();
             if (tokens == null) return model == null ? null : new Usage(model, 0, 0, 0, 0, null, null, true);
             JsonNode info = tokens.path("info");
             JsonNode last = info.path("last_token_usage");
@@ -378,6 +366,45 @@ final class Agents {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** Codex's session totals after its last turn, with the model and effort that ran; null = unknown. */
+    static Telemetry.Tokens codexTokens(String threadId) {
+        try {
+            Rollout r = readRollout(threadId);
+            return r == null ? null : Telemetry.codex(r.model(), r.effort(),
+                r.tokens() == null ? null : r.tokens().path("info").path("total_token_usage"));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** The last turn_context and token_count of a Codex session file. */
+    private record Rollout(String model, String effort, JsonNode tokens) {}
+
+    private static Rollout readRollout(String threadId) throws Exception {
+        if (threadId == null) return null;
+        Path file = rollout(threadId);
+        if (file == null) return null;
+        String model = null, effort = null;
+        JsonNode tokens = null;
+        try (var lines = Files.lines(file, StandardCharsets.UTF_8)) {
+            for (String l : (Iterable<String>) lines::iterator) {
+                if (l.contains("\"turn_context\"")) {
+                    JsonNode n = JSON.readTree(l);
+                    if ("turn_context".equals(n.path("type").asText())) {
+                        model = n.path("payload").path("model").asText(model);
+                        effort = n.path("payload").path("effort").asText(effort);
+                    }
+                } else if (l.contains("\"token_count\"")) {
+                    JsonNode n = JSON.readTree(l);
+                    if ("token_count".equals(n.path("payload").path("type").asText())
+                            && !n.path("payload").path("info").isNull())
+                        tokens = n.path("payload");
+                }
+            }
+        }
+        return new Rollout(model, effort, tokens);
     }
 
     private static Window window(JsonNode w) {
@@ -462,9 +489,10 @@ final class Agents {
                 if (p.exit() != 0 || !errors.isEmpty() || (text.isBlank() && !emptyTurn)) {
                     String why = !errors.isEmpty() ? String.join("; ", errors)
                         : "exit " + p.exit() + ": " + tail(grep(all, "rror"));
-                    return new Result(false, thread[0], null, why, false);
+                    return new Result(false, thread[0], null, why, false, null, codexTokens(thread[0]));
                 }
-                return new Result(true, thread[0], emptyTurn ? EMPTY : text.strip(), null, false, codexUsage(thread[0]));
+                return new Result(true, thread[0], emptyTurn ? EMPTY : text.strip(), null, false, codexUsage(thread[0]),
+                    codexTokens(thread[0]));
             } finally {
                 Files.deleteIfExists(last);
             }

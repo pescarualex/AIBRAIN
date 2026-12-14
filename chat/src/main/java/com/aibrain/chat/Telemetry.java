@@ -1,0 +1,433 @@
+package com.aibrain.chat;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * What each turn consumed (from the CLI's own output, no extra call), what only the user knows about
+ * a task (acceptance, their minutes, escaped defects) and the report over both. A number that was not
+ * measured is NULL and reads "indisponibil". No prompt or answer is stored here. Recording never
+ * breaks a turn.
+ */
+final class Telemetry {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    /**
+     * Tokens of one Claude turn, or of a whole Codex session so far ({@code cumulative}). Input is
+     * split so nothing counts twice; {@code reasoning} is part of {@code output}.
+     */
+    record Tokens(String model, String effort, Long uncached, Long cacheRead, Long cacheWrite, Long output,
+                  Long reasoning, Double apiCostEstimate, boolean cumulative, String source) {}
+
+    // ---- reading the CLIs ----
+
+    /**
+     * From Claude's result: modelUsage covers every model the turn used (subagents too) and is used
+     * when complete; else {@code usage}, the main loop only. Never both. The cost is the API list price.
+     */
+    static Tokens claude(JsonNode result) {
+        String model = null;
+        long most = -1;
+        Long[] sum = {0L, 0L, 0L, 0L};
+        String[] names = {"inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "outputTokens"};
+        JsonNode models = result.path("modelUsage");
+        boolean complete = models.size() > 0;
+        for (var fields = models.fields(); fields.hasNext(); ) {
+            var f = fields.next();
+            for (int i = 0; i < names.length; i++) {
+                if (f.getValue().has(names[i])) sum[i] += f.getValue().path(names[i]).asLong();
+                else complete = false;
+            }
+            long out = f.getValue().path("outputTokens").asLong(0);
+            if (out > most) {
+                most = out;
+                model = f.getKey();
+            }
+        }
+        String source = "measured:modelUsage";
+        if (!complete) {
+            JsonNode u = result.path("usage");
+            sum = new Long[]{number(u, "input_tokens"), number(u, "cache_read_input_tokens"),
+                number(u, "cache_creation_input_tokens"), number(u, "output_tokens")};
+            source = "measured:usage";
+        }
+        Double cost = result.has("total_cost_usd") ? result.path("total_cost_usd").asDouble() : null;
+        boolean none = sum[0] == null && sum[3] == null;
+        return new Tokens(model, null, sum[0], sum[1], sum[2], sum[3], null, cost, false, none ? null : source);
+    }
+
+    /** From a Codex session's total_token_usage: cached and cache-write tokens are inside input_tokens. */
+    static Tokens codex(String model, String effort, JsonNode total) {
+        if (total == null || !total.has("input_tokens"))
+            return new Tokens(model, effort, null, null, null, null, null, null, true, null);
+        Long read = number(total, "cached_input_tokens"), write = number(total, "cache_write_input_tokens");
+        long uncached = total.path("input_tokens").asLong() - (read == null ? 0 : read) - (write == null ? 0 : write);
+        return new Tokens(model, effort, uncached, read, write, number(total, "output_tokens"),
+            number(total, "reasoning_output_tokens"), null, true, "measured:rollout");
+    }
+
+    private static Long number(JsonNode n, String field) {
+        return n.has(field) ? n.path(field).asLong() : null;
+    }
+
+    // ---- recording a turn ----
+
+    /** The turn's row, before the CLI runs, so a turn that never ends still counts as unmeasured. */
+    static long start(ChatStore store, String project, long thread, int seq, String agent, String session, Long routeUs) {
+        try {
+            var task = store.rows("SELECT task_key FROM chat_task_context WHERE thread_id=?", thread);
+            var others = store.rows("SELECT count(*) AS n FROM chat_running WHERE NOT (thread_id=? AND agent=?)", thread, agent);
+            return store.run("INSERT INTO chat_turn_metrics(project,thread_id,seq,agent,task_key,session_id,started_at,"
+                    + "concurrent,route_us) VALUES(?,?,?,?,?,?,?,?,?)", project, thread, seq, agent,
+                task.isEmpty() ? null : task.get(0).get("task_key"), session, ChatStore.now(),
+                others.get(0).get("n"), routeUs);
+        } catch (Exception e) {
+            warn(e);
+            return 0;
+        }
+    }
+
+    static void finish(ChatStore store, long row, String agent, Agents.Result r, long ms, boolean retried,
+                       boolean resumed, Integer files) {
+        if (row == 0) return;
+        try {
+            Tokens t = r.tokens();
+            String cumulative = null;
+            if (t != null && t.cumulative() && t.source() != null) {
+                cumulative = JSON.writeValueAsString(t);
+                t = turn(store, row, agent, r.sessionId(), t, resumed);
+            }
+            String quota = r.usage() == null || r.usage().limits() == null ? null : JSON.writeValueAsString(r.usage().limits());
+            store.run("UPDATE chat_turn_metrics SET session_id=coalesce(?,session_id),duration_ms=?,outcome=?,model=?,effort=?,"
+                    + "input_uncached=?,cache_read=?,cache_write=?,output=?,reasoning=?,api_cost_estimate=?,token_source=?,"
+                    + "cumulative_json=?,quota_json=?,retries=?,escalations=0,files_changed=? WHERE id=?",
+                r.sessionId(), ms, r.ok() ? "ok" : "error", t == null ? null : t.model(), t == null ? null : t.effort(),
+                t == null ? null : t.uncached(), t == null ? null : t.cacheRead(), t == null ? null : t.cacheWrite(),
+                t == null ? null : t.output(), t == null ? null : t.reasoning(), t == null ? null : t.apiCostEstimate(),
+                t == null ? null : t.source(), cumulative, quota, retried ? 1 : 0, files, row);
+        } catch (Exception e) {
+            warn(e);
+        }
+    }
+
+    /**
+     * This turn's share of a Codex session's totals: all of them for a new session, else the growth
+     * since the previous turn. Unknown when that turn was not measured or nothing grew (no new count).
+     */
+    private static Tokens turn(ChatStore store, long row, String agent, String session, Tokens now, boolean resumed)
+            throws Exception {
+        if (!resumed) return now;
+        var before = store.rows("SELECT cumulative_json FROM chat_turn_metrics WHERE agent=? AND session_id=? AND id<? "
+            + "ORDER BY id DESC LIMIT 1", agent, session, row);
+        String json = before.isEmpty() ? null : (String) before.get(0).get("cumulative_json");
+        if (json != null) {
+            Tokens was = JSON.readValue(json, Tokens.class);
+            Long in = minus(now.uncached(), was.uncached()), out = minus(now.output(), was.output()),
+                read = minus(now.cacheRead(), was.cacheRead());
+            boolean grew = (in != null && in > 0) || (out != null && out > 0) || (read != null && read > 0);
+            if (grew)
+                return new Tokens(now.model(), now.effort(), in, read, minus(now.cacheWrite(), was.cacheWrite()), out,
+                    minus(now.reasoning(), was.reasoning()), null, false, "measured:rollout-delta");
+        }
+        return new Tokens(now.model(), now.effort(), null, null, null, null, null, null, false, null);
+    }
+
+    private static Long minus(Long a, Long b) {
+        return a == null || b == null ? null : a - b;
+    }
+
+    static void replied(ChatStore store, long row, int reply) {
+        if (row == 0) return;
+        try {
+            store.run("UPDATE chat_turn_metrics SET reply_seq=? WHERE id=?", reply, row);
+        } catch (Exception e) {
+            warn(e);
+        }
+    }
+
+    /** The project's check after answer #reply: a verified gate. */
+    static void gate(ChatStore store, long thread, int reply, boolean passed) {
+        try {
+            store.run("UPDATE chat_turn_metrics SET gate=? WHERE thread_id=? AND reply_seq=?", passed ? "pass" : "fail",
+                thread, reply);
+            if (passed) return;
+            for (var row : store.rows("SELECT agent, seq FROM chat_turn_metrics WHERE thread_id=? AND reply_seq=?", thread, reply))
+                RouterShadow.failed(store, thread, ((Number) row.get("seq")).intValue(), (String) row.get("agent"));
+        } catch (Exception e) {
+            warn(e);
+        }
+    }
+
+    private static void warn(Exception e) {
+        System.err.println("aibrain-chat: telemetria nu a fost salvată: " + e.getMessage());
+    }
+
+    // ---- thread commands ----
+
+    private static final Pattern COMMAND = Pattern.compile(
+        "/(task|accept|reject|reopen|human|wait|defect|kpi|router)(\\s+(.*))?", Pattern.DOTALL);
+
+    static boolean isCommand(String input) {
+        return COMMAND.matcher(input).matches();
+    }
+
+    /** Runs a command and returns the line to show (Romanian). */
+    static String command(ChatStore store, String project, long thread, String input) throws Exception {
+        Matcher m = COMMAND.matcher(input);
+        if (!m.matches()) throw new IllegalArgumentException("nu e o comandă: " + input);
+        String name = m.group(1);
+        List<String> args = new ArrayList<>(List.of(m.group(3) == null || m.group(3).isBlank()
+            ? new String[0] : m.group(3).strip().split("\\s+")));
+        switch (name) {
+            case "kpi" -> {
+                int days = args.isEmpty() ? 30 : positive(args.get(0), "/kpi [zile]").intValue();
+                return report(store, project, days, Instant.now());
+            }
+            case "router" -> {
+                String mode = args.isEmpty() ? "status" : args.get(0);
+                if (!mode.equals("status")) RouterShadow.setMode(store, project, mode);
+                return "Router (" + project + "): " + RouterShadow.mode(store, project)
+                    + ". În shadow doar înregistrează ce ar alege; modelul folosit nu se schimbă.";
+            }
+            case "task" -> {
+                return task(store, thread, args);
+            }
+            default -> {}
+        }
+        String key = !args.isEmpty() && DevTrack.KEY.matcher(args.get(0)).matches() ? key(args.remove(0)) : null;
+        if (key == null) {
+            var current = store.rows("SELECT task_key FROM chat_task_context WHERE thread_id=?", thread);
+            if (current.isEmpty()) throw new IllegalArgumentException("Firul nu are task: /task TASK-12 sau /" + name + " TASK-12 …");
+            key = (String) current.get(0).get("task_key");
+        }
+        Double minutes = null;
+        String severity = null;
+        if (name.equals("human") || name.equals("wait")) {
+            minutes = positive(args.isEmpty() ? "" : args.remove(0), "/" + name + " [TASK-12] minute [motiv]");
+        }
+        if (name.equals("defect")) {
+            severity = args.isEmpty() ? "" : args.remove(0).toLowerCase(Locale.ROOT);
+            if (!severity.matches("critical|major|minor|trivial"))
+                throw new IllegalArgumentException("/defect [TASK-12] critical|major|minor|trivial [notă]");
+        }
+        event(store, project, key, name, minutes, severity, args.isEmpty() ? null : String.join(" ", args), Instant.now());
+        return key + ": " + switch (name) {
+            case "accept" -> "acceptat.";
+            case "reject" -> "respins.";
+            case "reopen" -> "redeschis: acceptarea nu mai contează până la un nou /accept.";
+            case "human" -> number(minutes) + " minute de lucru ale tale.";
+            case "wait" -> number(minutes) + " minute de așteptare (separat de lucrul activ).";
+            default -> "defect " + severity + " notat.";
+        };
+    }
+
+    static void event(ChatStore store, String project, String key, String type, Double minutes, String severity,
+                      String note, Instant at) throws Exception {
+        store.run("INSERT INTO chat_task_events(project,task_key,type,minutes,severity,note,created_at) VALUES(?,?,?,?,?,?,?)",
+            project, key, type, minutes, severity, note, at.toString());
+    }
+
+    private static String task(ChatStore store, long thread, List<String> args) throws Exception {
+        if (args.isEmpty()) {
+            var now = store.rows("SELECT * FROM chat_task_context WHERE thread_id=?", thread);
+            return now.isEmpty() ? "Firul nu are task. /task TASK-12 [risc=low|medium|high] [obiectiv]"
+                : "Task: " + now.get(0).get("task_key") + ", risc "
+                    + (now.get(0).get("risk") == null ? "dedus din text" : now.get(0).get("risk")) + ".";
+        }
+        if (args.get(0).equals("off")) {
+            store.run("DELETE FROM chat_task_context WHERE thread_id=?", thread);
+            return "Firul nu mai are task.";
+        }
+        if (!DevTrack.KEY.matcher(args.get(0)).matches()) throw new IllegalArgumentException("/task TASK-12 sau BUG-12");
+        String key = key(args.remove(0));
+        String risk = null;
+        if (!args.isEmpty() && args.get(0).toLowerCase(Locale.ROOT).startsWith("risc=")) {
+            risk = args.remove(0).substring(5).toUpperCase(Locale.ROOT);
+            if (!risk.matches("LOW|MEDIUM|HIGH")) throw new IllegalArgumentException("risc=low|medium|high");
+        }
+        DevTrack.Task found = DevTrack.find(key);
+        store.run("INSERT OR REPLACE INTO chat_task_context(thread_id,task_key,text,requirement,objective,risk,updated_at) "
+                + "VALUES(?,?,?,?,?,?,?)", thread, key, found == null ? null : found.text(),
+            found == null ? null : found.requirement(), args.isEmpty() ? null : String.join(" ", args), risk, ChatStore.now());
+        return "Task: " + key + (found == null ? " (nu l-am găsit în DevTrack: rămâne doar cheia)" : " · " + found.title()) + ".";
+    }
+
+    private static String key(String typed) {
+        Matcher m = DevTrack.KEY.matcher(typed);
+        return m.matches() ? m.group(1).toUpperCase(Locale.ROOT) + "-" + Long.parseLong(m.group(2)) : typed;
+    }
+
+    private static Double positive(String s, String usage) {
+        try {
+            double v = Double.parseDouble(s.replace(',', '.'));
+            if (v > 0 && v < 100000) return v;
+        } catch (NumberFormatException e) {
+            // reported below
+        }
+        throw new IllegalArgumentException(usage);
+    }
+
+    // ---- the report ----
+
+    static final Duration FOLLOW_UP = Duration.ofDays(14);
+
+    /** A task's history: when it was accepted (null = not now), rework, the user's minutes, defects since. */
+    record Outcome(Instant accepted, boolean reworked, Double human, double waiting, boolean escaped, Instant last) {}
+
+    private static Map<String, Outcome> outcomes(ChatStore store, String project) throws Exception {
+        Map<String, Outcome> out = new LinkedHashMap<>();
+        for (var e : store.rows("SELECT * FROM chat_task_events WHERE project=? ORDER BY id", project)) {
+            String key = (String) e.get("task_key"), type = (String) e.get("type");
+            Instant at = Instant.parse((String) e.get("created_at"));
+            Outcome o = out.getOrDefault(key, new Outcome(null, false, null, 0, false, at));
+            Instant accepted = o.accepted();
+            boolean reworked = o.reworked(), escaped = o.escaped();
+            Double human = o.human();
+            double wait = o.waiting();
+            double minutes = e.get("minutes") == null ? 0 : ((Number) e.get("minutes")).doubleValue();
+            switch (type) {
+                case "accept" -> accepted = accepted == null ? at : accepted;   // accepting twice counts once
+                case "reject", "reopen" -> {
+                    accepted = null;
+                    reworked = true;
+                }
+                case "human" -> human = (human == null ? 0 : human) + minutes;
+                case "wait" -> wait += minutes;
+                case "defect" -> escaped |= accepted != null;                    // found after acceptance
+                default -> {}
+            }
+            out.put(key, new Outcome(accepted, reworked, human, wait, escaped, at));
+        }
+        return out;
+    }
+
+    /** The KPIs of the last {@code days} days; a provider's usage is never added to the other's. */
+    static String report(ChatStore store, String project, int days, Instant now) throws Exception {
+        Instant since = now.minus(Duration.ofDays(days));
+        Map<String, Outcome> outcomes = outcomes(store, project);
+        var turns = store.rows("SELECT * FROM chat_turn_metrics WHERE project=? ORDER BY id", project);
+        StringBuilder out = new StringBuilder("KPI, ultimele " + days + " zile · " + project);
+
+        // Tasks of the window: accepted in it, or not accepted and touched in it.
+        Set<String> cohort = new LinkedHashSet<>();
+        Map<String, Instant> touched = new LinkedHashMap<>();
+        outcomes.forEach((k, o) -> touched.put(k, o.last()));
+        for (var t : turns)
+            if (t.get("task_key") != null)
+                touched.merge((String) t.get("task_key"), OffsetDateTime.parse((String) t.get("started_at")).toInstant(),
+                    (a, b) -> a.isAfter(b) ? a : b);
+        touched.forEach((k, at) -> {
+            Outcome o = outcomes.get(k);
+            if (!(o != null && o.accepted() != null ? o.accepted() : at).isBefore(since)) cohort.add(k);
+        });
+        long accepted = cohort.stream().filter(k -> outcomes.containsKey(k) && outcomes.get(k).accepted() != null).count();
+        List<Double> minutes = cohort.stream().map(k -> outcomes.containsKey(k) ? outcomes.get(k).human() : null).toList();
+        double recorded = minutes.stream().filter(v -> v != null).mapToDouble(v -> v).sum();
+        long unknown = minutes.stream().filter(v -> v == null).count();
+        double waiting = cohort.stream().filter(outcomes::containsKey).mapToDouble(k -> outcomes.get(k).waiting()).sum();
+        out.append("\nTaskuri: ").append(accepted).append(" acceptate, ").append(cohort.size() - accepted).append(" nerezolvate")
+            .append("\nTaskuri acceptate pe zi: ").append(number((double) accepted / days))
+            .append("\nTimp uman activ pe task acceptat: ")
+            .append(accepted > 0 && unknown == 0 ? number(recorded / accepted) + " min" : "indisponibil")
+            .append(" (înregistrate ").append(number(recorded)).append(" min; fără înregistrare: ").append(unknown)
+            .append(" taskuri) · așteptare la aprobare: ").append(number(waiting)).append(" min");
+
+        for (String agent : ChatStore.AGENTS) {
+            var mine = turns.stream().filter(t -> agent.equals(t.get("agent"))).toList();
+            var inWindow = mine.stream().filter(t -> !OffsetDateTime.parse((String) t.get("started_at")).toInstant().isBefore(since)
+                || cohort.contains((String) t.get("task_key"))).toList();
+            out.append("\n\n").append(agent).append(": ");
+            if (inWindow.isEmpty()) {
+                out.append("niciun tur măsurat");
+                continue;
+            }
+            Set<String> tasks = new LinkedHashSet<>();
+            for (var t : inWindow)
+                if (t.get("task_key") != null && cohort.contains((String) t.get("task_key"))) tasks.add((String) t.get("task_key"));
+            long unassigned = inWindow.stream().filter(t -> t.get("task_key") == null).count();
+            long errors = inWindow.stream().filter(t -> !"ok".equals(t.get("outcome"))).count();
+            out.append(inWindow.size()).append(" tururi (").append(errors).append(" eșuate sau întrerupte, ")
+                .append(unassigned).append(" fără task)");
+
+            Function<String, RouterKpi.Kpi> kpi = column -> RouterKpi.compute(agent, tasks.stream().map(k -> {
+                Outcome o = outcomes.get(k);
+                boolean ok = o != null && o.accepted() != null;
+                return new RouterKpi.Entry(k, agent, ok,
+                    total(mine.stream().filter(t -> k.equals(t.get("task_key"))).toList(), column),
+                    o == null ? null : o.human(), o == null ? 0 : o.waiting(),
+                    ok && !o.accepted().isAfter(now.minus(FOLLOW_UP)), ok && o.escaped());
+            }).toList(), days);
+            RouterKpi.Kpi any = kpi.apply("output");
+            out.append("\n  tokeni măsurați pe task acceptat (").append(any.accepted()).append(" acceptate): input nou ")
+                .append(number(kpi.apply("input_uncached").usagePerAccepted()))
+                .append(", cache scris ").append(number(kpi.apply("cache_write").usagePerAccepted()))
+                .append(", cache citit ").append(number(kpi.apply("cache_read").usagePerAccepted()))
+                .append(", output ").append(number(any.usagePerAccepted()));
+            out.append("\n  tokeni în toate tururile: input nou ").append(number(total(inWindow, "input_uncached")))
+                .append(", cache scris ").append(number(total(inWindow, "cache_write")))
+                .append(", cache citit ").append(number(total(inWindow, "cache_read")))
+                .append(", output ").append(number(total(inWindow, "output")))
+                .append(", din care raționament ").append(number(total(inWindow, "reasoning")));
+            out.append("\n  cost API (estimare la preț de listă, nu cotă de abonament): ")
+                .append(number(total(inWindow, "api_cost_estimate"))).append(" USD")
+                .append("\n  cotă de abonament pe task: indisponibil (cifrele planului sunt pe tot contul)");
+            long clean = tasks.stream().filter(k -> {
+                Outcome o = outcomes.get(k);
+                return o != null && o.accepted() != null && !o.reworked()
+                    && mine.stream().noneMatch(t -> k.equals(t.get("task_key")) && "fail".equals(t.get("gate")));
+            }).count();
+            out.append("\n  reușite din prima: ").append(any.accepted() == 0 ? "indisponibil" : clean + " din " + any.accepted())
+                .append("\n  defecte scăpate (urmărire 14 zile): ")
+                .append(any.escapeRate() == null ? "indisponibil" : number(any.escapeRate() * 100) + "%")
+                .append(", ").append(any.followUpPending()).append(" taskuri încă în urmărire")
+                .append("\n  reîncercări ").append(number(total(inWindow, "retries")))
+                .append(", escaladări ").append(number(total(inWindow, "escalations")))
+                .append(", durată ").append(number(divide(total(inWindow, "duration_ms"), 1000))).append(" s")
+                .append(", overhead rutare ").append(number(divide(total(
+                    inWindow.stream().filter(t -> t.get("route_us") != null).toList(), "route_us"), 1000))).append(" ms");
+            Map<String, Integer> models = new LinkedHashMap<>();
+            for (var t : inWindow)
+                models.merge((t.get("model") == null ? "model indisponibil" : t.get("model"))
+                    + " / effort " + (t.get("effort") == null ? "indisponibil" : t.get("effort")), 1, Integer::sum);
+            out.append("\n  modele: ").append(models);
+        }
+        return out.toString();
+    }
+
+    private static Double divide(Double v, double by) {
+        return v == null ? null : v / by;
+    }
+
+    /** The sum of a column, or null when any row lacks it (or there is no row). */
+    private static Double total(List<Map<String, Object>> rows, String column) {
+        if (rows.isEmpty()) return null;
+        double sum = 0;
+        for (var r : rows) {
+            if (r.get(column) == null) return null;
+            sum += ((Number) r.get(column)).doubleValue();
+        }
+        return sum;
+    }
+
+    private static String number(Double v) {
+        if (v == null) return "indisponibil";
+        return v == Math.rint(v) ? String.valueOf(v.longValue()) : String.format(Locale.ROOT, "%.3f", v);
+    }
+
+    private Telemetry() {}
+}
