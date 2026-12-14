@@ -131,7 +131,7 @@ if agent == "claude":
         "unifiedWindows": {"five_hour": {"utilization": 0.42, "resetsAt": 1796840400, "status": "allowed"},
                            "seven_day": {"utilization": 0.23, "resetsAt": 1797022800, "status": "allowed"}}}}))
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": text, "session_id": sid,
-                      "usage": usage, "modelUsage": model_usage, "total_cost_usd": 0.051}))
+                      "usage": usage, "modelUsage": model_usage, "total_cost_usd": round(0.051 * turns, 3)}))
     log(session=sid, result="ok")
 else:
     assert args[0] == "exec", args

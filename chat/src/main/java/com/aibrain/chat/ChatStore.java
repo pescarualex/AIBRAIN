@@ -580,7 +580,13 @@ final class ChatStore implements AutoCloseable {
         int turns = (same ? prev.sessionTurns() : 0) + 1;
         long in = u.cumulative() ? u.inputTokens() : (same ? prev.sessionInput() : 0) + u.inputTokens();
         long out = u.cumulative() ? u.outputTokens() : (same ? prev.sessionOutput() : 0) + u.outputTokens();
-        double cost = (same ? prev.sessionCost() : 0) + (u.costUsd() == null ? 0 : u.costUsd());
+        // Claude's cost is usually the session's total so far (it covers the turns before), so only its
+        // growth is added; a smaller figure means the totals started again and it is this turn's own.
+        double cost = same ? prev.sessionCost() : 0;
+        if (u.costUsd() != null) {
+            Double before = same && prev.last() != null ? prev.last().costUsd() : null;
+            cost += before != null && u.costUsd() >= before ? u.costUsd() - before : u.costUsd();
+        }
         String json;
         try {
             json = JSON.writeValueAsString(u);

@@ -110,6 +110,18 @@ class TelemetryTest extends ChatEngineTestBase {
     }
 
     @Test
+    void sessionCostFollowsClaudesRunningTotal() throws Exception {
+        try (ChatStore s = store()) {
+            String session = java.util.UUID.randomUUID().toString();
+            double[][] turns = {{0.004, 0.004}, {0.006, 0.006}, {0.001, 0.007}, {0.003, 0.009}};   // the third starts again
+            for (double[] t : turns) {
+                s.saveUsage(888888, "claude", session, new ChatEngine.Usage("m", 1, 1, 1, 1, t[0], null, false));
+                assertEquals(t[1], s.usage(888888, "claude").sessionCost(), 1e-9);
+            }
+        }
+    }
+
+    @Test
     void everyTurnIsMeasuredAndCodexIsPerTurn() throws Exception {
         ChatEngine e = open(project("measured"));
         send(e, "@both salut");
