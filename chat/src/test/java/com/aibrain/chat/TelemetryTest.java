@@ -73,6 +73,42 @@ class TelemetryTest extends ChatEngineTestBase {
         assertNull(Telemetry.codex("gpt", null, null).uncached());
     }
 
+    /** Claude's figures for two real Haiku turns of one session (2026-12-14). */
+    @Test
+    void aResumedClaudeSessionReportsRunningTotals() throws Exception {
+        String first = "{\"total_cost_usd\":0.0039138,\"usage\":{\"input_tokens\":2,\"cache_creation_input_tokens\":19558,"
+            + "\"cache_read_input_tokens\":0,\"output_tokens\":4},\"modelUsage\":{\"haiku\":{\"inputTokens\":2,"
+            + "\"cacheCreationInputTokens\":19558,\"cacheReadInputTokens\":0,\"outputTokens\":4}}}";
+        String second = "{\"total_cost_usd\":0.00597613,\"usage\":{\"input_tokens\":2,\"cache_creation_input_tokens\":9799,"
+            + "\"cache_read_input_tokens\":10033,\"output_tokens\":4},\"modelUsage\":{\"haiku\":{\"inputTokens\":4,"
+            + "\"cacheCreationInputTokens\":29357,\"cacheReadInputTokens\":10033,\"outputTokens\":8}}}";
+        ChatEngine e = open(project("totals"));
+        try (ChatStore s = store()) {
+            // Totals carried over the resume; then a session whose totals started again.
+            for (String[] turns : new String[][]{{"carried", first, second}, {"reset", first, first}, {"lost", null, second}}) {
+                String session = turns[0] + "-" + e.project();   // the test database outlives a run
+                for (int i = 1; i <= 2; i++) {
+                    if (turns[i] == null) continue;
+                    long row = Telemetry.start(s, e.project(), 1, i, "claude", i == 1 ? null : session, null);
+                    Telemetry.finish(s, row, "claude", new Agents.Result(true, session, "ok", null, false, null,
+                        Telemetry.claude(M.readTree(turns[i]))), 1, false, i == 2, null);
+                }
+            }
+        }
+        var rows = metrics(e, "claude");
+        var carried = rows.get(1);
+        assertEquals(2, num(carried, "input_uncached"));
+        assertEquals(9799, num(carried, "cache_write"));
+        assertEquals(10033, num(carried, "cache_read"));
+        assertEquals(4, num(carried, "output"));
+        assertEquals(0.00206233, (double) carried.get("api_cost_estimate"), 1e-9);
+        assertEquals(19558, num(rows.get(3), "cache_write"));          // not carried: the turn's own
+        var lost = rows.get(4);                                        // no earlier totals to subtract
+        assertEquals(9799, num(lost, "cache_write"));
+        assertEquals("measured:usage", lost.get("token_source"));
+        assertNull(lost.get("api_cost_estimate"));
+    }
+
     @Test
     void everyTurnIsMeasuredAndCodexIsPerTurn() throws Exception {
         ChatEngine e = open(project("measured"));

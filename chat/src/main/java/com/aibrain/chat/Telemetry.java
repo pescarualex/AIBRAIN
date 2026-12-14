@@ -28,17 +28,20 @@ final class Telemetry {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     /**
-     * Tokens of one Claude turn, or of a whole Codex session so far ({@code cumulative}). Input is
-     * split so nothing counts twice; {@code reasoning} is part of {@code output}.
+     * Tokens of one turn, or running totals of the session ({@code cumulative}). Input is split so
+     * nothing counts twice; {@code reasoning} is part of {@code output}. {@code turn}: beside Claude's
+     * totals, the main loop's figures for this turn alone.
      */
     record Tokens(String model, String effort, Long uncached, Long cacheRead, Long cacheWrite, Long output,
-                  Long reasoning, Double apiCostEstimate, boolean cumulative, String source) {}
+                  Long reasoning, Double apiCostEstimate, boolean cumulative, String source, Tokens turn) {}
 
     // ---- reading the CLIs ----
 
     /**
-     * From Claude's result: modelUsage covers every model the turn used (subagents too) and is used
-     * when complete; else {@code usage}, the main loop only. Never both. The cost is the API list price.
+     * From Claude's result. modelUsage covers every model used (subagents too), but in a resumed
+     * session it and total_cost_usd are usually the session's running totals (seen with 2.1.346:
+     * turn two reported both turns); {@code usage} is this turn's main loop only. Both are kept, and
+     * {@link #turn} decides what the turn's own share is. The cost is the API list price.
      */
     static Tokens claude(JsonNode result) {
         String model = null;
@@ -59,26 +62,24 @@ final class Telemetry {
                 model = f.getKey();
             }
         }
-        String source = "measured:modelUsage";
-        if (!complete) {
-            JsonNode u = result.path("usage");
-            sum = new Long[]{number(u, "input_tokens"), number(u, "cache_read_input_tokens"),
-                number(u, "cache_creation_input_tokens"), number(u, "output_tokens")};
-            source = "measured:usage";
-        }
         Double cost = result.has("total_cost_usd") ? result.path("total_cost_usd").asDouble() : null;
-        boolean none = sum[0] == null && sum[3] == null;
-        return new Tokens(model, null, sum[0], sum[1], sum[2], sum[3], null, cost, false, none ? null : source);
+        JsonNode u = result.path("usage");
+        Long in = number(u, "input_tokens"), read = number(u, "cache_read_input_tokens"),
+            write = number(u, "cache_creation_input_tokens"), out = number(u, "output_tokens");
+        Tokens main = new Tokens(model, null, in, read, write, out, null, cost, false,
+            in == null && out == null ? null : "measured:usage", null);
+        return complete ? new Tokens(model, null, sum[0], sum[1], sum[2], sum[3], null, cost, true, "measured:modelUsage", main)
+            : main;
     }
 
     /** From a Codex session's total_token_usage: cached and cache-write tokens are inside input_tokens. */
     static Tokens codex(String model, String effort, JsonNode total) {
         if (total == null || !total.has("input_tokens"))
-            return new Tokens(model, effort, null, null, null, null, null, null, true, null);
+            return new Tokens(model, effort, null, null, null, null, null, null, true, null, null);
         Long read = number(total, "cached_input_tokens"), write = number(total, "cache_write_input_tokens");
         long uncached = total.path("input_tokens").asLong() - (read == null ? 0 : read) - (write == null ? 0 : write);
         return new Tokens(model, effort, uncached, read, write, number(total, "output_tokens"),
-            number(total, "reasoning_output_tokens"), null, true, "measured:rollout");
+            number(total, "reasoning_output_tokens"), null, true, "measured:rollout", null);
     }
 
     private static Long number(JsonNode n, String field) {
@@ -111,6 +112,9 @@ final class Telemetry {
             if (t != null && t.cumulative() && t.source() != null) {
                 cumulative = JSON.writeValueAsString(t);
                 t = turn(store, row, agent, r.sessionId(), t, resumed);
+            } else if (t != null && resumed) {
+                // Without totals to compare, a resumed session's cost may cover earlier turns too.
+                t = withoutCost(t);
             }
             String quota = r.usage() == null || r.usage().limits() == null ? null : JSON.writeValueAsString(r.usage().limits());
             store.run("UPDATE chat_turn_metrics SET session_id=coalesce(?,session_id),duration_ms=?,outcome=?,model=?,effort=?,"
@@ -126,8 +130,10 @@ final class Telemetry {
     }
 
     /**
-     * This turn's share of a Codex session's totals: all of them for a new session, else the growth
-     * since the previous turn. Unknown when that turn was not measured or nothing grew (no new count).
+     * This turn's share of running totals: all of them for a new session, else the growth since the
+     * session's previous turn. Claude does not always carry the totals over a resume: they are taken
+     * as carried only when they grew by at least this turn's own usage, else they are the turn's.
+     * Without the previous totals, Claude gives its main loop's usage (no cost) and Codex nothing.
      */
     private static Tokens turn(ChatStore store, long row, String agent, String session, Tokens now, boolean resumed)
             throws Exception {
@@ -135,16 +141,35 @@ final class Telemetry {
         var before = store.rows("SELECT cumulative_json FROM chat_turn_metrics WHERE agent=? AND session_id=? AND id<? "
             + "ORDER BY id DESC LIMIT 1", agent, session, row);
         String json = before.isEmpty() ? null : (String) before.get(0).get("cumulative_json");
-        if (json != null) {
-            Tokens was = JSON.readValue(json, Tokens.class);
+        Tokens was = json == null ? null : JSON.readValue(json, Tokens.class);
+        if (agent.equals("claude")) {
+            if (was == null || now.turn() == null) return now.turn() == null ? null : withoutCost(now.turn());
+            boolean carried = covers(now.uncached(), was.uncached(), now.turn().uncached())
+                && covers(now.cacheRead(), was.cacheRead(), now.turn().cacheRead())
+                && covers(now.cacheWrite(), was.cacheWrite(), now.turn().cacheWrite())
+                && covers(now.output(), was.output(), now.turn().output());
+            if (!carried) return now;
+        }
+        if (was != null) {
             Long in = minus(now.uncached(), was.uncached()), out = minus(now.output(), was.output()),
                 read = minus(now.cacheRead(), was.cacheRead());
             boolean grew = (in != null && in > 0) || (out != null && out > 0) || (read != null && read > 0);
+            Double cost = now.apiCostEstimate() == null || was.apiCostEstimate() == null ? null
+                : now.apiCostEstimate() - was.apiCostEstimate();
             if (grew)
                 return new Tokens(now.model(), now.effort(), in, read, minus(now.cacheWrite(), was.cacheWrite()), out,
-                    minus(now.reasoning(), was.reasoning()), null, false, "measured:rollout-delta");
+                    minus(now.reasoning(), was.reasoning()), cost, false, now.source() + "-delta", null);
         }
-        return new Tokens(now.model(), now.effort(), null, null, null, null, null, null, false, null);
+        return new Tokens(now.model(), now.effort(), null, null, null, null, null, null, false, null, null);
+    }
+
+    private static boolean covers(Long now, Long was, Long turn) {
+        return now != null && was != null && turn != null && now >= was + turn;
+    }
+
+    private static Tokens withoutCost(Tokens t) {
+        return new Tokens(t.model(), t.effort(), t.uncached(), t.cacheRead(), t.cacheWrite(), t.output(), t.reasoning(),
+            null, t.cumulative(), t.source(), t.turn());
     }
 
     private static Long minus(Long a, Long b) {
