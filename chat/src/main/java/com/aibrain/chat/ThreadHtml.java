@@ -416,6 +416,7 @@ public final class ThreadHtml {
         .check-line { margin:4px 0 26px; }
         .check-line .marker { margin-bottom:8px; }
         .check-line .marker > span, .marker.pending > span { min-width:0; overflow-wrap:anywhere; }
+        .marker > span { min-width:0; overflow-wrap:anywhere; white-space:pre-line; text-align:left; }
         .check-line.fail .marker { color:var(--err); }
         .check-out { margin:0 auto; max-width:900px; font-size:13px; color:#9AA1B1; }
         .check-out summary { cursor:pointer; text-align:center; }

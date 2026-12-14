@@ -188,8 +188,8 @@ public final class ChatMain {
           /accept /reject /reopen [TASK-12]      acceptarea ta (sau anularea ei)
           /human [TASK-12] MIN [motiv]           minutele tale active; /wait: așteptare la aprobare
           /defect [TASK-12] major [notă]         defect scăpat după acceptare
+          /router [off|shadow|adaptive|preview MESAJ]  modul routerului; ce ar alege
           /kpi [zile]       indicatorii, separat pe Claude și Codex (implicit 30 de zile)
-          /router off|shadow|adaptive|status     routerul: shadow înregistrează, adaptive aplică
           /status           sesiunile agenților, istoricul livrat și consumul (context, tokeni, limite)
           /help, /quit
           O linie terminată cu \\ continuă pe linia următoare.

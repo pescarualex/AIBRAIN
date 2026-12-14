@@ -220,11 +220,16 @@ final class Telemetry {
             ? new String[0] : m.group(3).strip().split("\\s+")));
         switch (name) {
             case "kpi" -> {
-                int days = args.isEmpty() ? 30 : positive(args.get(0), "/kpi [zile]").intValue();
+                int days = args.isEmpty() ? 30 : Math.max(1, positive(args.get(0), "/kpi [zile]").intValue());
                 return report(store, project, days, Instant.now());
             }
             case "router" -> {
                 String mode = args.isEmpty() ? "status" : args.get(0);
+                if (mode.equals("preview")) {
+                    String typed = input.strip().replaceFirst("^/router\\s+preview\\s*", "");
+                    if (typed.isBlank()) throw new IllegalArgumentException("/router preview MESAJ");
+                    return RouterShadow.preview(store, thread, project, typed);
+                }
                 if (!mode.equals("status")) RouterShadow.setMode(store, project, mode);
                 return "Router (" + project + "): " + RouterShadow.mode(store, project)
                     + ". shadow: doar înregistrează ce ar alege. adaptive: sesiunile noi cu risc scăzut rulează pe modelul ales"

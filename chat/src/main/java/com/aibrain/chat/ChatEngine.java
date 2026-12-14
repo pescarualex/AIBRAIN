@@ -351,9 +351,11 @@ public final class ChatEngine implements AutoCloseable {
         Map<Integer, List<Step>> steps = store.steps(thread, from, to);
         Map<Integer, Changes> changes = store.changes(thread, from, to);
         java.util.Set<Integer> plans = store.plans(thread);
+        Map<Integer, String> notes = store.notes(thread);
         for (Message m : msgs) {
             boolean plan = plans.contains(m.seq()) || (m.replyTo() != null && plans.contains(m.replyTo()));
-            Entry e = entry(m, plan ? PLAN : null);
+            String note = notes.get(m.seq());
+            Entry e = entry(m, !plan ? note : note == null ? PLAN : PLAN + " · " + note);
             List<Step> s = steps.getOrDefault(m.seq(), List.of());
             Changes ch = files.withSaved(m.seq(), changes.get(m.seq()));
             out.add(s.isEmpty() && ch == null ? e
@@ -655,7 +657,7 @@ public final class ChatEngine implements AutoCloseable {
                 Prompts.Built built = Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, seq, asked,
                     recipients, fresh, state.deliveredSeq());
                 TurnRun mine = runs.get(name);
-                Prompts.Built prompt = router != null && router.label() != null ? Prompts.routed(built) : built;
+                Prompts.Built prompt = router != null && !router.flags().isEmpty() ? Prompts.routed(built) : built;
                 tasks.add(() -> {
                     Entry reply = runAgent(agent, seq, asked, recipients, state, prompt, route.plan(), router);
                     // Counted as running before the agent is free: "nobody works" comes with the check's line.
@@ -749,7 +751,7 @@ public final class ChatEngine implements AutoCloseable {
                 retried = true;
                 Prompts.Built again = Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, seq, text,
                     recipients, true, 0);
-                if (router != null && router.label() != null) again = Prompts.routed(again);
+                if (router != null && !router.flags().isEmpty()) again = Prompts.routed(again);
                 r = agent.run(null, again.text(), workdir, onSession, onStep, plan);
             }
         } catch (Exception e) {
@@ -770,12 +772,14 @@ public final class ChatEngine implements AutoCloseable {
         Runnable record = () -> Telemetry.finish(store, measured, name, outcome, took, again, resumed, files, escalations);
         try {
             final Result res = r;
+            final String said = note;
             // One transaction: another screen sees the answer with its steps, changes and saved diff.
             Object[] saved = store.atomically(() -> {
                 store.endRunning(thread, name, TurnProgress.ME);
                 int reply = store.append(thread, name, "user", seq, res.ok() ? "ok" : "error",
                     res.ok() ? res.text() : res.error(), res.sessionId());
                 saveSteps(reply, done);
+                if (said != null) store.saveNote(thread, reply, said);   // every screen reads it from here
                 Changes ch = this.changes.save(reply, turn);
                 if (res.ok()) {
                     // Advance only after a successful turn: the session now holds everything up to #seq.

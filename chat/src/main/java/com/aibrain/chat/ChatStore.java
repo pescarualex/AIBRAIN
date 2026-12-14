@@ -111,6 +111,10 @@ final class ChatStore implements AutoCloseable {
         """
         CREATE TABLE IF NOT EXISTS chat_task_budget(
           project TEXT NOT NULL, task_key TEXT NOT NULL, tokens INTEGER NOT NULL, PRIMARY KEY(project, task_key))""",
+        // v11: what an answer's heading says besides the plan mark (the router's model, a new session).
+        """
+        CREATE TABLE IF NOT EXISTS chat_notes(
+          thread_id INTEGER NOT NULL, seq INTEGER NOT NULL, note TEXT NOT NULL, PRIMARY KEY(thread_id, seq))""",
     };
 
     /** One thread line. status is "ok" or "error" (a failed agent turn, shown but never sent as history). */
@@ -215,6 +219,17 @@ final class ChatStore implements AutoCloseable {
                 while (r.next()) out.add(r.getInt(1));
             }
         }
+        return out;
+    }
+
+    synchronized void saveNote(long thread, int seq, String note) throws SQLException {
+        run("INSERT OR REPLACE INTO chat_notes(thread_id,seq,note) VALUES(?,?,?)", thread, seq, note);
+    }
+
+    synchronized java.util.Map<Integer, String> notes(long thread) throws SQLException {
+        java.util.Map<Integer, String> out = new java.util.HashMap<>();
+        for (var r : rows("SELECT seq, note FROM chat_notes WHERE thread_id=?", thread))
+            out.put(((Number) r.get("seq")).intValue(), (String) r.get("note"));
         return out;
     }
 
@@ -426,6 +441,12 @@ final class ChatStore implements AutoCloseable {
     }
 
     /** Record a successful turn: the session now holds everything up to {@code deliveredSeq}. */
+    /** The next turn of {@code agent} starts a new CLI session, with the thread's recent history. */
+    synchronized void dropSession(long thread, String agent) throws SQLException {
+        run("UPDATE chat_agent_state SET session_id=NULL, delivered_seq=0, updated_at=? WHERE thread_id=? AND agent=? "
+            + "AND session_id IS NOT NULL", now(), thread, agent);
+    }
+
     synchronized void saveState(long thread, String agent, String sessionId, int deliveredSeq) throws SQLException {
         try (PreparedStatement p = c.prepareStatement(
                 "INSERT INTO chat_agent_state(thread_id,agent,session_id,delivered_seq,updated_at) VALUES(?,?,?,?,?) "

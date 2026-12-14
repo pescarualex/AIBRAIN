@@ -96,8 +96,9 @@ final class Router {
             };
         }
         return switch (kind) {
-            case SUMMARY -> List.of(LOCAL, s("gpt-6-luna", "low"), s("gpt-6.1-terra", "medium"));
-            case EXPLORE -> List.of(s("gpt-6-luna", "low"), s("gpt-6.1-terra", "medium"));
+            // Not Luna for reading: it answered without opening files (BUG-469); Terra low read them 24 of 24 times.
+            case SUMMARY -> List.of(LOCAL, s("gpt-6.1-terra", "low"), s("gpt-6.1-terra", "medium"));
+            case EXPLORE -> List.of(s("gpt-6.1-terra", "low"), s("gpt-6.1-terra", "medium"));
             case SMALL_CHANGE -> List.of(s("gpt-6-luna", "medium"), s("gpt-6.1-terra", "medium"));
             case STANDARD, TEST_GEN, REVIEW -> List.of(s("gpt-6.1-terra", "medium"), s("gpt-6.2-sol", "medium"));
             case COMPLEX_DEBUG -> List.of(s("gpt-6.2-sol", "medium"), s("gpt-6.2-astra", "medium"));
@@ -196,12 +197,6 @@ final class Router {
         return kind == Kind.SUMMARY || kind == Kind.EXPLORE;
     }
 
-    /** Whether the message asks for a change, or reports something broken. */
-    private static boolean asksWork(String message) {
-        String t = plain(message);
-        return CHANGE_WORDS.matcher(t).find() || PROBLEM_WORDS.matcher(t).find();
-    }
-
     /**
      * The step adaptive execution may run for this session, or null: low risk only, no approval
      * needed, and work that can change files only when the project has a check.
@@ -243,15 +238,24 @@ final class Router {
     static Turn session(Session prev, String task, String taskText, Risk taskRisk, String message, boolean plan,
                         boolean fresh, Catalog catalog) {
         Task said = classify(message, plan);
+        Risk now = taskRisk == Risk.HIGH ? Risk.HIGH : said.risk();   // the user's declared risk counts at once
         boolean same = prev != null && java.util.Objects.equals(prev.task(), task);
         if (same && (!fresh || isContinuation(message))) {
             // A read-only route does not carry over to work, nor to a "da" that may confirm a proposal.
-            if (readOnly(prev.decision().kind()) && said.risk() != Risk.HIGH && (asksWork(message) || isContinuation(message))) {
+            // Only a message that itself reads as a question stays on it: an unknown verb is not one.
+            if (readOnly(prev.decision().kind()) && now != Risk.HIGH && !readOnly(said.kind())) {
                 Decision d = decide(new Task(Kind.STANDARD, Risk.UNKNOWN, false, true, false), catalog);
                 Session work = new Session(task, d, 0, prev.escalations(), prev.riskRaises(), prev.adaptive(), 0);
                 return new Turn(work, "cerere de lucru pe o rută de citire: " + label(prev) + " → " + label(work) + CACHE_NOTE);
             }
-            if (said.risk() != Risk.HIGH || prev.decision().risk() == Risk.HIGH || prev.riskRaises() > 0)
+            // A low risk the user declared and then changed or took back no longer holds.
+            if (now != Risk.HIGH && prev.decision().risk() == Risk.LOW
+                    && (taskRisk == Risk.MEDIUM || (!readOnly(prev.decision().kind()) && taskRisk != Risk.LOW))) {
+                Decision d = decide(new Task(Kind.STANDARD, taskRisk == null ? Risk.UNKNOWN : taskRisk, false, true, false), catalog);
+                Session plain = new Session(task, d, 0, prev.escalations(), prev.riskRaises(), prev.adaptive(), 0);
+                return new Turn(plain, "riscul task-ului s-a schimbat: " + label(prev) + " → " + label(plain) + CACHE_NOTE);
+            }
+            if (now != Risk.HIGH || prev.decision().risk() == Risk.HIGH || prev.riskRaises() > 0)
                 return new Turn(prev, null);
             Decision d = decide(new Task(Kind.CRITICAL, Risk.HIGH, false, true, false), catalog);
             Session raised = new Session(task, d, 0, prev.escalations(), prev.riskRaises() + 1, prev.adaptive(), 0);
@@ -259,10 +263,10 @@ final class Router {
         }
         Task base = taskText == null ? said : classify(taskText, plan);
         Risk risk = taskRisk != null ? taskRisk : base.risk();
-        if (base.risk() == Risk.HIGH || said.risk() == Risk.HIGH
+        if (base.risk() == Risk.HIGH || now == Risk.HIGH
                 || (same && task != null && prev.decision().risk() == Risk.HIGH)) risk = Risk.HIGH;
         Kind kind = risk == Risk.HIGH ? Kind.CRITICAL : base.kind();
-        if (readOnly(kind) && asksWork(message)) kind = Kind.STANDARD;
+        if (readOnly(kind) && !readOnly(said.kind())) kind = Kind.STANDARD;
         Session next = new Session(task, decide(new Task(kind, risk, false, true, false), catalog), 0, 0, 0);
         String why = prev == null ? "inițializare" : (same ? "sesiune nouă" : "alt task") + ": " + label(prev) + " → " + label(next);
         return new Turn(next, why);
@@ -296,7 +300,8 @@ final class Router {
 
     private static final Pattern CRITICAL_WORDS = words("securit|security|auth|autentific|parol|password|token(?!s\\b|i\\b|ii\\b|ilor\\b)|secret|credential"
         + "|migra|concurr|concuren|race condition|deadlock|integrit|corup|corrupt|permisiun|permission|passkey|cript|encrypt"
-        + "|drop table|sterge[a-z]* (?:date|datele|baza|tabel)|delete (?:data|database|table)|billing|plata|payment");
+        + "|drop table|sterge[a-z]*\\b.{0,30}\\b(?:date|datele|baza|tabel)|delete (?:data|database|table)|billing|plata|payment"
+        + "|rm -rf|reset --hard|force[- ]push|push --force|productie|production");
     private static final Pattern DESIGN_WORDS = words("arhitectur|architect|proiecteaz|design");
     private static final Pattern DEBUG_WORDS = words("debug|investig|intermitent|intermittent|stacktrace|stack trace|flaky");
     private static final Pattern REVIEW_WORDS = words("review|revizui|verifica");
@@ -304,7 +309,8 @@ final class Router {
     /** Something broken: not a question a read-only model should take. */
     private static final Pattern PROBLEM_WORDS = words("blocheaz|blocat|inghe|crash|lent|nu merge|nu functio|not work|broken");
     private static final Pattern CHANGE_WORDS = words("implement|adaug|add\\b|fix|repar|modific|refactor|schimb|sterge|delete"
-        + "|remove|scrie|write|creeaz|create|instal|commit|merge|push|update|actualiz|ruleaz|run\\b|fa |fa-|bug|eroare|error");
+        + "|remove|scrie|write|creeaz|create|instal|commit|merge|push|update|actualiz|ruleaz|run\\b|fa |fa-|bug|eroare|error"
+        + "|muta|redenum|renam|move\\b|pune|rezolv|corect|optimiz|genere|completeaz|curat|elimin|inlocui|replace|publica|deploy|rescri|formate");
     private static final Pattern SUMMARY_WORDS = words("rezum|summar");
     private static final Pattern READ_WORDS = Pattern.compile(
         "^(?:ce |cum |de ce |unde |care |cat |explica|listeaza|arata|what |how |why |where |explain|list |show )");

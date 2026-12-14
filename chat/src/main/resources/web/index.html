@@ -26,6 +26,9 @@ header select { flex:1; min-width:0; font:inherit; font-size:15px; color:var(--f
 #usage { flex:0 0 auto; display:none; gap:10px; padding:10px 12px; overflow-x:auto; border-bottom:1px solid var(--line);
          background:#12151C; }
 #usage.open { display:flex; }
+#router { flex:0 0 auto; display:none; flex-wrap:wrap; gap:8px; padding:8px 12px; border-bottom:1px solid var(--line);
+          background:#12151C; }
+#router.open { display:flex; }
 .card { flex:1 0 260px; background:#161A22; border:1px solid var(--line); border-radius:12px; padding:10px 12px;
         font-size:14px; line-height:1.45; }
 .card .top { display:flex; align-items:center; gap:10px; margin-bottom:6px; }
@@ -81,6 +84,9 @@ textarea:focus { border-color:#4A5060; }
 #offline.show { display:block; }
 @media (max-width:700px) {
   html, body { font-size:16px; }
+  header { flex-wrap:wrap; }                      /* the buttons would squeeze the thread picker to nothing */
+  header select { flex-basis:100%; }
+  header { gap:6px; } header .btn { padding:8px 9px; }
   #log { padding:14px 12px 20px; }
   .bubble { max-width:90%; }
   .reply { gap:10px; }
@@ -98,6 +104,7 @@ textarea:focus { border-color:#4A5060; }
   <button class="btn" id="topicBtn" title="Fir nou în acest proiect, pe alt subiect">+</button>
   <button class="btn" id="pushBtn" hidden title="Notificări pe acest dispozitiv când termină un agent">🔔</button>
   <button class="btn" id="devBtn" title="Dispozitive asociate și jurnalul de acces">🔐</button>
+  <button class="btn" id="routerBtn" title="Routerul de modele, task și indicatori">Router</button>
   <button class="btn" id="usageBtn">Consum</button>
   <button class="btn" id="newBtn" title="Sesiuni noi pentru Claude și Codex">/new</button>
 </header>
@@ -108,6 +115,15 @@ textarea:focus { border-color:#4A5060; }
   <button class="btn" id="mergeBtn">Merge în main</button>
 </div>
 <div id="offline">Fără legătură cu serverul · reîncerc…</div>
+<div id="router">
+  <button class="btn" data-cmd="/router off" title="Mereu modelul tău">Manual</button>
+  <button class="btn" data-cmd="/router shadow" title="Doar înregistrează ce ar alege">Shadow</button>
+  <button class="btn" data-cmd="/router adaptive" title="Sesiunile noi cu risc scăzut rulează pe modelul ales">Adaptiv</button>
+  <button class="btn" data-cmd="/router status">Stare</button>
+  <button class="btn" id="previewBtn" title="Ce model ar alege pentru mesajul scris">Preview</button>
+  <button class="btn" data-cmd="/task">Task și buget</button>
+  <button class="btn" data-cmd="/kpi">KPI</button>
+</div>
 <div id="usage"></div>
 <div id="devices"></div>
 <main id="main">

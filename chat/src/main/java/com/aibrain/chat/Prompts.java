@@ -110,8 +110,9 @@ final class Prompts {
         + "before answering, and do not ask the user for code that is in the project.\n";
 
     static Built routed(Built b) {
-        return new Built(b.text().replaceFirst("</aibrain-chat>", java.util.regex.Matcher.quoteReplacement(ROUTED_HINT + "</aibrain-chat>")),
-            b.fresh(), b.historyCount(), b.omitted());
+        // The block's own closing tag, not one quoted in the history.
+        int end = b.text().indexOf("</aibrain-chat>\n\nNew message #");
+        return new Built(b.text().substring(0, end) + ROUTED_HINT + b.text().substring(end), b.fresh(), b.historyCount(), b.omitted());
     }
 
     /** A revert marker: the agents must know their changes were undone. */

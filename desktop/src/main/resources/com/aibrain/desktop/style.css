@@ -338,3 +338,17 @@
 .phone-warn { -fx-text-fill: #E0A84E; -fx-font-size: 13px; }
 .phone-link { -fx-font-size: 13px; }
 .chat-bar .toggle-button.phone-on, .chat-bar .toggle-button.phone-on:selected { -fx-text-fill: #7BD88F; -fx-border-color: #2F5A3A; }
+
+/* the Router menu, as the other controls of the chat bar (its popup is as dark as the rest) */
+.chat-bar .menu-button {
+    -fx-background-color: #171A21; -fx-border-color: #2A2F3B; -fx-border-radius: 10; -fx-background-radius: 10;
+    -fx-font-size: 15px; -fx-padding: 0;
+}
+.chat-bar .menu-button:hover { -fx-border-color: #3A4050; }
+.chat-bar .menu-button > .label { -fx-text-fill: #C9CDD6; -fx-padding: 7 4 7 14; }
+.chat-bar .menu-button > .arrow-button { -fx-padding: 7 12 7 4; }
+.chat-bar .menu-button > .arrow-button > .arrow { -fx-background-color: #C9CDD6; }
+.chat-bar .context-menu { -fx-background-color: #171A21; -fx-border-color: #2A2F3B; }
+.chat-bar .menu-item > .label { -fx-text-fill: #E8EAF0; -fx-font-size: 14px; }
+.chat-bar .menu-item:focused { -fx-background-color: #242A38; }
+.chat-bar .menu-item:focused > .label { -fx-text-fill: #FFFFFF; }

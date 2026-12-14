@@ -163,7 +163,7 @@ final class ChatPane extends BorderPane {
 
         qrButton.setTooltip(new Tooltip("Arată din nou codul QR pentru telefon"));
         qrButton.setOnAction(e -> { if (phone.link() != null) PhoneDialog.show(getScene().getWindow(), phone.link()); });
-        HBox bar = new HBox(10, usageToggle, projects, openProject, newThread, status, spacer, phoneToggle, qrButton, newSession);
+        HBox bar = new HBox(10, usageToggle, projects, openProject, newThread, status, spacer, phoneToggle, qrButton, routerMenu(), newSession);
         bar.setAlignment(Pos.CENTER_LEFT);
         bar.getStyleClass().add("chat-bar");
         bar.setPadding(new Insets(12, 24, 12, 24));
@@ -698,27 +698,54 @@ final class ChatPane extends BorderPane {
 
     // ---- sending ----
 
+    /** A thread command; {@code restore}: what goes back in the empty box if it fails (null: nothing). */
+    private void runCommand(String command, String restore) {
+        // /check sets the project's check; !cmd runs in the thread's folder (its line comes when it ends).
+        ChatEngine e = engine;
+        if (e == null) return;
+        db.submit(() -> {
+            try {
+                Entry line = e.command(command);
+                Platform.runLater(() -> {
+                    if (line != null) show(line, true);
+                });
+            } catch (Exception ex) {
+                Platform.runLater(() -> {
+                    if (restore != null && input.getText().isBlank()) input.setText(restore);
+                    warn(ex.getMessage());
+                });
+            }
+        });
+    }
+
+    /** The router: mode, a preview for the typed message, the thread's task and the indicators. */
+    private MenuButton routerMenu() {
+        MenuButton menu = new MenuButton("Router");
+        MenuItem preview = new MenuItem("Ce ar alege pentru mesajul scris");
+        preview.setOnAction(e -> {
+            String typed = input.getText().strip();
+            if (typed.isEmpty()) warn("Scrie întâi mesajul, apoi cere preview.");
+            else runCommand("/router preview " + typed, null);
+        });
+        menu.getItems().addAll(item("Manual (mereu modelul tău)", "/router off"), item("Shadow (doar înregistrează)", "/router shadow"),
+            item("Adaptiv (sesiuni noi cu risc scăzut)", "/router adaptive"), item("Stare", "/router status"),
+            new SeparatorMenuItem(), preview, item("Task și buget", "/task"), item("KPI", "/kpi"));
+        return menu;
+    }
+
+    private MenuItem item(String label, String command) {
+        MenuItem item = new MenuItem(label);
+        item.setOnAction(e -> runCommand(command, null));
+        return item;
+    }
+
     private void submit() {
         if (engine == null) return;
         String raw = input.getText().strip();
         if (raw.isEmpty()) return;
         if (ChatEngine.isCommand(raw)) {
-            // /check sets the project's check; !cmd runs in the thread's folder (its line comes when it ends).
-            ChatEngine e = engine;
             input.clear();
-            db.submit(() -> {
-                try {
-                    Entry line = e.command(raw);
-                    Platform.runLater(() -> {
-                        if (line != null) show(line, true);
-                    });
-                } catch (Exception ex) {
-                    Platform.runLater(() -> {
-                        if (input.getText().isBlank()) input.setText(raw);
-                        warn(ex.getMessage());
-                    });
-                }
-            });
+            runCommand(raw, raw);
             return;
         }
         Route r = ChatEngine.parse(raw);

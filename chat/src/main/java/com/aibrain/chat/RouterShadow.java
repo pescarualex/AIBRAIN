@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -32,31 +33,42 @@ final class RouterShadow {
 
     static void setMode(ChatStore store, String project, String mode) throws Exception {
         if (!mode.matches("off|shadow|adaptive")) throw new IllegalArgumentException("router: off, shadow sau adaptive, nu " + mode);
-        // Sessions that run meanwhile must not be taken later for ones the router started.
+        // Sessions that run meanwhile must not be taken later for ones the router started. Those it did
+        // start stay marked: their next turn leaves the router's model (see route).
         if (!mode.equals(mode(store, project)))
-            store.run("DELETE FROM chat_route_sessions WHERE thread_id IN (SELECT id FROM chat_threads WHERE project=?)", project);
+            store.run("DELETE FROM chat_route_sessions WHERE thread_id IN (SELECT id FROM chat_threads WHERE project=?) "
+                + "AND coalesce(json_extract(json,'$.adaptive'),0)=0", project);
         store.saveSetting(project, "router", mode.equals("off") ? null : mode);
     }
 
-    /** Route this message for each recipient and record it; empty when the router is off. */
+    /** Claude keeps a session's model when resumed (Codex takes the configured one): only a new session leaves it. */
+    private static final String LEFT = "router: sesiune nouă, pe modelul tău";
+
+    /** Route this message for each recipient and record it; empty when the router is off and was never applied. */
     static Map<String, Routed> route(ChatStore store, String project, long thread, Path cwd, int seq, String message,
                                      boolean plan, List<String> recipients) {
         Map<String, Routed> out = new HashMap<>();
         try {
             String mode = mode(store, project);
-            if (mode.equals("off")) return out;
             for (String agent : recipients) {
                 long began = System.nanoTime();
+                Router.Session prev = load(store, thread, agent);
+                boolean was = prev != null && prev.adaptive();
+                if (mode.equals("off")) {
+                    if (!was) continue;
+                    boolean left = leave(store, thread, agent);
+                    store.run("DELETE FROM chat_route_sessions WHERE thread_id=? AND agent=?", thread, agent);
+                    if (left) out.put(agent, new Routed((System.nanoTime() - began) / 1000, List.of(), LEFT, false));
+                    continue;
+                }
                 var context = store.rows("SELECT * FROM chat_task_context WHERE thread_id=?", thread);
                 Map<String, Object> task = context.isEmpty() ? Map.of() : context.get(0);
                 String risk = (String) task.get("risk");
                 boolean fresh = store.state(thread, agent).sessionId() == null;
-                Router.Session prev = load(store, thread, agent);
                 Router.Turn turn = Router.session(prev, (String) task.get("task_key"), text(task),
                     risk == null ? null : Router.Risk.valueOf(risk), message, plan, fresh, Router.catalog(agent));
                 Router.Session session = turn.session();
                 String why = turn.transition();
-                boolean was = prev != null && prev.adaptive();
 
                 Router.Step step = mode.equals("adaptive")
                     ? Router.applicable(session, Router.catalog(agent), store.setting(project, "check") != null) : null;
@@ -73,16 +85,51 @@ final class RouterShadow {
                     }
                 }
                 if (step == null && was && why == null) why = "revine la modelul tău" + Router.CACHE_NOTE;
+                boolean left = step == null && was && leave(store, thread, agent);
                 boolean escalated = step != null && was && session.step() > prev.ran();
                 session = session.running(step != null);
                 save(store, thread, seq, agent, new Router.Turn(session, why));
                 out.put(agent, new Routed((System.nanoTime() - began) / 1000, flags,
-                    step == null ? null : "router: " + step.model() + " " + step.effort(), escalated));
+                    step != null ? "router: " + step.model() + " " + step.effort() : left ? LEFT : null, escalated));
             }
         } catch (Exception e) {
             System.err.println("aibrain-chat: routerul nu a rulat: " + e.getMessage());
         }
         return out;
+    }
+
+    private static boolean leave(ChatStore store, long thread, String agent) throws Exception {
+        if (!agent.equals("claude") || store.state(thread, agent).sessionId() == null) return false;
+        store.dropSession(thread, agent);
+        return true;
+    }
+
+    /** What adaptive mode would do with this message now, per recipient. Nothing is run or stored. */
+    static String preview(ChatStore store, long thread, String project, String typed) throws Exception {
+        ChatEngine.Route route = ChatEngine.parse(typed);
+        String message = route == null ? typed : route.text();
+        boolean plan = route != null && route.plan();
+        StringBuilder out = new StringBuilder("Preview router (mod curent: " + mode(store, project) + "), în adaptive:");
+        var context = store.rows("SELECT * FROM chat_task_context WHERE thread_id=?", thread);
+        Map<String, Object> task = context.isEmpty() ? Map.of() : context.get(0);
+        String risk = (String) task.get("risk");
+        boolean check = store.setting(project, "check") != null;
+        for (String agent : route == null ? ChatStore.AGENTS : route.recipients()) {
+            boolean fresh = store.state(thread, agent).sessionId() == null;
+            Router.Session prev = load(store, thread, agent);
+            Router.Session s = Router.session(prev, (String) task.get("task_key"), text(task),
+                risk == null ? null : Router.Risk.valueOf(risk), message, plan, fresh, Router.catalog(agent)).session();
+            Router.Step step = !fresh && (prev == null || !prev.adaptive()) ? null
+                : Router.applicable(s, Router.catalog(agent), check);
+            out.append("\n  ").append(agent).append(": ");
+            if (step != null) out.append(step.model()).append(' ').append(step.effort());
+            else if (!fresh && (prev == null || !prev.adaptive()))
+                out.append("modelul tău (sesiunea în curs îl păstrează; /new pentru una nouă)");
+            else out.append("modelul tău (tip ").append(s.decision().kind().name().toLowerCase(Locale.ROOT))
+                .append(", risc ").append(s.decision().risk().name().toLowerCase(Locale.ROOT))
+                .append(check ? ")" : "; modificările cer /check și /task … risc=low)");
+        }
+        return out.toString();
     }
 
     private static List<String> model(String agent, Router.Step step) {

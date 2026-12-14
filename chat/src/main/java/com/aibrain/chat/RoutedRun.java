@@ -9,8 +9,8 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * The only way a run the router chose may be launched, and what it may reach. Nothing calls it yet:
- * there is no adaptive execution, and the chat's own turns, which the user starts, do not pass here.
+ * What a run the router chose may reach: the chat's adaptive turns take the flags from here. The run
+ * loop with its gates ({@link #run}) is not used by the chat.
  *
  * <p>Tool sources are allowed by name, not denied: a run sees the approved MCP servers only, no
  * plugins and no subagents, so a server we do not know yet (the Virtual Lab's) is not there. What a

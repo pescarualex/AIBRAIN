@@ -409,9 +409,31 @@ $('devices').addEventListener('click', async (ev) => {
   }
 });
 
+// ------------------------------------------------------------------ router
+// Each button sends a thread command; its answer comes as a line in the thread.
+
+$('routerBtn').addEventListener('click', () => {
+  const open = $('router').classList.toggle('open');
+  $('routerBtn').classList.toggle('on', open);
+});
+
+$('router').addEventListener('click', async (ev) => {
+  const b = ev.target.closest && ev.target.closest('button');
+  if (!b || !S.root) return;
+  let text = b.dataset.cmd;
+  if (b.id === 'previewBtn') {
+    const typed = input.value.trim();
+    if (!typed) { showHint('Scrie întâi mesajul, apoi cere preview.', true); return; }
+    text = '/router preview ' + typed;   // the message stays in the box
+  }
+  try { await api('/api/send', { root: S.root, topic: S.topic, text }); toBottom(); }
+  catch (e) { showHint(e.message, true); }
+});
+
 // ------------------------------------------------------------------ composer
 
 const ROUTE = /^@(claude|codex|both)\b/i;
+const COMMAND = /^\/(task|accept|reject|reopen|human|wait|defect|kpi|router)(\s|$)/;   // the server runs them
 
 function target() { const m = ROUTE.exec(input.value.trimStart()); return m ? m[1].toLowerCase() : null; }
 
@@ -469,7 +491,7 @@ stopBtn.addEventListener('click', () => stop());
 async function submit() {
   const text = input.value.trim();
   if (!text || !S.root) return;
-  const cmd = text === '/new' || text === '/check' || text.startsWith('/check ') || text.startsWith('!');
+  const cmd = text === '/new' || text === '/check' || text.startsWith('/check ') || text.startsWith('!') || COMMAND.test(text);
   const routed = text.replace(/^\/plan\s+/, '');
   if (!cmd && !ROUTE.test(routed)) { showHint('Începe mesajul cu @claude, @codex sau @both.', true); return; }
   if (!cmd && routed.replace(ROUTE, '').trim() === '') { showHint('Scrie și mesajul după destinatar.', true); return; }
