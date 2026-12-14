@@ -28,7 +28,8 @@ final class TurnRun {
         if (!out.isEmpty() && answer != null) {
             ChatEngine.Step last = out.get(out.size() - 1);
             String t = last.text().endsWith("…") ? last.text().substring(0, last.text().length() - 1) : last.text();
-            // Steps are one line: compare with the answer's whitespace collapsed the same way.
+            // Compared with whitespace collapsed on both sides (a note keeps its lines, older ones were one line).
+            t = t.strip().replaceAll("\\s+", " ");
             String a = answer.strip().replaceAll("\\s+", " ");
             if (last.kind().equals("note") && !t.isBlank() && a.startsWith(t.strip())) out.remove(out.size() - 1);
         }

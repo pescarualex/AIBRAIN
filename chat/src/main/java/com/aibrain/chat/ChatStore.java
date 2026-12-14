@@ -21,7 +21,7 @@ import java.util.List;
  */
 final class ChatStore implements AutoCloseable {
 
-    static final int SCHEMA_VERSION = 7;
+    static final int SCHEMA_VERSION = 8;
 
     /** Author of thread markers such as "new session"; shown in the thread, never sent as history. */
     static final String SYSTEM = "system";
@@ -69,6 +69,14 @@ final class ChatStore implements AutoCloseable {
         """
         CREATE TABLE IF NOT EXISTS chat_settings(
           project TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(project, key))""",
+        // v8: turns in progress, saved while the agent works: which process runs them (owner and cli are
+        // "pid@start-millis"), the CLI session, the steps so far (JSON like chat_steps) and a stop asked by
+        // another process. A row whose owner is gone is a turn cut short (see ChatEngine.recover).
+        """
+        CREATE TABLE IF NOT EXISTS chat_running(
+          thread_id INTEGER NOT NULL, agent TEXT NOT NULL, seq INTEGER NOT NULL, owner TEXT NOT NULL, cli TEXT,
+          session_id TEXT, steps TEXT NOT NULL DEFAULT '[]', stop INTEGER NOT NULL DEFAULT 0,
+          started_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(thread_id, agent))""",
     };
 
     /** One thread line. status is "ok" or "error" (a failed agent turn, shown but never sent as history). */
@@ -586,6 +594,129 @@ final class ChatStore implements AutoCloseable {
             }
         }
         return hits;
+    }
+
+    /** Highest message id (any thread): answers after it are new. */
+    synchronized long lastMessageId() throws SQLException {
+        try (Statement st = c.createStatement(); ResultSet r = st.executeQuery("SELECT COALESCE(MAX(id),0) FROM chat_messages")) {
+            return r.next() ? r.getLong(1) : 0;
+        }
+    }
+
+    /** Agent answers with id > {@code after}, any thread, oldest first, at most {@code limit}. */
+    synchronized List<ChatEngine.Answer> answersSince(long after, int limit) throws SQLException {
+        List<ChatEngine.Answer> out = new ArrayList<>();
+        try (PreparedStatement p = c.prepareStatement(
+                "SELECT m.id, m.thread_id, t.root, t.topic, m.seq, m.author, m.status, m.text FROM chat_messages m "
+                + "JOIN chat_threads t ON t.id=m.thread_id WHERE m.id>? AND m.author IN ('claude','codex') ORDER BY m.id LIMIT ?")) {
+            p.setLong(1, after);
+            p.setInt(2, limit);
+            try (ResultSet r = p.executeQuery()) {
+                while (r.next())
+                    out.add(new ChatEngine.Answer(r.getLong(1), r.getLong(2), r.getString(3), r.getString(4), r.getInt(5),
+                        r.getString(6), "ok".equals(r.getString(7)), r.getString(8)));
+            }
+        }
+        return out;
+    }
+
+    // ---------------------------------------------------------------- turns in progress (v8)
+
+    /** A turn in progress as saved: see the chat_running table. */
+    record Running(long thread, String agent, int seq, String owner, String cli, String sessionId,
+                   List<ChatEngine.Step> steps, boolean stop, String startedAt, String updatedAt) {}
+
+    static String stepsJson(List<ChatEngine.Step> steps) {
+        com.fasterxml.jackson.databind.node.ArrayNode a = JSON.createArrayNode();
+        for (ChatEngine.Step st : steps) a.addObject().put("k", st.kind()).put("t", st.text());
+        return a.toString();
+    }
+
+    static List<ChatEngine.Step> parseSteps(String json) {
+        List<ChatEngine.Step> list = new ArrayList<>();
+        try {
+            for (com.fasterxml.jackson.databind.JsonNode n : JSON.readTree(json))
+                list.add(new ChatEngine.Step(n.path("k").asText("tool"), n.path("t").asText("")));
+        } catch (Exception e) {
+            // unreadable: no steps
+        }
+        return list;
+    }
+
+    /** The agent starts a turn on #seq in process {@code owner}. */
+    synchronized void startRunning(long thread, String agent, int seq, String owner) throws SQLException {
+        try (PreparedStatement p = c.prepareStatement(
+                "INSERT OR REPLACE INTO chat_running(thread_id,agent,seq,owner,started_at,updated_at) VALUES(?,?,?,?,?,?)")) {
+            p.setLong(1, thread);
+            p.setString(2, agent);
+            p.setInt(3, seq);
+            p.setString(4, owner);
+            p.setString(5, now());
+            p.setString(6, now());
+            p.executeUpdate();
+        }
+    }
+
+    /** Save the turn's progress; returns whether another process asked it to stop. */
+    synchronized boolean saveRunning(long thread, String agent, String owner, String cli, String sessionId,
+                                     List<ChatEngine.Step> steps) throws SQLException {
+        try (PreparedStatement p = c.prepareStatement(
+                "UPDATE chat_running SET cli=COALESCE(?,cli), session_id=COALESCE(?,session_id), steps=?, updated_at=? "
+                + "WHERE thread_id=? AND agent=? AND owner=?")) {
+            p.setString(1, cli);
+            p.setString(2, sessionId);
+            p.setString(3, stepsJson(steps));
+            p.setString(4, now());
+            p.setLong(5, thread);
+            p.setString(6, agent);
+            p.setString(7, owner);
+            p.executeUpdate();
+        }
+        try (PreparedStatement p = c.prepareStatement(
+                "SELECT stop FROM chat_running WHERE thread_id=? AND agent=? AND owner=?")) {
+            p.setLong(1, thread);
+            p.setString(2, agent);
+            p.setString(3, owner);
+            try (ResultSet r = p.executeQuery()) {
+                return r.next() && r.getInt(1) != 0;
+            }
+        }
+    }
+
+    /** The turn ended (its answer is stored): forget it. Returns whether the row was there. */
+    synchronized boolean endRunning(long thread, String agent, String owner) throws SQLException {
+        try (PreparedStatement p = c.prepareStatement("DELETE FROM chat_running WHERE thread_id=? AND agent=? AND owner=?")) {
+            p.setLong(1, thread);
+            p.setString(2, agent);
+            p.setString(3, owner);
+            return p.executeUpdate() > 0;
+        }
+    }
+
+    /** Turns in progress of a thread ({@code thread < 0}: of every thread). */
+    synchronized List<Running> running(long thread) throws SQLException {
+        List<Running> out = new ArrayList<>();
+        String sql = "SELECT thread_id,agent,seq,owner,cli,session_id,steps,stop,started_at,updated_at FROM chat_running"
+            + (thread < 0 ? "" : " WHERE thread_id=?");
+        try (PreparedStatement p = c.prepareStatement(sql)) {
+            if (thread >= 0) p.setLong(1, thread);
+            try (ResultSet r = p.executeQuery()) {
+                while (r.next())
+                    out.add(new Running(r.getLong(1), r.getString(2), r.getInt(3), r.getString(4), r.getString(5),
+                        r.getString(6), parseSteps(r.getString(7)), r.getInt(8) != 0, r.getString(9), r.getString(10)));
+            }
+        }
+        return out;
+    }
+
+    /** Ask the process running the thread's turns ({@code agent} null: all of them) to stop them. */
+    synchronized void requestStop(long thread, String agent) throws SQLException {
+        try (PreparedStatement p = c.prepareStatement(
+                "UPDATE chat_running SET stop=1 WHERE thread_id=?" + (agent == null ? "" : " AND agent=?"))) {
+            p.setLong(1, thread);
+            if (agent != null) p.setString(2, agent);
+            p.executeUpdate();
+        }
     }
 
     @Override

@@ -91,13 +91,37 @@ final class ChatPane extends BorderPane {
     private final List<Runnable> afterLoad = new ArrayList<>();
     private boolean pageReady;
     private ChatEngine engine;
+    /**
+     * Threads opened in this tab, by "root\ntopic": one whose agents still work stays open when another
+     * project is shown, so its turn can store its answer (several projects can work at once).
+     */
+    private final java.util.Map<String, ChatEngine> engines = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Turns sent from this tab and not answered yet, per thread id. */
+    private final java.util.Map<Long, Integer> sending = new java.util.HashMap<>();
+    /** Whether an agent of the shown thread works (from any app), as the last poll found. */
+    private volatile boolean working;
     /** Turns started from this tab and not finished yet. */
-    private int running;
     private String warning;
     /** Shown while a message of this tab waits in the queue; it goes once nothing waits any more. */
     private static final String QUEUED_HINT = "În coadă: pleacă singur când agentul e liber.";
 
     static final List<String> TARGETS = List.of("claude", "codex", "both");
+    private static final int MIN_ROWS = 3, MAX_ROWS = 6;
+
+    /** Rows the message box shows: its text as wrapped at its width, between MIN_ROWS and MAX_ROWS. */
+    private void growInput() {
+        double width = input.getWidth() - 28;   // padding and the scroll bar
+        if (width <= 0) return;
+        javafx.scene.text.Text probe = new javafx.scene.text.Text("X");
+        probe.setFont(input.getFont());
+        double line = probe.getLayoutBounds().getHeight();
+        String t = input.getText() == null ? "" : input.getText();
+        probe.setText(t.isEmpty() ? "X" : t.endsWith("\n") ? t + "X" : t);
+        probe.setWrappingWidth(width);
+        int rows = line <= 0 ? MIN_ROWS : (int) Math.ceil(probe.getLayoutBounds().getHeight() / line - 0.01);
+        int want = Math.max(MIN_ROWS, Math.min(MAX_ROWS, rows));
+        if (input.getPrefRowCount() != want) input.setPrefRowCount(want);
+    }
     private static final String HINT = "Începe cu @claude, @codex sau @both · Tab completează";
 
     ChatPane(HostServices host, PhoneAccess phone) {
@@ -138,7 +162,7 @@ final class ChatPane extends BorderPane {
 
 
         qrButton.setTooltip(new Tooltip("Arată din nou codul QR pentru telefon"));
-        qrButton.setOnAction(e -> { if (phone.handle() != null) PhoneDialog.show(getScene().getWindow(), phone.handle()); });
+        qrButton.setOnAction(e -> { if (phone.link() != null) PhoneDialog.show(getScene().getWindow(), phone.link()); });
         HBox bar = new HBox(10, usageToggle, projects, openProject, newThread, status, spacer, phoneToggle, qrButton, newSession);
         bar.setAlignment(Pos.CENTER_LEFT);
         bar.getStyleClass().add("chat-bar");
@@ -185,8 +209,11 @@ final class ChatPane extends BorderPane {
 
         input.setPromptText("@claude, @codex sau @both, apoi mesajul…");
         input.setWrapText(true);
-        input.setPrefRowCount(2);
+        input.setPrefRowCount(MIN_ROWS);
         input.setMinHeight(0);
+        // 3 lines at least, growing with the text up to 6; past that it scrolls (TASK-240).
+        input.textProperty().addListener((o, a, t) -> growInput());
+        input.widthProperty().addListener((o, a, w) -> growInput());
         input.addEventFilter(KeyEvent.KEY_PRESSED, k -> {
             if (k.getCode() == KeyCode.ENTER && !k.isShiftDown()) {
                 k.consume();
@@ -210,9 +237,12 @@ final class ChatPane extends BorderPane {
         send.getStyleClass().add("send");
         send.setOnAction(e -> submit());
         stop.setGraphic(stopIcon());
-        stop.setTooltip(new Tooltip("Oprește agenții care lucrează"));
+        stop.setTooltip(new Tooltip("Oprește agenții care lucrează în acest fir (celelalte proiecte continuă)"));
         stop.getStyleClass().addAll("send", "stop");
-        stop.setOnAction(e -> ChatEngine.cancel());
+        stop.setOnAction(e -> {
+            ChatEngine en = engine;
+            if (en != null) db.execute(en::stop);
+        });
         stop.setVisible(false);
         stop.setManaged(false);
         HBox.setHgrow(input, Priority.ALWAYS);
@@ -272,7 +302,7 @@ final class ChatPane extends BorderPane {
         status.setText("Pornesc accesul de pe telefon…");
         phone.start(h -> {
             phoneToggle.setDisable(false);
-            status.setText(h.https ? "Telefon: HTTPS prin Tailscale" : "Telefon: prin Tailscale");
+            status.setText(h.https() ? "Telefon: HTTPS prin Tailscale" : "Telefon: prin Tailscale");
             PhoneDialog.show(getScene().getWindow(), h);
         }, ex -> {
             phoneToggle.setDisable(false);
@@ -302,6 +332,7 @@ final class ChatPane extends BorderPane {
                 // Who works first: an answer is stored before its agent counts as done (see ChatServer.thread).
                 List<ChatEngine.Queued> waiting = e.queued();
                 List<ChatEngine.Live> working = e.live();
+                boolean busy = !e.working().isEmpty() || sending(e) > 0;
                 List<Entry> fresh = e.count() > after ? e.after(after) : List.of();
                 // Rendered here, off the UI thread (the steps can be long).
                 List<String> items = new ArrayList<>();
@@ -312,6 +343,7 @@ final class ChatPane extends BorderPane {
                 Platform.runLater(() -> {
                     polling = false;
                     if (engine != e) return;
+                    this.working = busy;
                     for (Entry m : fresh) show(m, false);
                     script("running([" + String.join(",", items) + "])");
                     script("queued([" + String.join(",", queue) + "])");
@@ -578,7 +610,7 @@ final class ChatPane extends BorderPane {
     /** A new thread of the open project, on a topic asked for here. */
     private void newThread() {
         ChatEngine e = engine;
-        if (e == null || isBusy()) return;
+        if (e == null || opening) return;
         TextInputDialog ask = new TextInputDialog();
         ask.setTitle("Fir nou");
         ask.setHeaderText("Fir nou în " + e.root().getFileName());
@@ -594,14 +626,29 @@ final class ChatPane extends BorderPane {
 
     /** The thread of {@code dir}'s project on {@code topic} ('' = the main one), created when missing. */
     private void open(Path dir, String topic) {
-        if (isBusy()) return;
+        if (opening) return;
+        opening = true;
         setEnabled(false);
         status.setText("Se deschide…");
         ChatEngine previous = engine;
         engine = null;
+        working = false;
         background(() -> {
-            if (previous != null) previous.close();
-            ChatEngine e = ChatEngine.open(dir, topic);
+            // The thread left stays open while its agents work: their answers are stored through it.
+            if (previous != null && previous.working().isEmpty() && sending(previous) == 0) {
+                engines.values().removeIf(v -> v == previous);
+                previous.close();
+            }
+            ChatEngine e = engines.get(key(dir, topic));
+            if (e == null) {
+                e = ChatEngine.open(dir, topic);
+                ChatEngine known = engines.putIfAbsent(key(e.root(), e.topic()), e);
+                if (known != null) {
+                    e.close();
+                    e = known;
+                }
+                engines.put(key(dir, topic), e);
+            }
             List<Entry> entries = e.last(INITIAL_HISTORY);
             int count = e.count();
             // Markdown for up to 200 answers: render here, off the UI thread.
@@ -616,6 +663,7 @@ final class ChatPane extends BorderPane {
                     .append(".<br>Scrie @claude, @codex sau @both și primul mesaj.</div>");
             return new Opened(e, html.toString(), count, entries);
         }, o -> {
+            opening = false;
             engine = o.engine();
             shown = o.count();
             script("clearLog(" + ChatHtml.js(o.html()) + ");window.scrollTo(0,document.body.scrollHeight)");
@@ -623,10 +671,30 @@ final class ChatPane extends BorderPane {
             refreshStatus();
             loadProjects(false);
             input.requestFocus();
+            String[] next = openNext;
+            openNext = null;
+            if (next != null) openThread(next[0], next[1]);
         });
     }
 
     private record Opened(ChatEngine engine, String html, int count, List<Entry> entries) {}
+
+    /** A thread being opened (the project list stays usable while agents work elsewhere). */
+    private boolean opening;
+
+    private static String key(Path dir, String topic) {
+        return dir.toAbsolutePath().normalize() + "\n" + (topic == null ? "" : topic.strip());
+    }
+
+    /** Turns sent from this tab to {@code e}'s thread and not answered yet. */
+    private synchronized int sending(ChatEngine e) {
+        return sending.getOrDefault(e.threadId(), 0);
+    }
+
+    private synchronized void sending(ChatEngine e, int delta) {
+        sending.merge(e.threadId(), delta, Integer::sum);
+        if (sending.get(e.threadId()) <= 0) sending.remove(e.threadId());
+    }
 
     // ---- sending ----
 
@@ -674,34 +742,42 @@ final class ChatPane extends BorderPane {
             pollLive();
             return;
         }
-        running++;
+        sending(e, 1);
+        working = true;
         updateBusy();
         script("removeId('empty')");
         turns.submit(() -> {
             try {
+                // Another thread may be shown by the time these come: it gets them when opened again.
                 e.send(claim, r, new ChatEngine.Listener() {
                     @Override public void sent(Entry m) {
                         Platform.runLater(() -> {
+                            if (engine != e) return;
                             show(m, true);
                             for (String a : r.recipients()) script("pending(" + item(a, m.seq(), 0, List.of()) + ")");
                         });
                     }
                     @Override public void reply(Entry reply) {
-                        Platform.runLater(() -> show(reply, false));
+                        Platform.runLater(() -> {
+                            if (engine == e) show(reply, false);
+                        });
                     }
                 });
             } catch (ChatEngine.BusyException ex) {
                 // Taken by a turn from the phone a moment ago: nothing was stored, give the text back.
                 Platform.runLater(() -> {
+                    if (engine != e) return;
                     if (input.getText().isBlank()) input.setText(raw);
                     warn(ex.getMessage());
                 });
             } catch (Exception ex) {
-                Platform.runLater(() -> add("<div class=\"error\">Eroare: " + ChatHtml.escape(String.valueOf(ex.getMessage()))
-                    + "</div>", true));
-            } finally {
                 Platform.runLater(() -> {
-                    running--;
+                    if (engine == e) add("<div class=\"error\">Eroare: " + ChatHtml.escape(String.valueOf(ex.getMessage()))
+                        + "</div>", true);
+                });
+            } finally {
+                sending(e, -1);
+                Platform.runLater(() -> {
                     updateBusy();
                     refreshStatus();
                     loadProjects(false);
@@ -809,15 +885,51 @@ final class ChatPane extends BorderPane {
         input.setDisable(!on);
         send.setDisable(!on);
         newSession.setDisable(!on || busy);
-        projects.setDisable(busy);
-        openProject.setDisable(busy);
-        newThread.setDisable(busy || engine == null);
+        // Another project (or thread) can be opened while agents work: they go on in the background.
+        projects.setDisable(opening);
+        openProject.setDisable(opening);
+        newThread.setDisable(opening || engine == null);
     }
 
-    /** An agent of this thread is working, on a turn from this tab or from the phone. */
+    /**
+     * An agent of the shown thread is working (a turn from this tab, the phone or a terminal), as the
+     * last poll found; no database work here, it runs on the UI thread.
+     */
     boolean isBusy() {
         ChatEngine e = engine;
-        return running > 0 || (e != null && !e.working().isEmpty());
+        return e != null && (working || sending(e) > 0);
+    }
+
+    /** Whether thread {@code id} is the one on screen. */
+    boolean showing(long id) {
+        ChatEngine e = engine;
+        return e != null && e.threadId() == id;
+    }
+
+    /** Show the thread of {@code root} on {@code topic} (a notification was clicked). */
+    void openThread(String root, String topic) {
+        ChatEngine e = engine;
+        if (e != null && e.root().toString().equals(root) && e.topic().equals(topic)) return;
+        if (opening) {
+            openNext = new String[]{root, topic};   // after the thread being opened now
+            return;
+        }
+        open(Path.of(root), topic);
+    }
+
+    /** A thread asked for while another was opening: opened right after it. */
+    private String[] openNext;
+
+    /**
+     * An agent works on a turn of this app (any thread): it stops when the app closes. Turns of the
+     * phone service go on. Runs on the UI thread at close: no waiting on the database.
+     */
+    boolean busyHere() {
+        synchronized (this) {
+            if (!sending.isEmpty()) return true;
+        }
+        for (ChatEngine e : engines.values()) if (!e.workingHere().isEmpty()) return true;
+        return false;
     }
 
     /** Close the thread; running agents are stopped by the chat's shutdown hook when the app exits. */
@@ -825,10 +937,14 @@ final class ChatPane extends BorderPane {
         live.stop();
         db.shutdownNow();
         turns.shutdownNow();
-        try {
-            if (engine != null) engine.close();
-        } catch (Exception ignore) {
-            // closing anyway
+        java.util.Set<ChatEngine> all = new HashSet<>(engines.values());
+        if (engine != null) all.add(engine);
+        for (ChatEngine e : all) {
+            try {
+                e.close();
+            } catch (Exception ignore) {
+                // closing anyway
+            }
         }
     }
 
@@ -841,6 +957,7 @@ final class ChatPane extends BorderPane {
                 Platform.runLater(() -> done.accept(v));
             } catch (Exception ex) {
                 Platform.runLater(() -> {
+                    opening = false;
                     status.setText("Eroare: " + ex.getMessage());
                     setEnabled(engine != null);
                 });

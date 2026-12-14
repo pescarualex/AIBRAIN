@@ -30,15 +30,19 @@ import java.util.concurrent.TimeUnit;
  * one-time pairing codes that the QR code carries.
  *
  * <ul>
- *   <li>A pairing code is valid once, for {@value #PAIR_MINUTES} minutes, and only in memory: a
- *       photographed QR code or a link left in a browser history is worth nothing later.</li>
+ *   <li>A pairing code is valid once, for {@value #PAIR_MINUTES} minutes: a photographed QR code or a
+ *       link left in a browser history is worth nothing later. Only its SHA-256 hash is kept, in
+ *       {@code web-pairing.json} (owner-only), so the desktop app can make a code for the phone service,
+ *       which runs in another process.</li>
  *   <li>A device token is stored only as a SHA-256 hash ({@code web-devices.json}, owner-only). A
  *       device unused for {@value #IDLE_DAYS} days is forgotten; any device can be revoked.</li>
  *   <li>Every write action (a message, a command, a git action, a pairing, a revocation) and every
  *       refused request goes to {@code web-audit.log}: who, from which device, what.</li>
  * </ul>
  *
- * One instance per state directory, shared by the server and the desktop dialog in one process.
+ * One instance per state directory and process. Several processes share the files (the phone service
+ * and the desktop app): every change is made under a lock on {@code web-access.lock}, on the files as
+ * they are on disk then, and a change made by another process is read again before use.
  */
 public final class WebAccess {
 
@@ -86,7 +90,10 @@ public final class WebAccess {
     private final Path devicesFile;
     private final Path auditFile;
     private final Map<String, Device> devices = new LinkedHashMap<>();
-    private final Map<String, Long> pairing = new HashMap<>();
+    private final Path pairingFile;
+    private final Path lockFile;
+    /** The devices file as last read or written here (modified time and size): reread when it differs. */
+    private String loaded = "";
     /** Refusals already written, by kind + address, so a scanner cannot fill the disk. */
     private final Map<String, Long> refusals = new ConcurrentHashMap<>();
 
@@ -94,6 +101,8 @@ public final class WebAccess {
         this.dir = dir;
         this.devicesFile = dir.resolve("web-devices.json");
         this.auditFile = dir.resolve("web-audit.log");
+        this.pairingFile = dir.resolve("web-pairing.json");
+        this.lockFile = dir.resolve("web-access.lock");
         load();
     }
 
@@ -119,28 +128,96 @@ public final class WebAccess {
 
     // ---------------------------------------------------------------- pairing
 
-    /** A new one-time pairing code, valid for {@value #PAIR_MINUTES} minutes. */
+    /** A new one-time pairing code, valid for {@value #PAIR_MINUTES} minutes (any process of this user may take it). */
     public synchronized String newPairingCode() {
-        long now = System.currentTimeMillis();
-        pairing.values().removeIf(until -> until < now);
         String code = random(32);
-        pairing.put(code, now + PAIR_MS);
+        try {
+            locked(() -> {
+                Map<String, Long> codes = readCodes();
+                codes.put(sha256(code), System.currentTimeMillis() + PAIR_MS);
+                writeCodes(codes);
+                return null;
+            });
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
         return code;
     }
 
     /** Uses up a pairing code: true once, when it is known and not expired. */
     synchronized boolean takePairingCode(String code) {
         if (code == null || code.isEmpty()) return false;
-        Long until = null;
-        // Constant-time over the codes in play: no timing hint about a near miss.
-        for (Iterator<Map.Entry<String, Long>> it = pairing.entrySet().iterator(); it.hasNext(); ) {
-            Map.Entry<String, Long> e = it.next();
-            if (MessageDigest.isEqual(e.getKey().getBytes(StandardCharsets.UTF_8), code.getBytes(StandardCharsets.UTF_8))) {
-                until = e.getValue();
-                it.remove();
-            }
+        try {
+            return locked(() -> {
+                Map<String, Long> codes = readCodes();
+                byte[] want = sha256(code).getBytes(StandardCharsets.UTF_8);
+                Long until = null;
+                // Constant-time over the codes in play: no timing hint about a near miss.
+                for (Iterator<Map.Entry<String, Long>> it = codes.entrySet().iterator(); it.hasNext(); ) {
+                    Map.Entry<String, Long> e = it.next();
+                    if (MessageDigest.isEqual(e.getKey().getBytes(StandardCharsets.UTF_8), want)) {
+                        until = e.getValue();
+                        it.remove();
+                    }
+                }
+                writeCodes(codes);
+                return until != null && until >= System.currentTimeMillis();
+            });
+        } catch (IOException e) {
+            System.err.println("[web] codurile de asociere nu au putut fi citite: " + e);
+            return false;
         }
-        return until != null && until >= System.currentTimeMillis();
+    }
+
+    /** The codes in play (hash → valid until), the expired ones left out. */
+    private Map<String, Long> readCodes() {
+        Map<String, Long> out = new HashMap<>();
+        long now = System.currentTimeMillis();
+        try {
+            if (Files.exists(pairingFile))
+                M.readTree(pairingFile.toFile()).fields().forEachRemaining(e -> {
+                    if (e.getValue().asLong() >= now) out.put(e.getKey(), e.getValue().asLong());
+                });
+        } catch (IOException e) {
+            // unreadable: no codes in play
+        }
+        return out;
+    }
+
+    private void writeCodes(Map<String, Long> codes) throws IOException {
+        ObjectNode o = M.createObjectNode();
+        codes.forEach(o::put);
+        Files.createDirectories(dir);
+        Path tmp = pairingFile.resolveSibling(pairingFile.getFileName() + ".tmp");
+        Files.write(tmp, M.writeValueAsBytes(o));
+        ownerOnly(tmp);
+        Files.move(tmp, pairingFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    @FunctionalInterface
+    private interface IOWork<T> {
+        T run() throws IOException;
+    }
+
+    /** Run {@code w} holding the lock shared with the other processes of this user. */
+    private <T> T locked(IOWork<T> w) throws IOException {
+        Files.createDirectories(dir);
+        try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(lockFile,
+                StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             java.nio.channels.FileLock ignored = ch.lock()) {
+            ownerOnly(lockFile);
+            return w.run();
+        }
+    }
+
+    /** A change to the devices: on the file as it is now (another process may have changed it), then saved. */
+    private <T> T change(IOWork<T> w) throws IOException {
+        return locked(() -> {
+            refresh();
+            T out = w.run();
+            save();
+            return out;
+        });
     }
 
     /** A paired device and the token its cookie carries ({@code id.secret}; only the hash is kept). */
@@ -150,9 +227,10 @@ public final class WebAccess {
         String id = random(9);
         String secret = random(32);
         Device d = new Device(id, sha256(secret), name, login == null ? "" : login, System.currentTimeMillis());
-        devices.put(id, d);
-        save();
-        return new Paired(d, id + "." + secret);
+        return change(() -> {
+            devices.put(id, d);
+            return new Paired(d, id + "." + secret);
+        });
     }
 
     // ---------------------------------------------------------------- devices
@@ -164,6 +242,7 @@ public final class WebAccess {
         if (dot <= 0) return null;
         Device d;
         synchronized (this) {
+            refresh();   // revoked or paired from the desktop app a moment ago
             d = devices.get(token.substring(0, dot));
         }
         if (d == null) return null;
@@ -172,8 +251,7 @@ public final class WebAccess {
         long now = System.currentTimeMillis();
         if (now - d.lastSeen > IDLE_MS) {
             synchronized (this) {
-                devices.remove(d.id);
-                save();
+                change(() -> devices.remove(d.id));
             }
             audit(d, null, "expirat", "nefolosit " + IDLE_DAYS + " de zile: dispozitivul a fost uitat");
             return null;
@@ -182,7 +260,7 @@ public final class WebAccess {
         if (now - d.savedSeen > TOUCH_MS) {
             synchronized (this) {
                 d.savedSeen = now;
-                save();
+                change(() -> null);
             }
         }
         return d;
@@ -191,7 +269,9 @@ public final class WebAccess {
     /** The paired devices, most recently used first; the ones unused too long are dropped first. */
     public synchronized List<Device> devices() throws IOException {
         long now = System.currentTimeMillis();
-        if (devices.values().removeIf(d -> now - d.lastSeen > IDLE_MS)) save();
+        refresh();
+        if (devices.values().stream().anyMatch(d -> now - d.lastSeen > IDLE_MS))
+            change(() -> devices.values().removeIf(d -> now - d.lastSeen > IDLE_MS));
         List<Device> out = new ArrayList<>(devices.values());
         out.sort((a, b) -> Long.compare(b.lastSeen, a.lastSeen));
         return out;
@@ -199,32 +279,39 @@ public final class WebAccess {
 
     /** Forget a device: its cookie stops working at once. */
     public synchronized boolean revoke(String id) throws IOException {
-        Device d = devices.remove(id);
-        if (d == null) return false;
-        save();
-        return true;
+        return change(() -> devices.remove(id) != null);
     }
 
     /** Forget every device (dual-cli --serve --new-token). */
     public synchronized int revokeAll() throws IOException {
-        int n = devices.size();
-        devices.clear();
-        pairing.clear();
-        save();
-        return n;
+        return change(() -> {
+            int n = devices.size();
+            devices.clear();
+            writeCodes(Map.of());
+            return n;
+        });
     }
 
     synchronized void setPasskey(Device d, String credId, String publicKey, int alg, long signCount) throws IOException {
-        d.credId = credId;
-        d.publicKey = publicKey;
-        d.alg = alg;
-        d.signCount = signCount;
-        save();
+        change(() -> {
+            Device now = devices.getOrDefault(d.id, d);
+            for (Device x : List.of(d, now)) {
+                x.credId = credId;
+                x.publicKey = publicKey;
+                x.alg = alg;
+                x.signCount = signCount;
+            }
+            return null;
+        });
     }
 
     synchronized void setSignCount(Device d, long count) throws IOException {
-        d.signCount = count;
-        save();
+        change(() -> {
+            d.signCount = count;
+            Device now = devices.get(d.id);
+            if (now != null) now.signCount = count;
+            return null;
+        });
     }
 
     // ---------------------------------------------------------------- audit
@@ -299,7 +386,38 @@ public final class WebAccess {
 
     // ---------------------------------------------------------------- storage
 
+    /** Modified time and size of the devices file ("" when missing). */
+    private String stamp() throws IOException {
+        return Files.exists(devicesFile) ? Files.getLastModifiedTime(devicesFile).toMillis() + "/" + Files.size(devicesFile) : "";
+    }
+
+    /**
+     * Read the devices file again when another process changed it. A device kept keeps what only this
+     * process knows (its fingerprint unlock, a newer last use); one gone from the file was revoked.
+     */
+    private synchronized void refresh() throws IOException {
+        if (stamp().equals(loaded)) return;
+        Map<String, Device> before = new LinkedHashMap<>(devices);
+        devices.clear();
+        load();
+        for (Device d : devices.values()) {
+            Device old = before.get(d.id);
+            if (old == null || !old.hash.equals(d.hash)) continue;
+            d.unlockedUntil = old.unlockedUntil;
+            if (old.lastSeen > d.lastSeen) d.lastSeen = old.lastSeen;
+            // The same object stays in use where it was handed out (a request in progress).
+            old.lastSeen = d.lastSeen;
+            old.savedSeen = d.savedSeen;
+            old.credId = d.credId;
+            old.publicKey = d.publicKey;
+            old.alg = d.alg;
+            old.signCount = d.signCount;
+            devices.put(d.id, old);
+        }
+    }
+
     private void load() throws IOException {
+        loaded = stamp();
         if (!Files.exists(devicesFile)) return;
         JsonNode root = M.readTree(devicesFile.toFile());
         for (JsonNode n : root.path("devices")) {
@@ -340,6 +458,7 @@ public final class WebAccess {
         Files.write(tmp, M.writerWithDefaultPrettyPrinter().writeValueAsBytes(root));
         ownerOnly(tmp);
         Files.move(tmp, devicesFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        loaded = stamp();
     }
 
     static void ownerOnly(Path p) {

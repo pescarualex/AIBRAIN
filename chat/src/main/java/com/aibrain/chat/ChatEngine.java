@@ -247,10 +247,47 @@ public final class ChatEngine implements AutoCloseable {
                 workdir = ThreadTree.ensure(root, wt, branch);
                 if (w[0] == null) store.saveWorktree(thread, workdir.toString(), branch);
             }
+            recover(store, -1);
             return new ChatEngine(store, thread, project, t, root, workdir, branch);
         } catch (Exception e) {
             store.close();
             throw e;
+        }
+    }
+
+    /** An agent's answer in any thread, for notifications: {@code id} grows with every message stored. */
+    public record Answer(long id, long thread, String root, String topic, int seq, String agent, boolean ok, String text) {
+        /** "Simbo" or "Simbo · cache". */
+        public String label() {
+            Path name = Path.of(root).getFileName();
+            return (name == null ? root : name.toString()) + (topic.isEmpty() ? "" : " · " + topic);
+        }
+    }
+
+    /**
+     * The agents' answers as they are stored, from every thread and every AIBRAIN process (the phone
+     * service, a terminal): {@link #next} returns those stored since the last call. Starts after the
+     * answers already there. One database connection, kept until closed.
+     */
+    public static final class AnswerFeed implements AutoCloseable {
+        private final ChatStore store;
+        private long last;
+
+        public AnswerFeed() throws Exception {
+            store = new ChatStore(ChatBridge.open());
+            last = store.lastMessageId();
+        }
+
+        /** Answers stored since the previous call, oldest first. */
+        public List<Answer> next() throws Exception {
+            List<Answer> l = store.answersSince(last, 50);
+            if (!l.isEmpty()) last = l.get(l.size() - 1).id();
+            return l;
+        }
+
+        @Override
+        public void close() throws Exception {
+            store.close();
         }
     }
 
@@ -338,13 +375,105 @@ public final class ChatEngine implements AutoCloseable {
     }
 
     /**
-     * Stop the agents of the running turn (and anything they started). Their answers are
-     * stored as failed, so the delivered position does not move and nothing is lost.
+     * Stop every agent turn of this process, in every thread (and anything they started): the app or
+     * the server is closing. Their answers are stored as failed, so the delivered position does not move
+     * and nothing is lost. The Stop button stops one thread: {@link #stop()}.
      */
     public static void cancel() {
         // What waited would start as soon as the stopped agents are free: Stop drops it too.
         Agenda.dropQueued();
         Agents.cancelAll();
+    }
+
+    /** Stop this thread's agents, checks and waiting messages; the other threads keep working. */
+    public void stop() {
+        stop(null);
+    }
+
+    /**
+     * Stop {@code agent} (null: every agent and check) in this thread only, also when another AIBRAIN
+     * process runs the turn (it notices within {@link TurnProgress#SAVE_MS}). Its answer is stored as failed.
+     */
+    public void stop(String agent) {
+        Agenda.dropQueued(thread, agent);
+        Agents.cancel(thread, agent);
+        try {
+            store.requestStop(thread, agent);
+        } catch (Exception e) {
+            System.err.println("aibrain-chat: oprirea nu a ajuns la celelalte procese: " + e.getMessage());
+        }
+    }
+
+    // ---- turns cut short: the process that ran them is gone (see TurnProgress) ----
+
+    /** What a turn cut short answers, before its steps. */
+    static final String INTERRUPTED = "Întrerupt: procesul AIBRAIN care rula tura s-a oprit (ultimul semn de viață la %s),"
+        + " înainte ca agentul să răspundă. Pașii de mai jos sunt cei făcuți până atunci.%s";
+
+    /**
+     * Turn every saved turn whose process is gone ({@code thread < 0}: in any thread) into a failed answer
+     * with the steps it had made. The agent's CLI session is kept, so a next message continues it; a CLI
+     * left running without its process is stopped (nobody would read its answer). Returns how many.
+     */
+    static int recover(ChatStore store, long thread) {
+        int n = 0;
+        try {
+            for (ChatStore.Running r : store.running(thread)) {
+                if (TurnProgress.alive(r.owner())) continue;
+                TurnProgress.find(r.cli()).ifPresent(h -> {
+                    h.descendants().forEach(ProcessHandle::destroy);
+                    h.destroy();
+                });
+                String when = lastSign(r.updatedAt());
+                String text = String.format(INTERRUPTED, when, r.sessionId() == null ? ""
+                    : " Sesiunea agentului e păstrată: scrie-i să continue și reia de unde a rămas.");
+                Integer reply = store.atomically(() -> {
+                    // Only one process takes it: the row goes in the same transaction as the answer.
+                    if (!store.endRunning(r.thread(), r.agent(), r.owner())) return null;
+                    int s = store.append(r.thread(), r.agent(), "user", r.seq(), "error", text, r.sessionId());
+                    store.saveSteps(r.thread(), s, r.steps());
+                    // The session got message #seq (its prompt held the history before it): continue it.
+                    if (r.sessionId() != null) store.saveState(r.thread(), r.agent(), r.sessionId(), r.seq());
+                    return s;
+                });
+                if (reply != null) n++;
+            }
+        } catch (Exception e) {
+            System.err.println("aibrain-chat: turele întrerupte nu au fost recuperate: " + e.getMessage());
+        }
+        return n;
+    }
+
+    /** "22:48" today, else "13.12 22:48", in local time; the raw value when unreadable. */
+    private static String lastSign(String utc) {
+        try {
+            java.time.ZonedDateTime t = java.time.OffsetDateTime.parse(utc).atZoneSameInstant(java.time.ZoneId.systemDefault());
+            boolean today = t.toLocalDate().equals(java.time.LocalDate.now());
+            return t.format(java.time.format.DateTimeFormatter.ofPattern(today ? "HH:mm" : "dd.MM HH:mm"));
+        } catch (Exception e) {
+            return String.valueOf(utc);
+        }
+    }
+
+    /** Turns of this thread that another living AIBRAIN process runs (cut-short ones are recovered first). */
+    private List<ChatStore.Running> elsewhere() {
+        recover(store, thread);
+        List<ChatStore.Running> out = new ArrayList<>();
+        try {
+            for (ChatStore.Running r : store.running(thread))
+                if (!r.owner().equals(TurnProgress.ME) && TurnProgress.alive(r.owner())) out.add(r);
+        } catch (Exception e) {
+            // unreadable now: this process's view only
+        }
+        return out;
+    }
+
+    /** Refuse a message to an agent that works in this thread from another process (its session runs one turn at a time). */
+    private void refuseIfElsewhere(List<String> recipients) throws BusyException {
+        for (ChatStore.Running r : elsewhere())
+            if (recipients.contains(r.agent()))
+                throw new BusyException((r.agent().equals("claude") ? "Claude" : "Codex") + " lucrează la acest fir din altă"
+                    + " aplicație AIBRAIN (telefon, desktop sau terminal): așteaptă răspunsul sau apasă Stop.");
     }
 
     // ---- the queue: messages to agents that work, sent by themselves when they are free (see Agenda) ----
@@ -401,8 +530,19 @@ public final class ChatEngine implements AutoCloseable {
     /** Most steps kept per turn; a long turn keeps its first ones and says how many came after. */
     static final int MAX_STEPS = 400;
 
-    /** Agents of this thread working on a turn started in this process. */
+    /** Agents of this thread working now: on a turn of this process or of another AIBRAIN process. */
     public List<String> working() {
+        List<String> mine = Agenda.working(thread);
+        List<ChatStore.Running> other = elsewhere();
+        if (other.isEmpty()) return mine;
+        List<String> out = new ArrayList<>();
+        for (String a : AGENTS)
+            if (mine.contains(a) || other.stream().anyMatch(r -> r.agent().equals(a))) out.add(a);
+        return out;
+    }
+
+    /** Agents of this thread working on a turn of this process (they stop when it ends). */
+    public List<String> workingHere() {
         return Agenda.working(thread);
     }
 
@@ -413,6 +553,16 @@ public final class ChatEngine implements AutoCloseable {
         for (String a : AGENTS) {
             TurnRun r = Agenda.run(thread, a);
             if (r != null && r.seq > 0) out.add(new Live(a, r.seq, now - r.start, r.snapshot()));
+        }
+        // Turns another process runs (the phone service, a terminal): as last saved.
+        for (ChatStore.Running r : elsewhere()) {
+            long since;
+            try {
+                since = java.time.OffsetDateTime.parse(r.startedAt()).toInstant().toEpochMilli();
+            } catch (Exception e) {
+                since = now;
+            }
+            out.add(new Live(r.agent(), r.seq(), Math.max(0, now - since), r.steps()));
         }
         for (Agenda.CheckRun c : Agenda.checks(thread))
             out.add(new Live(CHECK, c.id(), now - c.start(), List.of(new Step("note", c.label()))));
@@ -432,6 +582,7 @@ public final class ChatEngine implements AutoCloseable {
      * anything is stored.
      */
     public void send(Route route, Listener listener) throws Exception {
+        refuseIfElsewhere(route.recipients());
         send(new Claim(0, Agenda.claim(thread, workdir, route.recipients())), route, listener);
     }
 
@@ -454,6 +605,7 @@ public final class ChatEngine implements AutoCloseable {
      * has a message waiting already (the order to each agent stays the order they were written).
      */
     public Claim claimOrQueue(Route route) throws BusyException {
+        refuseIfElsewhere(route.recipients());
         Agenda.Taken t = Agenda.claimOrQueue(thread, route, root, topic, workdir);
         return new Claim(t.queued(), t.runs());
     }
@@ -544,17 +696,28 @@ public final class ChatEngine implements AutoCloseable {
         TurnRun steps = live != null ? live : new TurnRun();
         Consumer<Step> onStep = steps::add;
         TurnGit.Snap before = TurnGit.snapshot(workdir);
+        // Saved while it works: a turn cut short by the end of this process is not lost (see recover).
+        Agents.Owner owner = new Agents.Owner(thread, name);
+        TurnProgress progress = TurnProgress.start(store, thread, name, seq, steps, owner);
+        Consumer<String> onSession = sid -> {
+            exclude(name, sid);
+            progress.session(sid);
+        };
+        Agents.OWNER.set(owner);
         try {
-            r = agent.run(state.sessionId(), built.text(), workdir, sid -> exclude(name, sid), onStep, plan);
+            r = agent.run(state.sessionId(), built.text(), workdir, onSession, onStep, plan);
             if (!r.ok() && r.sessionMissing()) {
                 // The CLI no longer knows the stored session: start a new one with a limited recent history.
                 note = "sesiune nouă (cea veche nu mai există)";
                 Prompts.Built again = Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, seq, text,
                     recipients, true, 0);
-                r = agent.run(null, again.text(), workdir, sid -> exclude(name, sid), onStep, plan);
+                r = agent.run(null, again.text(), workdir, onSession, onStep, plan);
             }
         } catch (Exception e) {
             r = new Result(false, null, null, String.valueOf(e.getMessage()), false);
+        } finally {
+            Agents.OWNER.remove();
+            progress.close();
         }
         List<Step> done = steps.finished(r.ok() ? r.text() : null);
         TurnChanges.Turn turn = changes.measure(before, steps.overlap);
@@ -563,6 +726,7 @@ public final class ChatEngine implements AutoCloseable {
             final Result res = r;
             // One transaction: another screen sees the answer with its steps, changes and saved diff.
             Object[] saved = store.atomically(() -> {
+                store.endRunning(thread, name, TurnProgress.ME);
                 int reply = store.append(thread, name, "user", seq, res.ok() ? "ok" : "error",
                     res.ok() ? res.text() : res.error(), res.sessionId());
                 saveSteps(reply, done);
@@ -585,6 +749,11 @@ public final class ChatEngine implements AutoCloseable {
             String shown = plan ? (note == null ? PLAN : PLAN + " · " + note) : note;
             return new Entry(reply, name, "user", seq, r.ok(), r.ok() ? r.text() : r.error(), shown, done, changes);
         } catch (Exception e) {
+            try {
+                store.endRunning(thread, name, TurnProgress.ME);   // shown below; the next open would show it as cut short
+            } catch (Exception ignore) {
+                // the database is gone
+            }
             return new Entry(0, name, "user", seq, false, "nu am putut salva răspunsul: " + e.getMessage()
                 + (r.ok() ? "\n" + r.text() : ""), note);
         }

@@ -80,8 +80,11 @@ The **Chat** tab is the same project chat as `dual-cli` (same threads, same `Cha
 window: pick a recent project or open another one and start each message with `@claude`,
 `@codex` or `@both`, as in the terminal. Tab completes a started name, switches the recipient of a
 written message, or adds `@claude` to a message without one; a tag under the box shows who will
-get it. Enter sends and Shift+Enter adds a line; while agents work, a Stop button
-appears next to it. An agent that is free can get a message while the other still works (answer
+get it. The box shows 3 lines and grows with the text up to 6. Enter sends and Shift+Enter adds a
+line; while agents work, a Stop button appears next to it: it stops this thread's agents only, the
+other projects keep working. Another project can be opened while agents work; their answers wait in
+their thread, and a desktop notification (project, agent, the answer's beginning; **Deschide** goes
+there) says when an agent finishes in a thread that is not on screen. An agent that is free can get a message while the other still works (answer
 Codex while Claude is busy on an `@both`); a message to an agent still working is refused with the
 reason and stays in the box. Answers stay in order, "working" placeholders at the bottom.
 The **Consum** panel on the left shows, per agent, the model, how full its session's context is
@@ -93,13 +96,19 @@ render as Markdown (tables, code blocks with a copy button) in a WebView; raw HT
 escaped and links open in the browser. Every 1.5 seconds the tab picks up messages stored from
 elsewhere (the phone, the terminal), each shown once. While an agent works, its "working" line
 shows its last steps, read from the CLI's own event stream (Claude's `stream-json` tool_use and
-thinking blocks, Codex's `exec --json` items): files read or edited, commands run, short thoughts.
+thinking blocks, Codex's `exec --json` items): files read or edited, commands run, and what the
+agent writes or thinks meanwhile, whole (wrapped, up to 4000 characters).
 They are kept with the answer (`chat_steps`), folded as "N pași". Every answer sits under its
 question; the two answers to an `@both` stand side by side on a wide window (stacked on a phone).
 The page logic for this is shared with the web chat (`web/thread.js`). The **Telefon** toggle runs the web chat
-(below) inside the app, without a terminal: HTTPS behind `tailscale serve` when that forwards to
-port 8765, else HTTP on the Tailscale interface, never another network. It shows the QR code to
-scan (**Cod QR** shows it again) and turns itself on at the next launch if it was on. Turns started
+(below) without a terminal: HTTPS behind `tailscale serve` when that forwards to
+port 8765, else HTTP on the Tailscale interface, never another network. In the installed app it runs
+as the systemd user service `aibrain-phone` (the app's launcher with `--phone-service`, unit in
+`~/.config/systemd/user`), in a process of its own: turns started from the phone go on when the window
+closes or the desktop session ends, and it asks for `loginctl enable-linger` so it also outlives a
+logout. Run from the build, it runs inside the app as before. It shows the QR code to
+scan (**Cod QR** shows it again) and turns itself on at the next launch if it was on; turning it off
+stops the service. Turns started
 from the phone show their "working" placeholders in the tab too. "Sesiune nouă" is `/new`. The tab opens the database for
 writing (the Memory tab stays read-only) and finds `claude`/`codex` also outside the menu's PATH
 (nvm, `~/.local/bin`); `AIBRAIN_CHAT_CLAUDE_BIN` / `AIBRAIN_CHAT_CODEX_BIN` override them.
@@ -229,7 +238,16 @@ planul din răspunsul #N." in the box, to send as it is or with changes.
 **Queue.** A message to an agent that still works (or that has a message waiting already) is not
 refused: it waits in the thread's queue, shown as a faded bubble ("în coadă") with **✕ Scoate**, and
 goes by itself as soon as its agents are free, in the order it was written. Stop empties the queue
-too. The queue lives in the app (desktop and phone share it); the terminal chat sends one at a time.
+too. The queue lives in the process that runs the turns (the app, or the phone service); the terminal
+chat sends one at a time.
+
+**Turns that outlive their process.** While an agent works, its turn is saved every 3 seconds
+(`chat_running`: the steps so far, the CLI session, the CLI process). Processes on the same database
+(desktop, phone service, terminal) read it: an agent at work in another process shows as working, a
+second message to it is refused, and Stop reaches it within seconds. When the process that ran a turn is
+gone (the app closed, the session ended, the PC froze), the next AIBRAIN process to open a thread answers
+the turn as **Întrerupt**, with the steps made until then; the agent's CLI session is kept, so
+"continuă" goes on where it stopped (a CLI left running without its process is stopped).
 
 **Checks.** `/check ./gradlew :app:testDebugUnitTest` (in the message box, on desktop, phone or
 terminal) sets the project's check command; `/check` shows it, `/check off` removes it. After every
@@ -271,7 +289,8 @@ and the subscribed devices are in `~/.aibrain/web-push-*` (owner-only); 🔔 aga
 dual-cli --serve --https               # behind `tailscale serve`: HTTPS on the MagicDNS name (recommended)
 dual-cli --serve                       # plain HTTP on the Tailscale interface (tailscale0), else localhost only
 dual-cli --serve --port 8765 --new-token   # forget every paired device
-chat/install.sh --web-service --https  # systemd user service aibrain-web, not started
+dual-cli --serve --auto                # as the desktop's Telefon toggle (HTTPS when tailscale serve is set up)
+chat/install.sh --web-service --https  # systemd user service aibrain-web, not started (not with aibrain-phone: same port)
 ```
 
 With `--https` the server listens on `127.0.0.1` only and `tailscale serve` publishes it in the tailnet
@@ -316,7 +335,10 @@ commands, so every request passes these locks, in order:
 - Only threads that already exist can be opened, so a request cannot start the agents in another
   directory: start a project's chat once on the PC (`dual-cli` or the Chat tab).
 - Per agent, one turn at a time (the other agent can take a message meanwhile); a turn started in the terminal shows
-  up when its answers are stored. Stopping the server stops its running agents.
+  shows as working and its answers come when stored. Stopping the server stops its running agents.
+- Paired devices and pairing codes are shared by the processes of the user (`web-devices.json`,
+  `web-pairing.json` with only the codes' hashes, changed under `web-access.lock`): a device revoked
+  from the desktop is locked out of the phone service at once.
 
 ## Data location
 

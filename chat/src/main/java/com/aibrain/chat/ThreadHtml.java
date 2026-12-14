@@ -432,9 +432,11 @@ public final class ThreadHtml {
         .turn.pair > .slot:only-child, .turn.pair:has(> .slot:empty) > .slot { grid-column:1 / -1; }
         @media (max-width:1000px) { .turn.pair { display:block; width:auto; left:0; transform:none; } }
         .steps { list-style:none; margin:4px 0 2px; padding:0 0 0 2px; font-size:13.5px; line-height:1.55; color:#A3A9B7; }
-        .steps li { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .steps li { display:flex; align-items:baseline; }
+        .steps .t { flex:1; min-width:0; overflow-wrap:anywhere; }
+        .steps li.think .t, .steps li.note .t { white-space:pre-wrap; }
         .steps li:last-child { color:#D7DAE2; }
-        .steps .k { display:inline-block; min-width:72px; margin-right:8px; color:#6F7687;
+        .steps .k { display:inline-block; flex:none; min-width:72px; margin-right:8px; color:#6F7687;
                     font:12px/1.55 "JetBrains Mono","Fira Code","DejaVu Sans Mono",monospace; }
         .steps .t { font:13px/1.55 "JetBrains Mono","Fira Code","DejaVu Sans Mono",monospace; }
         .steps li.think .t, .steps li.note .t, .steps li.plan .t { font:italic 13.5px/1.55 "Adwaita Sans","Noto Sans",sans-serif; }

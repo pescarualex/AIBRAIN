@@ -204,6 +204,17 @@ final class Agenda {
         QUEUES.values().removeIf(List::isEmpty);
     }
 
+    /**
+     * Stop in one thread: its waiting messages to {@code agent} (null: to anyone) go too; a message
+     * that also goes to the other agent goes as well, since it would start this one again.
+     */
+    static synchronized void dropQueued(long thread, String agent) {
+        List<QueuedMessage> l = QUEUES.get(thread);
+        if (l == null) return;
+        l.removeIf(q -> !q.starting && (agent == null || q.route.recipients().contains(agent)));
+        if (l.isEmpty()) QUEUES.remove(thread);
+    }
+
     // ---- checks and commands running ----
 
     /** A check (after answer #id) or a command (negative id) running since {@code start}. */

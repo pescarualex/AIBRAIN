@@ -59,7 +59,7 @@ final class TurnCheck {
                 .redirectOutput(out.toFile())
                 .redirectInput(ProcessBuilder.Redirect.from(new File("/dev/null")))
                 .start();
-            Agents.LIVE.add(p);
+            Agents.track(p);
             try {
                 long timeout = timeoutSeconds();
                 if (!p.waitFor(timeout, TimeUnit.SECONDS)) Agents.stop(p, "timeout după " + timeout + " s");
@@ -71,7 +71,7 @@ final class TurnCheck {
                 long ms = (System.nanoTime() - t0) / 1_000_000;
                 return new Outcome(p.exitValue(), Agents.stopped(p), ms, tail(out));
             } finally {
-                Agents.LIVE.remove(p);
+                Agents.untrack(p);
                 Agents.stopped(p);
             }
         } finally {

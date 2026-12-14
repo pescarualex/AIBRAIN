@@ -435,7 +435,14 @@ function showHint(text, warn) {
   showHint.t = setTimeout(() => { hint.textContent = ''; hint.classList.remove('warn'); }, 6000);
 }
 
-function grow() { input.style.height = '0'; input.style.height = Math.min(input.scrollHeight + 2, innerHeight * 0.4) + 'px'; }
+// At least 3 lines; grows with the text up to 6 lines, or 40% of the screen when that is more (TASK-240).
+function grow() {
+  const line = parseFloat(getComputedStyle(input).lineHeight) || 23;
+  const pad = input.offsetHeight - input.clientHeight + 20;
+  const min = 3 * line + pad, max = Math.max(6 * line + pad, innerHeight * 0.4);
+  input.style.height = '0';
+  input.style.height = Math.max(min, Math.min(input.scrollHeight + 2, max)) + 'px';
+}
 
 input.addEventListener('input', () => {
   grow(); updateHint();
@@ -482,7 +489,8 @@ async function submit() {
 }
 
 async function stop() {
-  try { await api('/api/stop', {}); showHint('Oprit. Răspunsurile apar ca eșuate; coada s-a golit.', false); }
+  if (!S.root) return;
+  try { await api('/api/stop', { root: S.root, topic: S.topic }); showHint('Oprit în acest fir. Răspunsurile apar ca eșuate; coada firului s-a golit.', false); }
   catch (e) { showHint(e.message, true); }
 }
 

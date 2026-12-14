@@ -36,7 +36,7 @@ public final class ChatMain {
     public static void main(String[] args) throws Exception {
         PrintStream out = new PrintStream(System.out, true, StandardCharsets.UTF_8);
         Path dir = Path.of("").toAbsolutePath();
-        boolean migrateOnly = false, newSessions = false, serve = false, newToken = false, https = false;
+        boolean migrateOnly = false, newSessions = false, serve = false, newToken = false, https = false, auto = false;
         Integer historyOnly = null;
         String bind = null, publicUrl = null, topic = "";
         int port = ChatServer.DEFAULT_PORT;
@@ -64,6 +64,7 @@ public final class ChatMain {
                 case "--serve" -> serve = true;
                 case "--new-token" -> newToken = true;
                 case "--https" -> https = true;
+                case "--auto" -> auto = true;
                 case "--url" -> {
                     if (i + 1 == args.length || !args[i + 1].matches("https?://\\S+")) {
                         System.err.println("--url cere o adresă http(s)://…\n" + USAGE);
@@ -105,6 +106,10 @@ public final class ChatMain {
                 }
             }
         }
+        if (serve && auto) {
+            ChatServer.serveAuto(port, out);
+            return;
+        }
         if (serve) {
             ChatServer.serve(bind, port, newToken, https, publicUrl, out);
             return;
@@ -127,6 +132,7 @@ public final class ChatMain {
     static final String USAGE = """
         dual-cli [--project PATH] [--thread SUBIECT] [--new] [--history N] [--migrate]
         dual-cli --serve [--https [--url URL]] [--bind tailscale|ADRESĂ] [--port N] [--new-token]
+        dual-cli --serve --auto [--port N]
 
           Pornește chatul pentru proiectul (repo-ul git) din directorul curent,
           sau din PATH cu --project. --thread SUBIECT: alt fir al proiectului, cu sesiunile
@@ -151,6 +157,8 @@ public final class ChatMain {
                             dată, 10 minute) și codul QR apar la pornire; Enter dă unul nou
           --https           în spatele `tailscale serve` (HTTPS pe numele MagicDNS, se poate
                             instala ca aplicație pe telefon, cu amprentă): ascultă doar local
+          --auto            ca butonul „Telefon” din aplicație: HTTPS dacă `tailscale serve` trimite
+                            la acest port, altfel pe interfața Tailscale (serviciul aibrain-phone)
           --bind ADRESĂ     doar localhost sau o adresă Tailscale (rețeaua locală, nu)
           --new-token       uită toate dispozitivele asociate (se asociază din nou)""";
 

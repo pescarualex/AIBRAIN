@@ -155,7 +155,8 @@ class ChatTest(unittest.TestCase):
         out = self.chat("@both analizează", AIBRAIN_CHAT_COLOR="always", MOCK_FAIL_CODEX="1",
                         MOCK_DELAY_CLAUDE="0.5", MOCK_DELAY_CODEX="0.5")
         reset = "\x1b[0m"
-        self.assertIn("\x1b[1;97;48;5;52m [#2] Claude · răspuns la #1 " + reset + "\n", out)
+        # The two answers of an @both come in the order they finish (equal delays: either may be #2).
+        self.assertRegex(out, r"\x1b\[1;97;48;5;52m \[#[23]\] Claude · răspuns la #1 \x1b\[0m\n")
         self.assertRegex(out, r"\x1b\[1;97;48;5;17m \[#\d\] Codex · EȘUAT la #1 \x1b\[0m\n")
         self.assertIn("\x1b[1;31mEroare: simulated Codex failure" + reset + "\n", out)
         self.assertEqual(out.count("\x1b[1;31m"), 1)
@@ -682,10 +683,10 @@ class ChatTest(unittest.TestCase):
             r = subprocess.run(["java", "-jar", str(CHAT_JAR), "--migrate"], env=self.env,
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("chat schema v7 ok", r.stdout)
+            self.assertIn("chat schema v8 ok", r.stdout)
         tables = {r[0] for r in self.sql("SELECT name FROM sqlite_master WHERE type='table'")}
-        self.assertTrue({"chat_threads", "chat_messages", "chat_agent_state", "chat_agent_usage", "chat_steps", "chat_changes", "sessions", "messages"} <= tables)
-        self.assertEqual(self.sql("SELECT value FROM meta WHERE key='chat_schema_version'"), [("7",)])
+        self.assertTrue({"chat_threads", "chat_messages", "chat_agent_state", "chat_agent_usage", "chat_steps", "chat_changes", "chat_running", "sessions", "messages"} <= tables)
+        self.assertEqual(self.sql("SELECT value FROM meta WHERE key='chat_schema_version'"), [("8",)])
 
 
 if __name__ == "__main__":

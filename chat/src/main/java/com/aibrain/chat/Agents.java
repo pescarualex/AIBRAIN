@@ -14,7 +14,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -36,13 +35,51 @@ final class Agents {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    /** Processes still running, so Ctrl-C does not leave agents working in the background. */
-    static final Set<Process> LIVE = ConcurrentHashMap.newKeySet();
+    /**
+     * Whose a process is: the thread and the agent (null for a check or command) of the turn that
+     * started it, so Stop in one thread leaves the others working.
+     */
+    static final class Owner {
+        final long thread;
+        final String agent;
+        /** The agent's CLI process, once started (a turn runs one at a time). */
+        volatile Process process;
+
+        Owner(long thread, String agent) {
+            this.thread = thread;
+            this.agent = agent;
+        }
+
+        boolean matches(long thread, String agent) {
+            return this.thread == thread && (agent == null || agent.equals(this.agent));
+        }
+    }
+
+    /** The owner of the processes this thread of the JVM starts; set around a turn or a check. */
+    static final ThreadLocal<Owner> OWNER = new ThreadLocal<>();
+
+    /** No owner: stopped only by a stop of everything. */
+    private static final Owner NOBODY = new Owner(-1, null);
+
+    /** Processes still running with their owner, so Ctrl-C does not leave agents working in the background. */
+    static final java.util.Map<Process, Owner> LIVE = new ConcurrentHashMap<>();
     /** Processes stopped on purpose (cancel or timeout), with the reason shown in the thread. */
     private static final java.util.Map<Process, String> STOPPED = new ConcurrentHashMap<>();
 
     static {
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> LIVE.forEach(Agents::kill)));
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> LIVE.keySet().forEach(Agents::kill)));
+    }
+
+    /** Count {@code p} as running, owned by whoever runs on this thread now. */
+    static void track(Process p) {
+        Owner o = OWNER.get();
+        if (o == null) o = NOBODY;
+        else if (o.agent != null) o.process = p;
+        LIVE.put(p, o);
+    }
+
+    static void untrack(Process p) {
+        LIVE.remove(p);
     }
 
     /** Stop a CLI and everything it started (node, MCP servers, commands the agent runs). */
@@ -64,9 +101,22 @@ final class Agents {
 
     /** Stop every running agent turn; each ends as a failed answer saying it was stopped. */
     static void cancelAll() {
-        for (Process p : LIVE) {
+        for (Process p : LIVE.keySet()) {
             STOPPED.put(p, "oprit de utilizator");
             kill(p);
+        }
+    }
+
+    /**
+     * Stop the turns (and checks, when {@code agent} is null) of one thread; {@code agent}: only that
+     * agent's turn. The other threads keep working.
+     */
+    static void cancel(long thread, String agent) {
+        for (java.util.Map.Entry<Process, Owner> e : LIVE.entrySet()) {
+            Owner o = e.getValue();
+            if (!o.matches(thread, agent)) continue;
+            STOPPED.put(e.getKey(), "oprit de utilizator");
+            kill(e.getKey());
         }
     }
 
@@ -436,7 +486,7 @@ final class Agents {
                     + (path.isEmpty() ? "" : java.io.File.pathSeparator + path));
             }
             Process proc = pb.start();
-            LIVE.add(proc);
+            track(proc);
             // The limit must hold while the CLI is still writing, so a watchdog stops it.
             long timeout = timeoutSeconds();
             Thread watchdog = null;
@@ -496,7 +546,7 @@ final class Agents {
                 synchronized (err) { e = err.toString(); }
                 return new Proc(proc.exitValue(), out.toString(), e);
             } finally {
-                LIVE.remove(proc);
+                untrack(proc);
                 STOPPED.remove(proc);
                 if (watchdog != null) watchdog.interrupt();
                 if (proc.isAlive()) kill(proc);   // interrupted or failed while reading: leave nothing running

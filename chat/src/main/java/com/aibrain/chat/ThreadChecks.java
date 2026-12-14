@@ -94,6 +94,7 @@ final class ThreadChecks {
             System.currentTimeMillis());
         Agenda.checkStarted(thread, c);
         return () -> {
+            Agents.OWNER.set(new Agents.Owner(thread, null));   // Stop in this thread stops it too, and only it
             try {
                 String text;
                 String name = after != null ? after + ".check" : "cmd-" + System.currentTimeMillis() + "-" + (-id) + ".check";
@@ -114,6 +115,7 @@ final class ThreadChecks {
             } catch (Exception e) {
                 System.err.println("aibrain-chat: rezultatul verificării nu a fost salvat: " + e.getMessage());
             } finally {
+                Agents.OWNER.remove();
                 Agenda.checkEnded(thread, c);
             }
         };

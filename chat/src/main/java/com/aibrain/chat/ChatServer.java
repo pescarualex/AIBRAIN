@@ -188,6 +188,9 @@ public final class ChatServer {
         /** The paired devices and the audit log. */
         public WebAccess access() { return server.access; }
 
+        /** Where the phone opens the chat, without a pairing code. */
+        public String base() { return base; }
+
         /** Stop listening. A turn already running finishes and is stored. */
         public void stop() {
             http.stop(0);
@@ -278,16 +281,9 @@ public final class ChatServer {
             log.println("[web] notificările nu sunt disponibile: " + e);
         }
         WebPush push = server.push;
-        if (push != null) server.unwatch = ChatEngine.onFinished((engine, reply) -> {
-            String who = reply.author().equals("codex") ? "Codex" : "Claude";
-            String project = engine.root().getFileName().toString()
-                + (engine.topic().isEmpty() ? "" : " · " + engine.topic());
-            String text = reply.text() == null ? "" : reply.text().strip().replaceAll("\\s+", " ");
-            if (text.length() > 160) text = text.substring(0, 159) + "…";
-            push.notifyAll(who + (reply.ok() ? " a terminat" : " a eșuat") + " · " + project,
-                "#" + reply.seq() + (text.isEmpty() ? "" : " · " + text), "aibrain-" + engine.threadId() + "-" + reply.author(),
-                engine.root().toString(), engine.topic());
-        });
+        // Every answer, from this process or another (the desktop app, a terminal, the phone service): the
+        // database says, so the phone hears of a turn started anywhere.
+        if (push != null) server.unwatch = pushAnswers(push, log);
         http.createContext("/", server::handle);
         // The JDK server reads each request on a pool thread: a client that never finishes its request
         // (slowloris) holds one. Many threads (idle ones end) and a time limit on reading a request
@@ -367,10 +363,60 @@ public final class ChatServer {
         return h;
     }
 
+    /** How often the database is looked at for answers to announce on the phone. */
+    static final long PUSH_EVERY_MS = 2000;
+
+    /** Send a phone notification for each agent answer stored from now on; close the result to stop. */
+    private static AutoCloseable pushAnswers(WebPush push, PrintStream log) {
+        ChatEngine.AnswerFeed feed;
+        try {
+            feed = new ChatEngine.AnswerFeed();
+        } catch (Exception e) {
+            log.println("[web] notificările pentru răspunsuri nu pornesc: " + e);
+            return () -> { };
+        }
+        var tick = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "aibrain-web-push");
+            t.setDaemon(true);
+            return t;
+        });
+        tick.scheduleWithFixedDelay(() -> {
+            try {
+                for (ChatEngine.Answer a : feed.next()) {
+                    String who = a.agent().equals("codex") ? "Codex" : "Claude";
+                    String text = a.text() == null ? "" : a.text().strip().replaceAll("\\s+", " ");
+                    if (text.length() > 160) text = text.substring(0, 159) + "…";
+                    String what = a.ok() ? " a terminat" : text.startsWith("Întrerupt") ? ": tură întreruptă" : " a eșuat";
+                    push.notifyAll(who + what + " · " + a.label(), "#" + a.seq() + (text.isEmpty() ? "" : " · " + text),
+                        "aibrain-" + a.thread() + "-" + a.agent(), a.root(), a.topic());
+                }
+            } catch (Exception e) {
+                // the database is busy: next time
+            }
+        }, PUSH_EVERY_MS, PUSH_EVERY_MS, TimeUnit.MILLISECONDS);
+        return () -> {
+            tick.shutdownNow();
+            feed.close();
+        };
+    }
+
     /** The terminal server ({@code dual-cli --serve}): start, print the link and QR code, run until Ctrl+C. */
     public static void serve(String bind, int port, boolean newToken, boolean https, String publicUrl,
                              PrintStream out) throws Exception {
-        Handle h = start(bind, port, newToken, https, publicUrl, out);
+        serve(start(bind, port, newToken, https, publicUrl, out), out);
+    }
+
+    /**
+     * The phone service ({@code dual-cli --serve --auto}, or the app's launcher with
+     * {@code --phone-service}): the way the desktop toggle picks (HTTPS behind tailscale serve when set
+     * up, else the Tailscale interface), run until stopped.
+     */
+    public static void serveAuto(int port, PrintStream out) throws Exception {
+        serve(startAuto(port, out), out);
+    }
+
+    private static void serve(Handle h, PrintStream out) throws Exception {
+        PhoneService.announce(h);
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             ChatEngine.cancel();   // no agent keeps running without the server
             h.stop();
@@ -1276,10 +1322,20 @@ public final class ChatServer {
         json(x, 200, o);
     }
 
+    /** Stop the agents of one thread (root, topic; optional agent); without root, every thread (older pages). */
     private void stop(HttpExchange x) throws Exception {
-        body(x);
-        did("stop", null, "toți agenții");
-        ChatEngine.cancel();
+        JsonNode body = body(x);
+        String root = body.path("root").asText(null);
+        String agent = body.path("agent").asText(null);
+        if (agent != null && !ChatEngine.AGENTS.contains(agent)) throw new BadRequest(400, "agent necunoscut: " + agent);
+        if (root == null || root.isBlank()) {
+            did("stop", null, "toți agenții");
+            ChatEngine.cancel();
+        } else {
+            Project p = project(root, body.path("topic").asText(""));
+            did("stop", p, agent == null ? "agenții firului" : agent);
+            p.engine.stop(agent);
+        }
         ObjectNode o = M.createObjectNode();
         o.put("ok", true);
         json(x, 200, o);

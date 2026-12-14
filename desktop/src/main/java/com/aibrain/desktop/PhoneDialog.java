@@ -26,7 +26,7 @@ final class PhoneDialog {
 
     private static final int MODULE = 7;   // pixels per QR module
 
-    static void show(Window owner, ChatServer.Handle h) {
+    static void show(Window owner, PhoneAccess.Link h) {
         Stage stage = new Stage();
         stage.initOwner(owner);
         stage.initModality(Modality.NONE);
@@ -34,7 +34,7 @@ final class PhoneDialog {
 
         Label title = new Label("Scanează cu telefonul");
         title.getStyleClass().add("phone-title");
-        Label how = new Label(h.https
+        Label how = new Label(h.https()
             ? "Cu Tailscale pornit pe telefon. Se deschide în Chrome; din meniu → Instalează aplicația."
             : "Cu Tailscale pornit pe telefon. Se deschide în browser; rămâi autentificat după prima dată.");
         how.setWrapText(true);
@@ -47,7 +47,13 @@ final class PhoneDialog {
         HBox.setHgrow(link, Priority.ALWAYS);
         // A one-time pairing link: a new one each time the dialog opens or "Link nou" is pressed.
         Runnable fresh = () -> {
-            String url = h.pairingUrl();
+            String url;
+            try {
+                url = h.pairingUrl();
+            } catch (RuntimeException e) {
+                how.setText("Linkul de asociere nu a putut fi făcut: " + e.getMessage());
+                return;
+            }
             link.setText(url);
             try {
                 qr.setImage(image(ChatServer.qrModules(url)));
@@ -69,10 +75,10 @@ final class PhoneDialog {
         linkRow.setAlignment(Pos.CENTER_LEFT);
 
         VBox notes = new VBox(4);
-        for (String n : h.notes) {
+        for (String n : h.notes()) {
             Label l = new Label(n);
             l.setWrapText(true);
-            l.getStyleClass().add(n.startsWith("Atenție") || n.startsWith("Pentru aplicație") ? "phone-warn" : "phone-dim");
+            l.getStyleClass().add(n.startsWith("Atenție") || n.startsWith("Pentru aplicație") || n.startsWith("Serviciul merge") ? "phone-warn" : "phone-dim");
             notes.getChildren().add(l);
         }
         Label secret = new Label("Linkul asociază un dispozitiv nou: merge o singură dată, "
@@ -97,7 +103,7 @@ final class PhoneDialog {
                 java.time.format.DateTimeFormatter f = java.time.format.DateTimeFormatter.ofPattern("d MMM HH:mm");
                 for (var d : devices) {
                     String seen = java.time.Instant.ofEpochMilli(d.lastSeen()).atZone(java.time.ZoneId.systemDefault()).format(f);
-                    Label l = new Label(d.name + "  ·  folosit " + seen + (h.https ? (d.hasPasskey() ? "  ·  cu amprentă" : "  ·  fără amprentă") : ""));
+                    Label l = new Label(d.name + "  ·  folosit " + seen + (h.https() ? (d.hasPasskey() ? "  ·  cu amprentă" : "  ·  fără amprentă") : ""));
                     l.setWrapText(true);
                     l.getStyleClass().add("phone-text");
                     Region g = new Region();

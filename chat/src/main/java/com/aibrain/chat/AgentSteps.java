@@ -29,11 +29,11 @@ final class AgentSteps {
                 case "tool_use" -> out.add(claudeTool(b.path("name").asText(""), b.path("input"), cwd));
                 case "thinking" -> {
                     String t = b.path("thinking").asText("");
-                    if (!t.isBlank()) out.add(new Step("think", clip(t)));
+                    if (!t.isBlank()) out.add(new Step("think", full(t)));
                 }
                 case "text" -> {
                     String t = b.path("text").asText("");
-                    if (!t.isBlank()) out.add(new Step("note", clip(t)));
+                    if (!t.isBlank()) out.add(new Step("note", full(t)));
                 }
                 default -> {}
             }
@@ -104,12 +104,12 @@ final class AgentSteps {
                 case "reasoning" -> {
                     if (started || !seen.add(id)) break;
                     String t = reasoning(item.path("text").asText(""));
-                    if (!t.isBlank()) out.add(new Step("think", clip(t)));
+                    if (!t.isBlank()) out.add(new Step("think", full(t)));
                 }
                 case "agent_message" -> {
                     if (started || !seen.add(id)) break;
                     String t = item.path("text").asText("");
-                    if (!t.isBlank()) out.add(new Step("note", clip(t)));
+                    if (!t.isBlank()) out.add(new Step("note", full(t)));
                 }
                 case "mcp_tool_call" -> {
                     if (seen.add(id)) out.add(new Step("tool", clip(item.path("server").asText("") + " · " + item.path("tool").asText(""))));
@@ -178,6 +178,18 @@ final class AgentSteps {
         String t = s.strip();
         int nl = t.indexOf('\n');
         return nl < 0 ? t : t.substring(0, nl).strip() + " …";
+    }
+
+    /** Most characters kept of what the agent writes or thinks while it works. */
+    static final int FULL = 4000;
+
+    /**
+     * What the agent writes or thinks while it works, whole (TASK-295): its lines kept, runs of blank
+     * lines made one, at most {@value #FULL} characters.
+     */
+    static String full(String s) {
+        String t = s.replace("\r\n", "\n").replace('\r', '\n').strip().replaceAll("[ \t]+\n", "\n").replaceAll("\n{3,}", "\n\n");
+        return t.length() <= FULL ? t : t.substring(0, FULL - 1).strip() + "…";
     }
 
     /** One line, at most CLIP characters. */
