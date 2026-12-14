@@ -231,7 +231,7 @@ final class Telemetry {
                     + " (cele care modifică fișiere cer /check și /task … risc=low), doar cu MCP devtrack, fără plugin-uri.";
             }
             case "task" -> {
-                return task(store, thread, args);
+                return task(store, project, thread, args);
             }
             default -> {}
         }
@@ -268,12 +268,58 @@ final class Telemetry {
             project, key, type, minutes, severity, note, at.toString());
     }
 
-    private static String task(ChatStore store, long thread, List<String> args) throws Exception {
+    // ---- a task's token budget ----
+
+    /** Why a message must not be sent: the thread's task has used up its budget. Null: it may go. */
+    static String overBudget(ChatStore store, String project, long thread) throws Exception {
+        var current = store.rows("SELECT task_key FROM chat_task_context WHERE thread_id=?", thread);
+        if (current.isEmpty()) return null;
+        String key = (String) current.get(0).get("task_key");
+        Long budget = budget(store, project, key);
+        if (budget == null || spent(store, project, key)[0] < budget) return null;
+        return "bugetul task-ului " + key + " e atins (" + used(store, project, key, budget) + "). Mesajul nu a fost trimis: "
+            + "/task " + key + " buget=N îl ridică, buget=off îl scoate.";
+    }
+
+    private static Long budget(ChatStore store, String project, String key) throws Exception {
+        var rows = store.rows("SELECT tokens FROM chat_task_budget WHERE project=? AND task_key=?", project, key);
+        return rows.isEmpty() ? null : ((Number) rows.get(0).get("tokens")).longValue();
+    }
+
+    /** {tokens, turns without figures}: new input, cache writes and output; cache reads are not counted. */
+    private static long[] spent(ChatStore store, String project, String key) throws Exception {
+        var row = store.rows("SELECT sum(coalesce(input_uncached,0)+coalesce(cache_write,0)+coalesce(output,0)) AS n, "
+            + "sum(input_uncached IS NULL AND output IS NULL) AS missing FROM chat_turn_metrics WHERE project=? AND task_key=?",
+            project, key).get(0);
+        return new long[] {row.get("n") == null ? 0 : ((Number) row.get("n")).longValue(),
+            row.get("missing") == null ? 0 : ((Number) row.get("missing")).longValue()};
+    }
+
+    private static String used(ChatStore store, String project, String key, long budget) throws Exception {
+        long[] s = spent(store, project, key);
+        return s[0] + " din " + budget + " tokeni" + (s[1] == 0 ? "" : ", plus " + s[1] + " tururi nemăsurate");
+    }
+
+    /** "200000", "200k", "1.5m"; null for "off". */
+    private static Long tokens(String typed) {
+        if (typed.equals("off")) return null;
+        Matcher m = Pattern.compile("(\\d+(?:[.,]\\d+)?)([km]?)").matcher(typed);
+        if (m.matches()) {
+            double n = Double.parseDouble(m.group(1).replace(',', '.'))
+                * (m.group(2).equals("m") ? 1_000_000 : m.group(2).equals("k") ? 1_000 : 1);
+            if (n >= 1 && n < 1e12) return (long) n;
+        }
+        throw new IllegalArgumentException("buget=200k | 1.5m | off");
+    }
+
+    private static String task(ChatStore store, String project, long thread, List<String> args) throws Exception {
         if (args.isEmpty()) {
             var now = store.rows("SELECT * FROM chat_task_context WHERE thread_id=?", thread);
-            return now.isEmpty() ? "Firul nu are task. /task TASK-12 [risc=low|medium|high] [obiectiv]"
-                : "Task: " + now.get(0).get("task_key") + ", risc "
-                    + (now.get(0).get("risk") == null ? "dedus din text" : now.get(0).get("risk")) + ".";
+            if (now.isEmpty()) return "Firul nu are task. /task TASK-12 [risc=low|medium|high] [buget=200k] [obiectiv]";
+            String key = (String) now.get(0).get("task_key");
+            Long budget = budget(store, project, key);
+            return "Task: " + key + ", risc " + (now.get(0).get("risk") == null ? "dedus din text" : now.get(0).get("risk"))
+                + (budget == null ? ", fără buget." : ", buget: " + used(store, project, key, budget) + ".");
         }
         if (args.get(0).equals("off")) {
             store.run("DELETE FROM chat_task_context WHERE thread_id=?", thread);
@@ -282,15 +328,30 @@ final class Telemetry {
         if (!DevTrack.KEY.matcher(args.get(0)).matches()) throw new IllegalArgumentException("/task TASK-12 sau BUG-12");
         String key = key(args.remove(0));
         String risk = null;
-        if (!args.isEmpty() && args.get(0).toLowerCase(Locale.ROOT).startsWith("risc=")) {
-            risk = args.remove(0).substring(5).toUpperCase(Locale.ROOT);
-            if (!risk.matches("LOW|MEDIUM|HIGH")) throw new IllegalArgumentException("risc=low|medium|high");
+        Long budget = null;
+        boolean budgeted = false;
+        while (!args.isEmpty()) {
+            String option = args.get(0).toLowerCase(Locale.ROOT);
+            if (option.startsWith("risc=")) {
+                risk = option.substring(5).toUpperCase(Locale.ROOT);
+                if (!risk.matches("LOW|MEDIUM|HIGH")) throw new IllegalArgumentException("risc=low|medium|high");
+            } else if (option.startsWith("buget=")) {
+                budget = tokens(option.substring(6));
+                budgeted = true;
+            } else break;
+            args.remove(0);
         }
+        // The budget belongs to the task, not the thread: it stays until changed.
+        if (budgeted && budget == null) store.run("DELETE FROM chat_task_budget WHERE project=? AND task_key=?", project, key);
+        else if (budgeted) store.run("INSERT OR REPLACE INTO chat_task_budget(project,task_key,tokens) VALUES(?,?,?)",
+            project, key, budget);
         DevTrack.Task found = DevTrack.find(key);
         store.run("INSERT OR REPLACE INTO chat_task_context(thread_id,task_key,text,requirement,objective,risk,updated_at) "
                 + "VALUES(?,?,?,?,?,?,?)", thread, key, found == null ? null : found.text(),
             found == null ? null : found.requirement(), args.isEmpty() ? null : String.join(" ", args), risk, ChatStore.now());
-        return "Task: " + key + (found == null ? " (nu l-am găsit în DevTrack: rămâne doar cheia)" : " · " + found.title()) + ".";
+        Long now = budget(store, project, key);
+        return "Task: " + key + (found == null ? " (nu l-am găsit în DevTrack: rămâne doar cheia)" : " · " + found.title()) + "."
+            + (now == null ? "" : " Buget: " + used(store, project, key, now) + ".");
     }
 
     private static String key(String typed) {

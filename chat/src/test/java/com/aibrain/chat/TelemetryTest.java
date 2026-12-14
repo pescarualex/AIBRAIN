@@ -145,6 +145,25 @@ class TelemetryTest extends ChatEngineTestBase {
     }
 
     @Test
+    void aTaskOverItsBudgetStartsNoAgentUntilItIsRaised() throws Exception {
+        ChatEngine e = open(project("budget"));
+        assertTrue(run(e, "/task TASK-9 buget=1 risc=low ceva").contains("0 din 1 tokeni"));
+        assertTrue(send(e, "@claude prima").reply("claude").ok());        // under the budget when sent
+        int before = calls("claude").size();
+        var blocked = send(e, "@claude a doua").reply("claude");
+        assertFalse(blocked.ok());
+        assertTrue(blocked.text().contains("bugetul task-ului TASK-9 e atins"), blocked.text());
+        assertEquals(before, calls("claude").size());
+        assertTrue(run(e, "/task").contains("risc LOW, buget:"));
+        run(e, "/task TASK-9");                                             // selecting it again keeps the budget
+        assertFalse(send(e, "@claude a treia").reply("claude").ok());
+        run(e, "/task TASK-9 buget=2m");
+        assertTrue(send(e, "@claude a patra").reply("claude").ok());
+        run(e, "/task TASK-9 buget=off");
+        assertTrue(run(e, "/task").contains("fără buget"));
+    }
+
+    @Test
     void failedAndCutShortTurnsAreUnknownNotZero() throws Exception {
         ChatEngine e = open(project("unknown"));
         run(e, "/task TASK-7");

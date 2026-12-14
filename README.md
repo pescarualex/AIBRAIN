@@ -202,6 +202,9 @@ How it works:
   read-only route, goes back to your own model; a failed check moves one step up on the next turn (at most
   two). A routed run has only the DevTrack MCP server, no plugin servers (Codex: no plugins) and no
   subagents. `dual-cli --route "text"` previews a choice offline. Virtual Lab is disabled.
+- `/task TASK-12 buget=200k`: once the task's measured tokens (new input, cache writes, output; not cache
+  reads) reach it, its messages are not sent until you raise or remove it. Checked before sending, so one
+  turn can go past it.
 - Telemetry: every turn stores its tokens (as the CLI reports them), model, duration, retries and check
   result in `chat_turn_metrics`, never prompts. `/task TASK-12` links the thread to a DevTrack task (read
   only), `/accept`, `/reject`, `/reopen`, `/human MIN`, `/wait MIN`, `/defect SEVERITY` record what only you

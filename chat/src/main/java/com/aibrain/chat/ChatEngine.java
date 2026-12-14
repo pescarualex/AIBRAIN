@@ -629,6 +629,13 @@ public final class ChatEngine implements AutoCloseable {
             if (route.plan()) store.markPlan(thread, s);
             return s;
         });
+        // A task over its budget: nothing is routed or started.
+        String spent = Telemetry.overBudget(store, project, thread);
+        if (spent != null) {
+            listener.sent(new Entry(seq, "user", String.join(",", recipients), null, true, text, route.plan() ? PLAN : null));
+            refuse(recipients, seq, spent, listener);
+            return;
+        }
         // What the router decided per agent; empty when it is off.
         Map<String, RouterShadow.Routed> routed =
             RouterShadow.route(store, project, thread, workdir, seq, text, route.plan(), recipients);
@@ -669,13 +676,7 @@ public final class ChatEngine implements AutoCloseable {
         listener.sent(new Entry(seq, "user", String.join(",", recipients), null, true, text, route.plan() ? PLAN : null));
         if (failed != null) {
             // The message is stored: answer it with a failure per agent, so the thread never has a silent gap.
-            String why = "nu am putut pregăti mesajul pentru agent: " + failed.getMessage();
-            for (String name : recipients) {
-                int reply = store.append(thread, name, "user", seq, "error", why, null);
-                Entry e = new Entry(reply, name, "user", seq, false, why, null);
-                listener.reply(e);
-                finished(e);
-            }
+            refuse(recipients, seq, "nu am putut pregăti mesajul pentru agent: " + failed.getMessage(), listener);
             return;
         }
         if (tasks.size() == 1) {
@@ -692,7 +693,17 @@ public final class ChatEngine implements AutoCloseable {
         }
     }
 
-    // ---- the model router (shadow mode only) and telemetry ----
+    /** Answer a stored message with the same failure for every recipient. */
+    private void refuse(List<String> recipients, int seq, String why, Listener listener) throws Exception {
+        for (String name : recipients) {
+            int reply = store.append(thread, name, "user", seq, "error", why, null);
+            Entry e = new Entry(reply, name, "user", seq, false, why, null);
+            listener.reply(e);
+            finished(e);
+        }
+    }
+
+    // ---- the model router and telemetry ----
 
     /** "off" (the default), "shadow" or "adaptive" for this project. */
     public String routerMode() throws Exception {

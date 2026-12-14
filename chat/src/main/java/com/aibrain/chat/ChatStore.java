@@ -21,7 +21,7 @@ import java.util.List;
  */
 final class ChatStore implements AutoCloseable {
 
-    static final int SCHEMA_VERSION = 10;
+    static final int SCHEMA_VERSION = 11;
 
     /** Author of thread markers such as "new session"; shown in the thread, never sent as history. */
     static final String SYSTEM = "system";
@@ -107,6 +107,10 @@ final class ChatStore implements AutoCloseable {
         CREATE TABLE IF NOT EXISTS chat_task_events(
           id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, task_key TEXT NOT NULL, type TEXT NOT NULL,
           minutes REAL, severity TEXT, note TEXT, created_at TEXT NOT NULL)""",
+        // v11: the token budget the user gave a task.
+        """
+        CREATE TABLE IF NOT EXISTS chat_task_budget(
+          project TEXT NOT NULL, task_key TEXT NOT NULL, tokens INTEGER NOT NULL, PRIMARY KEY(project, task_key))""",
     };
 
     /** One thread line. status is "ok" or "error" (a failed agent turn, shown but never sent as history). */
