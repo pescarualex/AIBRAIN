@@ -86,6 +86,12 @@ textarea:focus { border-color:#4A5060; }
   html, body { font-size:16px; }
   header { flex-wrap:wrap; }                      /* the buttons would squeeze the thread picker to nothing */
   header select { flex-basis:100%; }
+  /* Stop above Trimite, beside the box: side by side they narrowed it and left a gap over them */
+  .row { display:grid; grid-template-columns:minmax(0,1fr) auto; grid-auto-rows:1fr; align-items:stretch; }
+  .row textarea { grid-column:1; grid-row:1 / span 2; }
+  #stopBtn { grid-column:2; grid-row:1; }
+  #send { grid-column:2; grid-row:2; }
+  #stopBtn[hidden] + #send { grid-row:1 / span 2; }
   header { gap:6px; } header .btn { padding:8px 9px; }
   #log { padding:14px 12px 20px; }
   .bubble { max-width:90%; }
