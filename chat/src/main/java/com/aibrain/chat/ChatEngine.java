@@ -629,6 +629,7 @@ public final class ChatEngine implements AutoCloseable {
             if (route.plan()) store.markPlan(thread, s);
             return s;
         });
+        shadowRoute(seq, text, route.plan(), recipients);
         String asked = route.plan() ? PLAN_NOTE + text : text;
         for (String name : recipients) {
             TurnRun r = Agenda.run(thread, name);
@@ -684,6 +685,33 @@ public final class ChatEngine implements AutoCloseable {
             for (Future<?> f : futures) f.get();
         } finally {
             pool.shutdownNow();
+        }
+    }
+
+    // ---- the model router, shadow mode only: it records what it would choose, the turn runs as before ----
+
+    /** "shadow" or "off" (the default) for this project. */
+    public String routerMode() throws Exception {
+        return "shadow".equals(store.setting(project, "router")) ? "shadow" : "off";
+    }
+
+    public void setRouterMode(String mode) throws Exception {
+        if (!mode.equals("shadow") && !mode.equals("off")) throw new IllegalArgumentException("router: shadow sau off, nu " + mode);
+        store.saveSetting(project, "router", mode.equals("off") ? null : mode);
+    }
+
+    /** The recorded shadow decisions of this thread, as JSON. */
+    public List<String> shadowRoutes() throws Exception {
+        return store.routes(thread);
+    }
+
+    private void shadowRoute(int seq, String text, boolean plan, List<String> recipients) {
+        try {
+            if (!routerMode().equals("shadow")) return;
+            Router.Task task = Router.classify(text, plan);
+            for (String name : recipients) store.saveRoute(thread, seq, Router.decide(task, Router.catalog(name)));
+        } catch (Exception e) {
+            System.err.println("aibrain-chat: routerul (shadow) nu a salvat decizia: " + e.getMessage());
         }
     }
 

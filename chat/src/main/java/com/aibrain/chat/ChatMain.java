@@ -38,7 +38,7 @@ public final class ChatMain {
         Path dir = Path.of("").toAbsolutePath();
         boolean migrateOnly = false, newSessions = false, serve = false, newToken = false, https = false, auto = false;
         Integer historyOnly = null;
-        String bind = null, publicUrl = null, topic = "";
+        String bind = null, publicUrl = null, topic = "", routerMode = null, routeText = null;
         int port = ChatServer.DEFAULT_PORT;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -88,6 +88,18 @@ public final class ChatMain {
                     i++;
                 }
                 case "--new" -> newSessions = true;
+                case "--route", "--router" -> {
+                    if (i + 1 == args.length || args[i + 1].isBlank()) {
+                        System.err.println(args[i] + " cere o valoare\n" + USAGE);
+                        System.exit(2);
+                    }
+                    if (args[i].equals("--route")) routeText = args[++i];
+                    else routerMode = args[++i];
+                    if (routerMode != null && !routerMode.matches("off|shadow|status")) {
+                        System.err.println("--router cere off, shadow sau status\n" + USAGE);
+                        System.exit(2);
+                    }
+                }
                 case "--history" -> {
                     historyOnly = i + 1 < args.length ? count(args[i + 1], -1) : -1;
                     if (historyOnly < 0) {
@@ -106,6 +118,12 @@ public final class ChatMain {
                 }
             }
         }
+        if (routeText != null) {
+            // Offline preview: no database, no CLI.
+            Router.Task task = Router.classify(routeText, false);
+            for (String agent : ChatStore.AGENTS) out.println(describe(Router.decide(task, Router.catalog(agent))));
+            return;
+        }
         if (serve && auto) {
             ChatServer.serveAuto(port, out);
             return;
@@ -120,6 +138,12 @@ public final class ChatMain {
             return;
         }
         try (ChatEngine engine = ChatEngine.open(dir, topic)) {
+            if (routerMode != null) {
+                if (!routerMode.equals("status")) engine.setRouterMode(routerMode);
+                out.println("router (" + engine.project() + "): " + engine.routerMode()
+                    + " · " + engine.shadowRoutes().size() + " decizii în firul acesta");
+                return;
+            }
             ChatMain chat = new ChatMain(engine, out);
             if (historyOnly != null) {
                 chat.printHistory(historyOnly);
@@ -129,10 +153,22 @@ public final class ChatMain {
         }
     }
 
+    static String describe(Router.Decision d) {
+        Router.Step s = d.start();
+        return d.provider() + ": " + (s == null ? d.action().name() : s.model() + (s.effort().isEmpty() ? "" : " " + s.effort()))
+            + " · " + d.kind() + ", risc " + d.risk() + " · " + d.reason()
+            + (d.needsApproval() ? " · cere aprobare" : "")
+            + (d.excluded().isEmpty() ? "" : " · excluse: " + String.join("; ", d.excluded()));
+    }
+
     static final String USAGE = """
         dual-cli [--project PATH] [--thread SUBIECT] [--new] [--history N] [--migrate]
         dual-cli --serve [--https [--url URL]] [--bind tailscale|ADRESĂ] [--port N] [--new-token]
         dual-cli --serve --auto [--port N]
+        dual-cli --route "TEXT"                 ce model ar alege routerul (offline, fără apeluri)
+        dual-cli [--project PATH] --router off|shadow|status
+                                                shadow: înregistrează alegerea pentru fiecare mesaj,
+                                                fără să schimbe modelul folosit
 
           Pornește chatul pentru proiectul (repo-ul git) din directorul curent,
           sau din PATH cu --project. --thread SUBIECT: alt fir al proiectului, cu sesiunile

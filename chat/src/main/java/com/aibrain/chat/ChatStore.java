@@ -21,7 +21,7 @@ import java.util.List;
  */
 final class ChatStore implements AutoCloseable {
 
-    static final int SCHEMA_VERSION = 8;
+    static final int SCHEMA_VERSION = 9;
 
     /** Author of thread markers such as "new session"; shown in the thread, never sent as history. */
     static final String SYSTEM = "system";
@@ -77,6 +77,11 @@ final class ChatStore implements AutoCloseable {
           thread_id INTEGER NOT NULL, agent TEXT NOT NULL, seq INTEGER NOT NULL, owner TEXT NOT NULL, cli TEXT,
           session_id TEXT, steps TEXT NOT NULL DEFAULT '[]', stop INTEGER NOT NULL DEFAULT 0,
           started_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(thread_id, agent))""",
+        // v9: what the router would have chosen for a message (shadow mode), as a Router.Decision in JSON.
+        """
+        CREATE TABLE IF NOT EXISTS chat_routes(
+          thread_id INTEGER NOT NULL, seq INTEGER NOT NULL, agent TEXT NOT NULL, policy TEXT NOT NULL,
+          json TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(thread_id, seq, agent))""",
     };
 
     /** One thread line. status is "ok" or "error" (a failed agent turn, shown but never sent as history). */
@@ -205,6 +210,31 @@ final class ChatStore implements AutoCloseable {
             if (value != null) p.setString(3, value);
             p.executeUpdate();
         }
+    }
+
+    synchronized void saveRoute(long thread, int seq, Router.Decision d) throws Exception {
+        try (PreparedStatement p = c.prepareStatement(
+                "INSERT OR REPLACE INTO chat_routes(thread_id,seq,agent,policy,json,created_at) VALUES(?,?,?,?,?,?)")) {
+            p.setLong(1, thread);
+            p.setInt(2, seq);
+            p.setString(3, d.provider());
+            p.setString(4, d.policy());
+            p.setString(5, JSON.writeValueAsString(d));
+            p.setString(6, now());
+            p.executeUpdate();
+        }
+    }
+
+    /** The shadow decisions of a thread, oldest first, as JSON. */
+    synchronized java.util.List<String> routes(long thread) throws SQLException {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        try (PreparedStatement p = c.prepareStatement("SELECT json FROM chat_routes WHERE thread_id=? ORDER BY seq, agent")) {
+            p.setLong(1, thread);
+            try (ResultSet r = p.executeQuery()) {
+                while (r.next()) out.add(r.getString(1));
+            }
+        }
+        return out;
     }
 
     synchronized void saveWorktree(long thread, String workdir, String branch) throws SQLException {

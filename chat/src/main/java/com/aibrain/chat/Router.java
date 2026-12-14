@@ -1,0 +1,249 @@
+package com.aibrain.chat;
+
+import java.text.Normalizer;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * The adaptive model router's policy: pure rules, no calls, no I/O. It picks a model and effort
+ * inside the provider the user chose; it never moves a task to the other provider.
+ *
+ * <p>The routes are starting hypotheses (AIBRAIN-unified-adaptive-model-router-v4.md §3, §12.2),
+ * not measured optima. Model ids checked on 2026-12-14 against Claude Code 2.1.346 and the model
+ * catalog of codex-cli 0.174.0; the plan's "GPT-6.3 Astra" is not in it, so Astra is gpt-6.2-astra.
+ */
+final class Router {
+
+    static final String POLICY = "poc1-2026-12-14";
+
+    enum Kind { SUMMARY, EXPLORE, SMALL_CHANGE, STANDARD, COMPLEX_DEBUG, ARCHITECTURE, TEST_GEN, REVIEW, CRITICAL }
+
+    /** UNKNOWN is not LOW: only LOW opens the cheap routes. */
+    enum Risk { LOW, MEDIUM, HIGH, UNKNOWN }
+
+    record Task(Kind kind, Risk risk, boolean explicitTests, boolean clearCriteria, boolean deterministic) {}
+
+    record Step(String model, String effort, boolean local, boolean needsApproval) {}
+
+    /** What a provider offers: model id to supported efforts; {@code localModel} null = no local runner. */
+    record Catalog(String provider, Map<String, Set<String>> models, String localModel) {
+        boolean supports(Step s) {
+            if (s.local()) return localModel != null;
+            Set<String> efforts = models.get(s.model());
+            return efforts != null && efforts.contains(s.effort());
+        }
+    }
+
+    enum Action {
+        /** Existing code does it: no model call. */
+        DETERMINISTIC,
+        /** Run on {@code chain.get(0)}; the rest is the escalation order. */
+        ROUTE,
+        /** Acceptance criteria are unclear: ask, do not implement on a guess. */
+        CLARIFY,
+        /** No validated route: the user's own model stays. */
+        KEEP_MANUAL
+    }
+
+    record Decision(String provider, String policy, Kind kind, Risk risk, Action action, List<Step> chain,
+                    List<String> excluded, String reason, boolean needsApproval) {
+        Step start() { return chain.isEmpty() ? null : chain.get(0); }
+    }
+
+    // ---- catalogs ----
+
+    private static final Set<String> CLAUDE_EFFORTS = Set.of("low", "medium", "high", "xhigh", "max");
+    private static final Set<String> CODEX_EFFORTS = Set.of("low", "medium", "high", "xhigh", "max", "ultra");
+
+    static Catalog claude() {
+        return new Catalog("claude", Map.of("haiku", CLAUDE_EFFORTS, "sonnet", CLAUDE_EFFORTS,
+            "opus", CLAUDE_EFFORTS, "fable", CLAUDE_EFFORTS), null);
+    }
+
+    static Catalog codex() {
+        return new Catalog("codex", Map.of("gpt-6-luna", Set.of("low", "medium", "high", "xhigh", "max"),
+            "gpt-6.1-terra", CODEX_EFFORTS, "gpt-6.2-sol", CODEX_EFFORTS, "gpt-6.2-astra", CODEX_EFFORTS), null);
+    }
+
+    static Catalog catalog(String provider) {
+        return switch (provider) {
+            case "claude" -> claude();
+            case "codex" -> codex();
+            default -> throw new IllegalArgumentException("provider necunoscut: " + provider);
+        };
+    }
+
+    // ---- routes ----
+
+    private static Step s(String model, String effort) { return new Step(model, effort, false, false); }
+
+    private static final Step LOCAL = new Step("qwen2.5-coder:14b", "", true, false);
+
+    private static List<Step> chain(String provider, Kind kind) {
+        if (provider.equals("claude")) {
+            return switch (kind) {
+                case SUMMARY -> List.of(LOCAL, s("haiku", "low"), s("sonnet", "medium"));
+                case EXPLORE -> List.of(s("haiku", "low"), s("sonnet", "medium"));
+                case SMALL_CHANGE -> List.of(s("haiku", "medium"), s("sonnet", "medium"));
+                case STANDARD -> List.of(s("sonnet", "medium"), s("sonnet", "high"), s("opus", "medium"));
+                case TEST_GEN, REVIEW -> List.of(s("sonnet", "medium"), s("opus", "medium"));
+                case COMPLEX_DEBUG, ARCHITECTURE -> List.of(s("opus", "medium"), s("opus", "high"));
+                case CRITICAL -> List.of(s("opus", "high"), new Step("fable", "high", false, true));
+            };
+        }
+        return switch (kind) {
+            case SUMMARY -> List.of(LOCAL, s("gpt-6-luna", "low"), s("gpt-6.1-terra", "medium"));
+            case EXPLORE -> List.of(s("gpt-6-luna", "low"), s("gpt-6.1-terra", "medium"));
+            case SMALL_CHANGE -> List.of(s("gpt-6-luna", "medium"), s("gpt-6.1-terra", "medium"));
+            case STANDARD, TEST_GEN, REVIEW -> List.of(s("gpt-6.1-terra", "medium"), s("gpt-6.2-sol", "medium"));
+            case COMPLEX_DEBUG -> List.of(s("gpt-6.2-sol", "medium"), s("gpt-6.2-astra", "medium"));
+            case ARCHITECTURE -> List.of(s("gpt-6.2-astra", "medium"), s("gpt-6.2-astra", "high"));
+            case CRITICAL -> List.of(s("gpt-6.2-astra", "high"), s("gpt-6.2-astra", "xhigh"));
+        };
+    }
+
+    static Decision decide(Task task, Catalog catalog) {
+        String provider = catalog.provider();
+        boolean critical = task.risk() == Risk.HIGH || task.kind() == Kind.CRITICAL;
+        if (task.deterministic())
+            return new Decision(provider, POLICY, task.kind(), task.risk(), Action.DETERMINISTIC, List.of(), List.of(),
+                "există cod care face asta: fără apel de model", critical);
+        boolean changes = task.kind() == Kind.SMALL_CHANGE || task.kind() == Kind.STANDARD || task.kind() == Kind.CRITICAL;
+        if (changes && !task.clearCriteria())
+            return new Decision(provider, POLICY, task.kind(), task.risk(), Action.CLARIFY, List.of(), List.of(),
+                "criterii de acceptare neclare", critical);
+
+        Kind kind = task.kind();
+        String reason = "tip " + kind;
+        if (critical) {
+            kind = Kind.CRITICAL;
+            reason = "risc mare: rută puternică, review independent și aprobare";
+        } else if (task.risk() != Risk.LOW
+                && (kind == Kind.SUMMARY || kind == Kind.EXPLORE || kind == Kind.SMALL_CHANGE)) {
+            kind = Kind.STANDARD;
+            reason = "risc " + task.risk() + ": fără rută ieftină";
+        } else if (kind == Kind.SMALL_CHANGE && !task.explicitTests()) {
+            kind = Kind.STANDARD;
+            reason = "schimbare mică fără teste explicite: rută standard";
+        }
+
+        List<Step> usable = new ArrayList<>();
+        List<String> excluded = new ArrayList<>();
+        for (Step step : chain(provider, kind)) {
+            if (catalog.supports(step)) {
+                usable.add(step);
+                continue;
+            }
+            excluded.add(step.model() + (step.effort().isEmpty() ? "" : "/" + step.effort())
+                + (step.local() ? ": fără rulare locală" : ": model sau effort nedisponibil"));
+            // A missing local model has a planned fallback; a missing cloud start must not become a dearer one.
+            if (usable.isEmpty() && !step.local())
+                return new Decision(provider, POLICY, task.kind(), task.risk(), Action.KEEP_MANUAL, List.of(), excluded,
+                    "ruta de pornire nu e disponibilă: rămâne modelul ales manual", critical);
+        }
+        if (usable.isEmpty())
+            return new Decision(provider, POLICY, task.kind(), task.risk(), Action.KEEP_MANUAL, List.of(), excluded,
+                "nicio rută disponibilă", critical);
+        return new Decision(provider, POLICY, task.kind(), task.risk(), Action.ROUTE, List.copyOf(usable), excluded,
+            reason, critical || usable.get(0).needsApproval());
+    }
+
+    // ---- after a failed attempt ----
+
+    enum Failure { IMPLEMENTATION, INFRASTRUCTURE, MISSING_CONTEXT, FLAKY_TEST }
+
+    static final int MAX_SAME_MODEL_RETRIES = 1, MAX_ESCALATIONS = 2;
+
+    /** {@code step}: index in the chain to run next, or -1 to stop and report. */
+    record Next(int step, String reason) {
+        boolean stop() { return step < 0; }
+    }
+
+    /**
+     * What follows a failed attempt on {@code chain.get(step)}. Only an implementation failure spends
+     * another attempt; nothing is repeated silently. An escalation to a step that needs approval is
+     * returned as such: the caller asks before running it.
+     */
+    static Next next(Decision d, int step, int retriesHere, int escalations, Failure failure, boolean retryHasEvidence) {
+        if (failure != Failure.IMPLEMENTATION)
+            return new Next(-1, "eșec " + failure + ": nu justifică alt model; se raportează");
+        if (retryHasEvidence && retriesHere < MAX_SAME_MODEL_RETRIES)
+            return new Next(step, "o reîncercare pe același model");
+        if (escalations < MAX_ESCALATIONS && step + 1 < d.chain().size())
+            return new Next(step + 1, d.chain().get(step + 1).needsApproval() ? "escaladare: cere aprobare" : "escaladare");
+        return new Next(-1, "limita de încercări atinsă: task nerezolvat");
+    }
+
+    // ---- Virtual Lab ----
+
+    /** Unfinished, so off. Deliberately not a setting: turning it on is a code change the user asks for. */
+    static final boolean VIRTUAL_LAB_ENABLED = false;
+
+    private static final Pattern VIRTUAL_LAB = Pattern.compile("virtual[-_ ]?lab", Pattern.CASE_INSENSITIVE);
+
+    static boolean toolAllowed(String tool) {
+        return tool != null && (VIRTUAL_LAB_ENABLED || !VIRTUAL_LAB.matcher(tool).find());
+    }
+
+    // ---- classification of a chat message ----
+
+    private static Pattern words(String alternatives) {
+        return Pattern.compile("\\b(?:" + alternatives + ")");
+    }
+
+    private static final Pattern CRITICAL_WORDS = words("securit|security|auth|autentific|parol|password|token|secret|credential"
+        + "|migra|concurr|concuren|race condition|deadlock|integrit|corup|corrupt|permisiun|permission|passkey|cript|encrypt"
+        + "|drop table|sterge[a-z]* (?:date|datele|baza|tabel)|delete (?:data|database|table)|billing|plata|payment");
+    private static final Pattern DESIGN_WORDS = words("arhitectur|architect|proiecteaz|design");
+    private static final Pattern DEBUG_WORDS = words("debug|investig|intermitent|intermittent|stacktrace|stack trace|flaky");
+    private static final Pattern REVIEW_WORDS = words("review|revizui|verifica");
+    private static final Pattern TEST_WORDS = words("teste|unit test|tests\\b|test case");
+    private static final Pattern CHANGE_WORDS = words("implement|adaug|add\\b|fix|repar|modific|refactor|schimb|sterge|delete"
+        + "|remove|scrie|write|creeaz|create|instal|commit|merge|push|update|actualiz|ruleaz|run\\b|fa |fa-|bug|eroare|error");
+    private static final Pattern SUMMARY_WORDS = words("rezum|summar");
+    private static final Pattern READ_WORDS = Pattern.compile(
+        "^(?:ce |cum |de ce |unde |care |cat |explica|listeaza|arata|what |how |why |where |explain|list |show )");
+
+    /**
+     * A conservative reading of one chat message. It sees only this message, so a follow-up such as
+     * "da, fă-o" is UNKNOWN risk on the standard route, whatever was discussed before.
+     */
+    static Task classify(String message, boolean plan) {
+        String t = Normalizer.normalize(message.toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
+            .replaceAll("\\p{M}", "").strip();
+        Kind kind = Kind.STANDARD;
+        Risk risk = Risk.UNKNOWN;
+        if (CRITICAL_WORDS.matcher(t).find()) {
+            kind = Kind.CRITICAL;
+            risk = Risk.HIGH;
+        } else if (plan || DESIGN_WORDS.matcher(t).find()) {
+            kind = Kind.ARCHITECTURE;
+            risk = Risk.MEDIUM;
+        } else if (DEBUG_WORDS.matcher(t).find()) {
+            kind = Kind.COMPLEX_DEBUG;
+            risk = Risk.MEDIUM;
+        } else if (REVIEW_WORDS.matcher(t).find()) {
+            kind = Kind.REVIEW;
+            risk = Risk.MEDIUM;
+        } else if (TEST_WORDS.matcher(t).find()) {
+            kind = Kind.TEST_GEN;
+            risk = Risk.MEDIUM;
+        } else if (!CHANGE_WORDS.matcher(t).find()) {
+            if (SUMMARY_WORDS.matcher(t).find()) {
+                kind = Kind.SUMMARY;
+                risk = Risk.LOW;
+            } else if (READ_WORDS.matcher(t).find()) {
+                kind = Kind.EXPLORE;
+                risk = Risk.LOW;
+            }
+        }
+        // A chat message carries no acceptance criteria or test list: neither is assumed to be missing or present.
+        return new Task(kind, risk, false, true, false);
+    }
+
+    private Router() {}
+}

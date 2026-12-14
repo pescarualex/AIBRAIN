@@ -196,6 +196,9 @@ How it works:
   The chat module compiles the core sources (as the desktop does with `shared/`) and reaches them
   through `ChatBridge`, so it uses the same `AIBRAIN_DB`, schema and project keys, while `memory.jar` stays
   unchanged.
+- Model router, shadow mode only (off by default): `dual-cli --router shadow` records in `chat_routes` which
+  model and effort it would pick for each message of this project; the turn runs as before, with no extra call.
+  `dual-cli --route "text"` previews a choice offline. Virtual Lab is disabled in the policy.
 - Optional environment: `AIBRAIN_CHAT_CLAUDE_BIN`, `AIBRAIN_CHAT_CODEX_BIN` (other executables, used by the
   tests), `AIBRAIN_CHAT_TIMEOUT_SEC` (per-turn limit; none by default), `AIBRAIN_CHAT_RELEVANT=off`.
 
