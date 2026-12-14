@@ -3,51 +3,127 @@ package com.aibrain.chat;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
- * Shadow mode: what the router would choose for each session, kept in the database. It changes
- * nothing about the turn, and no error of its own reaches it.
+ * The router's place in a turn. {@code shadow}: it records what it would choose and changes nothing.
+ * {@code adaptive}: a session that starts eligible (see {@link Router#applicable}) runs on the chosen
+ * model, restricted as in {@link RoutedRun}, and keeps it; anything in doubt runs as the user set it.
+ * No error of its own reaches the turn.
  */
 final class RouterShadow {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    /** A recipient's turn: the microseconds routing took, the CLI flags (none = the user's model). */
+    record Routed(long micros, List<String> flags, String label, boolean escalated) {}
+
     static String mode(ChatStore store, String project) throws Exception {
-        return "shadow".equals(store.setting(project, "router")) ? "shadow" : "off";
+        String m = store.setting(project, "router");
+        return "shadow".equals(m) || "adaptive".equals(m) ? m : "off";
     }
 
     static void setMode(ChatStore store, String project, String mode) throws Exception {
-        if (!mode.equals("shadow") && !mode.equals("off")) throw new IllegalArgumentException("router: shadow sau off, nu " + mode);
+        if (!mode.matches("off|shadow|adaptive")) throw new IllegalArgumentException("router: off, shadow sau adaptive, nu " + mode);
+        // Sessions that run meanwhile must not be taken later for ones the router started.
+        if (!mode.equals(mode(store, project)))
+            store.run("DELETE FROM chat_route_sessions WHERE thread_id IN (SELECT id FROM chat_threads WHERE project=?)", project);
         store.saveSetting(project, "router", mode.equals("off") ? null : mode);
     }
 
-    /** Record the route of this message for each recipient; returns the microseconds each took. */
-    static Map<String, Long> route(ChatStore store, String project, long thread, int seq, String message, boolean plan,
-                                   List<String> recipients) {
-        Map<String, Long> took = new HashMap<>();
+    /** Route this message for each recipient and record it; empty when the router is off. */
+    static Map<String, Routed> route(ChatStore store, String project, long thread, Path cwd, int seq, String message,
+                                     boolean plan, List<String> recipients) {
+        Map<String, Routed> out = new HashMap<>();
         try {
-            if (!mode(store, project).equals("shadow")) return took;
+            String mode = mode(store, project);
+            if (mode.equals("off")) return out;
             for (String agent : recipients) {
                 long began = System.nanoTime();
                 var context = store.rows("SELECT * FROM chat_task_context WHERE thread_id=?", thread);
                 Map<String, Object> task = context.isEmpty() ? Map.of() : context.get(0);
                 String risk = (String) task.get("risk");
-                Router.Turn turn = Router.session(load(store, thread, agent), (String) task.get("task_key"),
-                    text(task), risk == null ? null : Router.Risk.valueOf(risk), message, plan,
-                    store.state(thread, agent).sessionId() == null, Router.catalog(agent));
-                save(store, thread, seq, agent, turn);
-                took.put(agent, (System.nanoTime() - began) / 1000);
+                boolean fresh = store.state(thread, agent).sessionId() == null;
+                Router.Session prev = load(store, thread, agent);
+                Router.Turn turn = Router.session(prev, (String) task.get("task_key"), text(task),
+                    risk == null ? null : Router.Risk.valueOf(risk), message, plan, fresh, Router.catalog(agent));
+                Router.Session session = turn.session();
+                String why = turn.transition();
+                boolean was = prev != null && prev.adaptive();
+
+                Router.Step step = mode.equals("adaptive")
+                    ? Router.applicable(session, Router.catalog(agent), store.setting(project, "check") != null) : null;
+                if (!fresh && !was) step = null;   // a running session keeps the model it started on
+                List<String> flags = new ArrayList<>();
+                if (step != null) {
+                    List<String> limits = restrictions(agent, cwd);
+                    if (limits == null) {
+                        step = null;
+                        why = "restricțiile rulării nu pot fi stabilite: modelul tău";
+                    } else {
+                        flags.addAll(limits);
+                        flags.addAll(model(agent, step));
+                    }
+                }
+                if (step == null && was && why == null) why = "revine la modelul tău" + Router.CACHE_NOTE;
+                boolean escalated = step != null && was && session.step() > prev.ran();
+                session = session.running(step != null);
+                save(store, thread, seq, agent, new Router.Turn(session, why));
+                out.put(agent, new Routed((System.nanoTime() - began) / 1000, flags,
+                    step == null ? null : "router: " + step.model() + " " + step.effort(), escalated));
             }
         } catch (Exception e) {
-            System.err.println("aibrain-chat: routerul (shadow) nu a salvat decizia: " + e.getMessage());
+            System.err.println("aibrain-chat: routerul nu a rulat: " + e.getMessage());
         }
-        return took;
+        return out;
     }
 
-    /** A check failed after this agent's answer: record the escalation the router would recommend. */
+    private static List<String> model(String agent, Router.Step step) {
+        return agent.equals("claude") ? List.of("--model", step.model(), "--effort", step.effort())
+            : List.of("-m", step.model(), "-c", "model_reasoning_effort=\"" + step.effort() + "\"");
+    }
+
+    /** The flags of {@link RoutedRun} for this folder; null when they cannot be established. */
+    private static List<String> restrictions(String agent, Path cwd) {
+        try {
+            if (agent.equals("claude")) {
+                Path config = Path.of(System.getenv().getOrDefault("HOME", System.getProperty("user.home")), ".claude.json");
+                return RoutedRun.claudeFlags(Files.isRegularFile(config)
+                    ? JSON.readTree(config.toFile()).path("mcpServers") : null);
+            }
+            Set<String> listed = codexServers(cwd, RoutedRun.codexFeatureFlags());
+            if (listed == null) return null;
+            List<String> flags = RoutedRun.codexFlags(listed);
+            Set<String> left = codexServers(cwd, flags);
+            return left != null && RoutedRun.APPROVED_SERVERS.containsAll(left) ? flags : null;
+        } catch (Exception e) {
+            System.err.println("aibrain-chat: restricțiile rulării: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /** The enabled MCP servers {@code codex mcp list} shows with these flags; null when it cannot say. */
+    private static Set<String> codexServers(Path cwd, List<String> flags) throws Exception {
+        List<String> cmd = new ArrayList<>(List.of(Agents.bin("AIBRAIN_CHAT_CODEX_BIN", "codex")));
+        cmd.addAll(flags);
+        cmd.addAll(List.of("mcp", "list", "--json"));
+        Agents.Proc p = Agents.Proc.run(cmd, cwd, "", line -> {});
+        if (p.exit() != 0) return null;
+        var list = JSON.readTree(p.stdout());
+        if (list == null || !list.isArray()) return null;
+        Set<String> names = new HashSet<>();
+        for (var s : list) if (s.path("enabled").asBoolean(true)) names.add(s.path("name").asText());
+        return names;
+    }
+
+    /** A check failed after this agent's answer: the next step, which an adaptive session takes next turn. */
     static void failed(ChatStore store, long thread, int seq, String agent) throws Exception {
         Router.Session s = load(store, thread, agent);
         if (s == null) return;
@@ -76,6 +152,7 @@ final class RouterShadow {
         line.put("step", s.step());
         line.put("task", s.task());
         line.put("transition", turn.transition());
+        line.put("adaptive", s.adaptive());
         store.saveRoute(thread, seq, agent, s.decision().policy(), JSON.writeValueAsString(line));
     }
 

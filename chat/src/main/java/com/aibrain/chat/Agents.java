@@ -154,9 +154,14 @@ final class Agents {
     }
 
     static Agent byName(String name) {
+        return byName(name, List.of());
+    }
+
+    /** {@code extra}: the router's flags for this turn (model, effort, tool limits); none otherwise. */
+    static Agent byName(String name, List<String> extra) {
         return switch (name) {
-            case "claude" -> new Claude();
-            case "codex" -> new Codex();
+            case "claude" -> new Claude(extra);
+            case "codex" -> new Codex(extra);
             default -> throw new IllegalArgumentException(name);
         };
     }
@@ -204,6 +209,10 @@ final class Agents {
     static final String CLAUDE_DISALLOWED = "ScheduleWakeup,CronCreate";
 
     static final class Claude implements Agent {
+        private final List<String> extra;
+
+        Claude(List<String> extra) { this.extra = extra; }
+
         public String name() { return "claude"; }
         public String display() { return "Claude"; }
 
@@ -214,6 +223,8 @@ final class Agents {
             // A turn ends with its answer: a wakeup or a scheduled task would keep the CLI (and the
             // agent, and every message queued for it) waiting after the answer is written.
             cmd.addAll(List.of("--disallowedTools", CLAUDE_DISALLOWED));
+            cmd.addAll(extra);
+            boolean restricted = extra.contains("--strict-mcp-config");
             // Plan mode: Claude Code's own (read only; the plan comes in its ExitPlanMode call).
             if (plan) cmd.addAll(List.of("--permission-mode", "plan"));
             String sid = sessionId;
@@ -230,6 +241,7 @@ final class Agents {
             JsonNode[] rate = {null};
             String[] proposed = {null};
             Proc p = Proc.run(cmd, cwd, prompt, line -> {
+                if (restricted && line.contains("\"init\"")) stopIfOpen(line);
                 boolean limits = line.contains("\"rate_limit_event\"");
                 if (!limits && !line.contains("\"assistant\"")) return;
                 try {
@@ -430,7 +442,25 @@ final class Agents {
         }
     }
 
+    /** A restricted run that reports a server it should not have is stopped before it uses it. */
+    private static void stopIfOpen(String init) {
+        try {
+            for (JsonNode s : JSON.readTree(init).path("mcp_servers")) {
+                String server = s.path("name").asText();
+                Owner o = OWNER.get();
+                if (!RoutedRun.APPROVED_SERVERS.contains(server) && o != null && o.process != null)
+                    stop(o.process, "oprit de router: server MCP neaprobat (" + server + ")");
+            }
+        } catch (Exception ignore) {
+            // not the init event
+        }
+    }
+
     static final class Codex implements Agent {
+        private final List<String> extra;
+
+        Codex(List<String> extra) { this.extra = extra; }
+
         public String name() { return "codex"; }
         public String display() { return "Codex"; }
 
@@ -443,6 +473,7 @@ final class Agents {
                 if (sessionId != null) cmd.add("resume");
                 // Plan mode: a read-only sandbox (-c works for a new session and for resume alike).
                 if (plan) cmd.addAll(List.of("-c", "sandbox_mode=\"read-only\""));
+                cmd.addAll(extra);
                 cmd.addAll(List.of("--json", "-o", last.toString()));
                 if (sessionId != null) cmd.add(sessionId);
                 cmd.add("-");
@@ -565,6 +596,9 @@ final class Agents {
                         out.append(l).append('\n');
                         onLine.accept(l);
                     }
+                } catch (java.io.IOException closed) {
+                    // Stopping the process from this thread closes its output: the reason is below.
+                    if (!STOPPED.containsKey(proc)) throw closed;
                 }
                 proc.waitFor();
                 String stopped = STOPPED.remove(proc);

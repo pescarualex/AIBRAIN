@@ -102,6 +102,18 @@ final class Prompts {
         return new Built(b.toString(), fresh, history.size(), omitted);
     }
 
+    /**
+     * For a turn on a model the router chose: a small one tends to ask for code that is in the project
+     * instead of reading it (measured with gpt-6-luna, BUG-469).
+     */
+    static final String ROUTED_HINT = "The question may be about this project: find and read the files you need "
+        + "before answering, and do not ask the user for code that is in the project.\n";
+
+    static Built routed(Built b) {
+        return new Built(b.text().replaceFirst("</aibrain-chat>", java.util.regex.Matcher.quoteReplacement(ROUTED_HINT + "</aibrain-chat>")),
+            b.fresh(), b.historyCount(), b.omitted());
+    }
+
     /** A revert marker: the agents must know their changes were undone. */
     static boolean isRevert(Message m) {
         return m.author().equals(ChatStore.SYSTEM)

@@ -629,8 +629,9 @@ public final class ChatEngine implements AutoCloseable {
             if (route.plan()) store.markPlan(thread, s);
             return s;
         });
-        // Microseconds the router took per agent; empty when it is off.
-        Map<String, Long> routed = RouterShadow.route(store, project, thread, seq, text, route.plan(), recipients);
+        // What the router decided per agent; empty when it is off.
+        Map<String, RouterShadow.Routed> routed =
+            RouterShadow.route(store, project, thread, workdir, seq, text, route.plan(), recipients);
         String asked = route.plan() ? PLAN_NOTE + text : text;
         for (String name : recipients) {
             TurnRun r = Agenda.run(thread, name);
@@ -640,14 +641,16 @@ public final class ChatEngine implements AutoCloseable {
         Exception failed = null;
         try {
             for (String name : recipients) {
-                Agent agent = Agents.byName(name);
+                RouterShadow.Routed router = routed.get(name);
+                Agent agent = Agents.byName(name, router == null ? List.of() : router.flags());
                 AgentState state = store.state(thread, name);
                 boolean fresh = state.sessionId() == null;
                 Prompts.Built built = Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, seq, asked,
                     recipients, fresh, state.deliveredSeq());
                 TurnRun mine = runs.get(name);
+                Prompts.Built prompt = router != null && router.label() != null ? Prompts.routed(built) : built;
                 tasks.add(() -> {
-                    Entry reply = runAgent(agent, seq, asked, recipients, state, built, route.plan(), routed.get(name));
+                    Entry reply = runAgent(agent, seq, asked, recipients, state, prompt, route.plan(), router);
                     // Counted as running before the agent is free: "nobody works" comes with the check's line.
                     Runnable check = reply.changes() != null && reply.seq() > 0 ? checks.after(reply.seq()) : null;
                     // Shown first, then free: a message to this agent sent right after its answer is accepted.
@@ -691,7 +694,7 @@ public final class ChatEngine implements AutoCloseable {
 
     // ---- the model router (shadow mode only) and telemetry ----
 
-    /** "shadow" or "off" (the default) for this project. */
+    /** "off" (the default), "shadow" or "adaptive" for this project. */
     public String routerMode() throws Exception {
         return RouterShadow.mode(store, project);
     }
@@ -706,9 +709,9 @@ public final class ChatEngine implements AutoCloseable {
     }
 
     private Entry runAgent(Agent agent, int seq, String text, List<String> recipients, AgentState state, Prompts.Built built,
-                           boolean plan, Long routeUs) {
+                           boolean plan, RouterShadow.Routed router) {
         String name = agent.name();
-        String note = null;
+        String note = router == null ? null : router.label();
         Result r;
         TurnRun live = Agenda.run(thread, name);
         TurnRun steps = live != null ? live : new TurnRun();
@@ -721,7 +724,9 @@ public final class ChatEngine implements AutoCloseable {
             exclude(name, sid);
             progress.session(sid);
         };
-        long measured = Telemetry.start(store, project, thread, seq, name, state.sessionId(), routeUs);
+        long measured = Telemetry.start(store, project, thread, seq, name, state.sessionId(),
+            router == null ? null : router.micros());
+        int escalations = router != null && router.escalated() ? 1 : 0;
         long began = System.nanoTime();
         boolean retried = false;
         Agents.OWNER.set(owner);
@@ -729,10 +734,11 @@ public final class ChatEngine implements AutoCloseable {
             r = agent.run(state.sessionId(), built.text(), workdir, onSession, onStep, plan);
             if (!r.ok() && r.sessionMissing()) {
                 // The CLI no longer knows the stored session: start a new one with a limited recent history.
-                note = "sesiune nouă (cea veche nu mai există)";
+                note = "sesiune nouă (cea veche nu mai există)" + (note == null ? "" : " · " + note);
                 retried = true;
                 Prompts.Built again = Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, seq, text,
                     recipients, true, 0);
+                if (router != null && router.label() != null) again = Prompts.routed(again);
                 r = agent.run(null, again.text(), workdir, onSession, onStep, plan);
             }
         } catch (Exception e) {
@@ -750,7 +756,7 @@ public final class ChatEngine implements AutoCloseable {
         boolean again = retried;
         Integer files = changes == null ? null : changes.files();
         Result outcome = r;
-        Runnable record = () -> Telemetry.finish(store, measured, name, outcome, took, again, resumed, files);
+        Runnable record = () -> Telemetry.finish(store, measured, name, outcome, took, again, resumed, files, escalations);
         try {
             final Result res = r;
             // One transaction: another screen sees the answer with its steps, changes and saved diff.

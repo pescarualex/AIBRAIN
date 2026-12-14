@@ -71,6 +71,13 @@ def edit():
 def emit(obj):
     print(json.dumps(obj, ensure_ascii=False), flush=True)
 
+if agent == "codex" and "mcp" in args:
+    # `codex [flags] mcp list --json`: the servers left after the -c overrides.
+    off = {a.split(".")[1] for a in args if a.startswith("mcp_servers.")}
+    names = [n for n in os.environ.get("MOCK_MCP", "devtrack atlassian").split() if n not in off]
+    print(json.dumps([{"name": n, "enabled": True} for n in names]))
+    sys.exit(0)
+
 if agent == "claude":
     sid = None
     resume = "--resume" in args
@@ -83,7 +90,8 @@ if agent == "claude":
             log(session=sid, result="missing")
             sys.exit(1)
     (state / sid).touch()
-    emit({"type": "system", "subtype": "init", "session_id": sid})
+    emit({"type": "system", "subtype": "init", "session_id": sid,
+          "mcp_servers": [{"name": n} for n in os.environ.get("MOCK_INIT_MCP", "").split()]})
     emit({"type": "assistant", "session_id": sid, "parent_tool_use_id": None, "message": {"role": "assistant", "content": [
         {"type": "thinking", "thinking": "Citesc întâi README-ul proiectului."},
         {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": os.path.join(cwd, "README.md")}}]}})

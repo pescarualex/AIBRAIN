@@ -95,8 +95,8 @@ public final class ChatMain {
                     }
                     if (args[i].equals("--route")) routeText = args[++i];
                     else routerMode = args[++i];
-                    if (routerMode != null && !routerMode.matches("off|shadow|status")) {
-                        System.err.println("--router cere off, shadow sau status\n" + USAGE);
+                    if (routerMode != null && !routerMode.matches("off|shadow|adaptive|status")) {
+                        System.err.println("--router cere off, shadow, adaptive sau status\n" + USAGE);
                         System.exit(2);
                     }
                 }
@@ -166,9 +166,9 @@ public final class ChatMain {
         dual-cli --serve [--https [--url URL]] [--bind tailscale|ADRESĂ] [--port N] [--new-token]
         dual-cli --serve --auto [--port N]
         dual-cli --route "TEXT"                 ce model ar alege routerul (offline, fără apeluri)
-        dual-cli [--project PATH] --router off|shadow|status
-                                                shadow: înregistrează alegerea pentru fiecare mesaj,
-                                                fără să schimbe modelul folosit
+        dual-cli [--project PATH] --router off|shadow|adaptive|status
+                                                shadow: doar înregistrează alegerea; adaptive: sesiunile
+                                                noi cu risc scăzut rulează pe modelul ales
 
           Pornește chatul pentru proiectul (repo-ul git) din directorul curent,
           sau din PATH cu --project. --thread SUBIECT: alt fir al proiectului, cu sesiunile
@@ -188,7 +188,7 @@ public final class ChatMain {
           /human [TASK-12] MIN [motiv]           minutele tale active; /wait: așteptare la aprobare
           /defect [TASK-12] major [notă]         defect scăpat după acceptare
           /kpi [zile]       indicatorii, separat pe Claude și Codex (implicit 30 de zile)
-          /router off|shadow|status              routerul: doar înregistrează ce ar alege
+          /router off|shadow|adaptive|status     routerul: shadow înregistrează, adaptive aplică
           /status           sesiunile agenților, istoricul livrat și consumul (context, tokeni, limite)
           /help, /quit
           O linie terminată cu \\ continuă pe linia următoare.

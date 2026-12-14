@@ -104,7 +104,7 @@ final class Telemetry {
     }
 
     static void finish(ChatStore store, long row, String agent, Agents.Result r, long ms, boolean retried,
-                       boolean resumed, Integer files) {
+                       boolean resumed, Integer files, int escalations) {
         if (row == 0) return;
         try {
             Tokens t = r.tokens();
@@ -119,11 +119,11 @@ final class Telemetry {
             String quota = r.usage() == null || r.usage().limits() == null ? null : JSON.writeValueAsString(r.usage().limits());
             store.run("UPDATE chat_turn_metrics SET session_id=coalesce(?,session_id),duration_ms=?,outcome=?,model=?,effort=?,"
                     + "input_uncached=?,cache_read=?,cache_write=?,output=?,reasoning=?,api_cost_estimate=?,token_source=?,"
-                    + "cumulative_json=?,quota_json=?,retries=?,escalations=0,files_changed=? WHERE id=?",
+                    + "cumulative_json=?,quota_json=?,retries=?,escalations=?,files_changed=? WHERE id=?",
                 r.sessionId(), ms, r.ok() ? "ok" : "error", t == null ? null : t.model(), t == null ? null : t.effort(),
                 t == null ? null : t.uncached(), t == null ? null : t.cacheRead(), t == null ? null : t.cacheWrite(),
                 t == null ? null : t.output(), t == null ? null : t.reasoning(), t == null ? null : t.apiCostEstimate(),
-                t == null ? null : t.source(), cumulative, quota, retried ? 1 : 0, files, row);
+                t == null ? null : t.source(), cumulative, quota, retried ? 1 : 0, escalations, files, row);
         } catch (Exception e) {
             warn(e);
         }
@@ -227,7 +227,8 @@ final class Telemetry {
                 String mode = args.isEmpty() ? "status" : args.get(0);
                 if (!mode.equals("status")) RouterShadow.setMode(store, project, mode);
                 return "Router (" + project + "): " + RouterShadow.mode(store, project)
-                    + ". În shadow doar înregistrează ce ar alege; modelul folosit nu se schimbă.";
+                    + ". shadow: doar înregistrează ce ar alege. adaptive: sesiunile noi cu risc scăzut rulează pe modelul ales"
+                    + " (cele care modifică fișiere cer /check și /task … risc=low), doar cu MCP devtrack, fără plugin-uri.";
             }
             case "task" -> {
                 return task(store, thread, args);

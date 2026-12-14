@@ -181,7 +181,40 @@ final class Router {
     // ---- one route per session ----
 
     /** The route a CLI session keeps: the task it was chosen for, the chain step, the changes made to it. */
-    record Session(String task, Decision decision, int step, int escalations, int riskRaises) {}
+    record Session(String task, Decision decision, int step, int escalations, int riskRaises, boolean adaptive, int ran) {
+        Session(String task, Decision decision, int step, int escalations, int riskRaises) {
+            this(task, decision, step, escalations, riskRaises, false, 0);
+        }
+
+        /** {@code on}: this turn runs on the router's model, at {@code step}. */
+        Session running(boolean on) {
+            return new Session(task, decision, step, escalations, riskRaises, on, on ? step : ran);
+        }
+    }
+
+    private static boolean readOnly(Kind kind) {
+        return kind == Kind.SUMMARY || kind == Kind.EXPLORE;
+    }
+
+    /** Whether the message asks for a change, or reports something broken. */
+    private static boolean asksWork(String message) {
+        String t = plain(message);
+        return CHANGE_WORDS.matcher(t).find() || PROBLEM_WORDS.matcher(t).find();
+    }
+
+    /**
+     * The step adaptive execution may run for this session, or null: low risk only, no approval
+     * needed, and work that can change files only when the project has a check.
+     */
+    static Step applicable(Session s, Catalog catalog, boolean hasCheck) {
+        Decision d = s.decision();
+        if (d.action() != Action.ROUTE || d.risk() != Risk.LOW || d.needsApproval()) return null;
+        if (!readOnly(d.kind()) && !hasCheck) return null;
+        int i = s.step();
+        while (i > 0 && d.chain().get(i).needsApproval()) i--;
+        Step step = d.chain().get(i);
+        return step.needsApproval() || step.local() || !catalog.supports(step) ? null : step;
+    }
 
     /** {@code transition}: why the route differs from before (null = unchanged). */
     record Turn(Session session, String transition) {}
@@ -212,10 +245,16 @@ final class Router {
         Task said = classify(message, plan);
         boolean same = prev != null && java.util.Objects.equals(prev.task(), task);
         if (same && (!fresh || isContinuation(message))) {
+            // A read-only route does not carry over to work, nor to a "da" that may confirm a proposal.
+            if (readOnly(prev.decision().kind()) && said.risk() != Risk.HIGH && (asksWork(message) || isContinuation(message))) {
+                Decision d = decide(new Task(Kind.STANDARD, Risk.UNKNOWN, false, true, false), catalog);
+                Session work = new Session(task, d, 0, prev.escalations(), prev.riskRaises(), prev.adaptive(), 0);
+                return new Turn(work, "cerere de lucru pe o rută de citire: " + label(prev) + " → " + label(work) + CACHE_NOTE);
+            }
             if (said.risk() != Risk.HIGH || prev.decision().risk() == Risk.HIGH || prev.riskRaises() > 0)
                 return new Turn(prev, null);
             Decision d = decide(new Task(Kind.CRITICAL, Risk.HIGH, false, true, false), catalog);
-            Session raised = new Session(task, d, 0, prev.escalations(), prev.riskRaises() + 1);
+            Session raised = new Session(task, d, 0, prev.escalations(), prev.riskRaises() + 1, prev.adaptive(), 0);
             return new Turn(raised, "risc ridicat într-un mesaj: " + label(prev) + " → " + label(raised) + CACHE_NOTE);
         }
         Task base = taskText == null ? said : classify(taskText, plan);
@@ -223,6 +262,7 @@ final class Router {
         if (base.risk() == Risk.HIGH || said.risk() == Risk.HIGH
                 || (same && task != null && prev.decision().risk() == Risk.HIGH)) risk = Risk.HIGH;
         Kind kind = risk == Risk.HIGH ? Kind.CRITICAL : base.kind();
+        if (readOnly(kind) && asksWork(message)) kind = Kind.STANDARD;
         Session next = new Session(task, decide(new Task(kind, risk, false, true, false), catalog), 0, 0, 0);
         String why = prev == null ? "inițializare" : (same ? "sesiune nouă" : "alt task") + ": " + label(prev) + " → " + label(next);
         return new Turn(next, why);
@@ -233,7 +273,7 @@ final class Router {
         if (s.decision().action() != Action.ROUTE) return new Turn(s, null);
         Next n = next(s.decision(), s.step(), MAX_SAME_MODEL_RETRIES, s.escalations(), Failure.IMPLEMENTATION, false);
         if (n.stop()) return new Turn(s, null);
-        Session up = new Session(s.task(), s.decision(), n.step(), s.escalations() + 1, s.riskRaises());
+        Session up = new Session(s.task(), s.decision(), n.step(), s.escalations() + 1, s.riskRaises(), s.adaptive(), s.ran());
         return new Turn(up, "verificare picată: " + n.reason() + " recomandată " + label(s) + " → " + label(up) + CACHE_NOTE);
     }
 
@@ -261,6 +301,8 @@ final class Router {
     private static final Pattern DEBUG_WORDS = words("debug|investig|intermitent|intermittent|stacktrace|stack trace|flaky");
     private static final Pattern REVIEW_WORDS = words("review|revizui|verifica");
     private static final Pattern TEST_WORDS = words("teste|unit test|tests\\b|test case");
+    /** Something broken: not a question a read-only model should take. */
+    private static final Pattern PROBLEM_WORDS = words("blocheaz|blocat|inghe|crash|lent|nu merge|nu functio|not work|broken");
     private static final Pattern CHANGE_WORDS = words("implement|adaug|add\\b|fix|repar|modific|refactor|schimb|sterge|delete"
         + "|remove|scrie|write|creeaz|create|instal|commit|merge|push|update|actualiz|ruleaz|run\\b|fa |fa-|bug|eroare|error");
     private static final Pattern SUMMARY_WORDS = words("rezum|summar");
@@ -295,7 +337,7 @@ final class Router {
         } else if (TEST_WORDS.matcher(t).find()) {
             kind = Kind.TEST_GEN;
             risk = Risk.MEDIUM;
-        } else if (!CHANGE_WORDS.matcher(t).find()) {
+        } else if (!CHANGE_WORDS.matcher(t).find() && !PROBLEM_WORDS.matcher(t).find()) {
             if (SUMMARY_WORDS.matcher(t).find()) {
                 kind = Kind.SUMMARY;
                 risk = Risk.LOW;

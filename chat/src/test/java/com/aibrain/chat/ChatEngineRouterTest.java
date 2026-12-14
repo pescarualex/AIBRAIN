@@ -43,6 +43,6 @@ class ChatEngineRouterTest extends ChatEngineTestBase {
         e.setRouterMode("off");
         send(e, "@claude încă un mesaj");
         assertEquals(2, e.shadowRoutes().size());
-        assertThrows(IllegalArgumentException.class, () -> e.setRouterMode("adaptive"));
+        assertThrows(IllegalArgumentException.class, () -> e.setRouterMode("auto"));
     }
 }

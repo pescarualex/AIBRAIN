@@ -196,10 +196,12 @@ How it works:
   The chat module compiles the core sources (as the desktop does with `shared/`) and reaches them
   through `ChatBridge`, so it uses the same `AIBRAIN_DB`, schema and project keys, while `memory.jar` stays
   unchanged.
-- Model router, shadow mode only (off by default): `/router shadow` (or `dual-cli --router shadow`) records
-  which model and effort it would pick. The route is chosen when a CLI session starts, from the thread's
-  task and risk, and kept; turns run as before, with no extra call. `dual-cli --route "text"` previews a
-  choice offline. Virtual Lab is disabled in the policy.
+- Model router (off by default), per project: `/router shadow` only records which model and effort it would
+  pick; `/router adaptive` also applies it, to a CLI session that *starts* at low risk (a read-only question,
+  or a `/task … risc=low` with a `/check` set). The session keeps that model; high risk, or work asked of a
+  read-only route, goes back to your own model; a failed check moves one step up on the next turn (at most
+  two). A routed run has only the DevTrack MCP server, no plugin servers (Codex: no plugins) and no
+  subagents. `dual-cli --route "text"` previews a choice offline. Virtual Lab is disabled.
 - Telemetry: every turn stores its tokens (as the CLI reports them), model, duration, retries and check
   result in `chat_turn_metrics`, never prompts. `/task TASK-12` links the thread to a DevTrack task (read
   only), `/accept`, `/reject`, `/reopen`, `/human MIN`, `/wait MIN`, `/defect SEVERITY` record what only you

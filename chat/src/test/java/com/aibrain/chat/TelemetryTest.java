@@ -91,7 +91,7 @@ class TelemetryTest extends ChatEngineTestBase {
                     if (turns[i] == null) continue;
                     long row = Telemetry.start(s, e.project(), 1, i, "claude", i == 1 ? null : session, null);
                     Telemetry.finish(s, row, "claude", new Agents.Result(true, session, "ok", null, false, null,
-                        Telemetry.claude(M.readTree(turns[i]))), 1, false, i == 2, null);
+                        Telemetry.claude(M.readTree(turns[i]))), 1, false, i == 2, null, 0);
                 }
             }
         }
