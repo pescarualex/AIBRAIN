@@ -48,8 +48,6 @@ def reply_text():
     if os.environ.get(f"MOCK_EMPTY_{agent.upper()}") == "1":
         return ""
     msg = new_message()
-    if prompt.startswith("AIBRAIN is about to continue this work in a new session"):
-        return os.environ.get("MOCK_HANDOVER", "")
     text = f"{agent} răspunde la: {msg}"
     if "propune" in msg:
         text += "\nSOLUȚIA-ALFA: folosește un cache LRU cu 128 de intrări."
@@ -58,11 +56,6 @@ def reply_text():
 
 delay = float(os.environ.get(f"MOCK_DELAY_{agent.upper()}", "0"))
 fail = os.environ.get(f"MOCK_FAIL_{agent.upper()}") == "1"
-if prompt.startswith("AIBRAIN is about to continue this work in a new session"):
-    # MOCK_FAIL_HANDOVER / MOCK_DELAY_HANDOVER: the old session writing its note, apart from the turn.
-    fail = os.environ.get("MOCK_FAIL_HANDOVER") == "1"
-    delay = float(os.environ.get("MOCK_DELAY_HANDOVER", "0"))
-
 
 def edit():
     """MOCK_EDIT_<AGENT>=relative/path: the turn appends a line to that file (created if missing)."""
@@ -95,6 +88,18 @@ if prompt.startswith("You sort one chat message for a model router."):
         sys.exit(1)
     emit({"type": "result", "result": lot} if sys.argv[1] == "claude"
          else {"type": "item.completed", "item": {"type": "agent_message", "text": lot}})
+    sys.exit(0)
+
+if prompt.startswith("You keep the journal of a work thread"):
+    # The thread's journal, kept in the background: logged apart too. MOCK_JOURNAL: its answer; "fail" = the call fails.
+    agent = "journal"
+    time.sleep(float(os.environ.get("MOCK_DELAY_JOURNAL", "0")))
+    log(result="journal")
+    lines = os.environ.get("MOCK_JOURNAL", '{"close":[],"add":[]}')
+    if lines == "fail":
+        sys.exit(1)
+    emit({"type": "result", "result": lines} if sys.argv[1] == "claude"
+         else {"type": "item.completed", "item": {"type": "agent_message", "text": lines}})
     sys.exit(0)
 
 if agent == "claude":

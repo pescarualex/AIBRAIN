@@ -39,22 +39,8 @@ final class Prompts {
     }
 
     /** What the session that ends is asked for (see {@link ChatEngine}): all the next one gets besides the thread. */
-    static final String HANDOVER = """
-        AIBRAIN is about to continue this work in a new session, because this one has grown large. Write the handover note for it.
-        Do not use tools, do not change files, do not go on with the work: only write the note, in Romanian, at most 600 words.
-        The new session sees the last few chat messages and the project's files, and nothing else of what you know. Include:
-        - the goal and where the work stands: what is finished and verified, what is not
-        - what comes next, in order
-        - what the user decided, asked for or refused, also earlier in this session
-        - facts that were expensive to find: causes, traps, commands that work, the files and lines that matter
-        - uncommitted changes, running processes, test data left behind
-        A read-only sandbox or a tool missing right now is only for this note: the new session has its usual permissions and tools,
-        so do not write about them.
-        Give exact paths, names and ids. Leave out what the files or git history show by themselves. Say when you are not sure.
-        """;
-
     /** {@code workdir}, {@code branch}: the topic thread's own worktree (null: the project itself).
-     *  {@code handover}: the note of the session this one replaces, "" when it wrote none, null when none was replaced by AIBRAIN. */
+     *  {@code handover}: {@link Journal#handover} for a session that starts from the thread's journal, else null. */
     static Built build(ChatStore store, long thread, String agent, String project, String root, String workdir, String branch,
                        int userSeq, String userText, List<String> recipients,
                        boolean fresh, int deliveredSeq, String handover) throws Exception {
@@ -70,7 +56,7 @@ final class Prompts {
         } else {
             for (Message m : store.range(thread, 0, userSeq))
                 if (m.ok() && (!m.author().equals(ChatStore.SYSTEM) || isRevert(m))) history.add(m);
-            omitted = reset ? trimToBudget(history, RESET_CHARS, RESET_MESSAGES)
+            omitted = reset && handover == null ? trimToBudget(history, RESET_CHARS, RESET_MESSAGES)
                             : trimToBudget(history, WINDOW_CHARS, WINDOW_MESSAGES);
             if (omitted > 0 || reset) {
                 int windowStart = history.isEmpty() ? userSeq : history.get(0).seq();
@@ -92,13 +78,10 @@ final class Prompts {
         b.append("Participants: user (the project architect, who chooses which agent answers each message), ")
          .append(agent).append(" (you) and ").append(other)
          .append(". Both agents can analyze and write code. Only your final answer is posted to the thread.\n");
-        if (reset && handover != null)
-            b.append("AIBRAIN started a new session for you, because the earlier one had grown large; the thread and the work go on.")
-             .append(handover.isEmpty() ? " The last exchanges and the project memory below tell you what has been worked on;"
-                 : " Below are the note it left you and the last exchanges. It knew the thread up to #" + deliveredSeq
-                     + ": later messages are newer than the note, and what they say wins;")
-             .append(" check in the files what you rely on.\n")
-             .append(handover.isEmpty() ? "" : "<handover>\n" + handover + "\n</handover>\n");
+        if (handover != null)
+            b.append("This is a new session for you; the thread and the work go on.")
+             .append(" Below are the journal AIBRAIN keeps of the thread, for both agents, and the last exchanges. A newer message wins over")
+             .append(" an older line; check in the files what you rely on.\n").append(handover);
         else if (reset)
             b.append("The user started a new session for you (/new) after #").append(deliveredSeq)
              .append(". The last exchanges and the project memory below tell you what has been worked on;")

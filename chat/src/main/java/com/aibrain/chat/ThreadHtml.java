@@ -312,13 +312,13 @@ public final class ThreadHtml {
         return b.append("</ol>").toString();
     }
 
-    /** The line that says the agent went on in a new session by itself; the note left to it opens under it. */
+    /** The line that says the agent went on in a new session by itself; the journal it starts from opens under it. */
     static String session(List<Step> steps) {
         if (steps == null || steps.isEmpty() || !steps.get(0).kind().equals(ChatEngine.SESSION)) return "";
         String text = steps.get(0).text();
         int nl = text.indexOf('\n');
         return "<div class=\"renewed\"><div class=\"line\"><span>↻ " + escape(nl < 0 ? text : text.substring(0, nl)) + "</span></div>"
-            + (nl < 0 ? "" : "<details><summary>Ce i-a predat sesiunea veche</summary><div class=\"md\">"
+            + (nl < 0 ? "" : "<details><summary>Jurnalul din care pornește</summary><div class=\"md\">"
                 + markdown(text.substring(nl + 1)) + "</div></details>") + "</div>";
     }
 

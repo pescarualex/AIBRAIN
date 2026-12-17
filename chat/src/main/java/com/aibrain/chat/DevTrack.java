@@ -63,5 +63,29 @@ final class DevTrack {
         }
     }
 
+    /** The status now of the tasks and bugs named in {@code text}, by key as DevTrack writes it; empty without DevTrack. */
+    static java.util.Map<String, String> statuses(String text) {
+        java.util.Map<String, String> out = new java.util.LinkedHashMap<>();
+        Path db = database();
+        Matcher m = KEY.matcher(text);
+        if (!m.find() || !Files.isRegularFile(db)) return out;
+        SQLiteConfig config = new SQLiteConfig();
+        config.setReadOnly(true);
+        config.setBusyTimeout(2000);
+        try (Connection c = config.createConnection("jdbc:sqlite:" + db);
+             PreparedStatement p = c.prepareStatement("SELECT status FROM items WHERE id=? AND kind=?")) {
+            do {
+                p.setLong(1, Long.parseLong(m.group(2)));
+                p.setString(2, m.group(1).toLowerCase(java.util.Locale.ROOT));
+                try (ResultSet r = p.executeQuery()) {
+                    if (r.next()) out.put(m.group().toUpperCase(java.util.Locale.ROOT), r.getString(1));
+                }
+            } while (m.find());
+        } catch (Exception e) {
+            System.err.println("aibrain-chat: DevTrack nu a putut fi citit: " + e.getMessage());
+        }
+        return out;
+    }
+
     private DevTrack() {}
 }

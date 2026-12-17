@@ -535,6 +535,11 @@ public final class ChatEngine implements AutoCloseable {
         return RouterCard.of(store, project, java.time.Instant.now());
     }
 
+    /** The thread's journal (what is open, decided and done), for the panel; empty until the router keeps one. */
+    public List<RouterCard.Section> journalCard() throws Exception {
+        return Journal.card(store, thread);
+    }
+
     /** A message to an agent that is still working on an earlier one: its CLI session runs one turn at a time. */
     public static final class BusyException extends Exception {
         public BusyException(String message) { super(message); }
@@ -673,7 +678,7 @@ public final class ChatEngine implements AutoCloseable {
                 AgentState state = store.state(thread, name);
                 boolean fresh = state.sessionId() == null;
                 Prompts.Built built = Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, seq, asked,
-                    recipients, fresh, state.deliveredSeq(), null);
+                    recipients, fresh, state.deliveredSeq(), fresh ? journal(router, seq) : null);
                 TurnRun mine = runs.get(name);
                 Prompts.Built prompt = hinted(built, router);
                 tasks.add(() -> {
@@ -791,16 +796,16 @@ public final class ChatEngine implements AutoCloseable {
         };
         long began = System.nanoTime();
         Agents.OWNER.set(owner);
-        // The router ends a session that has grown large: it leaves a note and the work goes on in a new one.
-        boolean renewed = router != null && router.renew() > 0 && state.sessionId() != null, stopped = false;
+        // The router ends a session that has grown large: the work goes on in a new one, from the thread's journal.
+        boolean renewed = router != null && router.renew() > 0 && state.sessionId() != null;
         String session = renewed ? null : state.sessionId();
         if (renewed) {
             try {
-                String handover = handover(name, state.sessionId(), seq, router, owner, steps);
+                String shown = Journal.text(store, thread, false);
+                steps.first(new Step(SESSION, "Sesiune nouă: cea veche ajunsese la " + UsageText.tokens(router.renew()) + " tokeni"
+                    + (shown.isEmpty() ? "" : "\n" + shown)));
                 built = hinted(Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, seq, text,
-                    recipients, true, state.deliveredSeq(), handover), router);
-            } catch (LotReader.Stopped s) {
-                stopped = true;
+                    recipients, true, state.deliveredSeq(), journal(router, seq)), router);
             } catch (Exception e) {
                 // The prompt could not be built: the old session is still there, with its own.
                 System.err.println("aibrain-chat: sesiunea nouă nu a pornit: " + e.getMessage());
@@ -814,14 +819,13 @@ public final class ChatEngine implements AutoCloseable {
         int escalations = router != null && router.escalated() ? 1 : 0;
         boolean retried = false;
         try {
-            r = stopped ? new Result(false, null, null, Agents.STOPPED_BY_USER, false)
-                : agent.run(session, built.text(), workdir, onSession, onStep, plan);
+            r = agent.run(session, built.text(), workdir, onSession, onStep, plan);
             if (!r.ok() && r.sessionMissing()) {
                 // The CLI no longer knows the stored session: start a new one with a limited recent history.
                 note = "sesiune nouă (cea veche nu mai există)" + (note == null ? "" : " · " + note);
                 retried = true;
                 Prompts.Built again = Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, seq, text,
-                    recipients, true, 0, null);
+                    recipients, true, 0, journal(router, seq));
                 r = agent.run(null, hinted(again, router).text(), workdir, onSession, onStep, plan);
             }
         } catch (Exception | OutOfMemoryError e) {
@@ -878,6 +882,7 @@ public final class ChatEngine implements AutoCloseable {
             int reply = (Integer) saved[0];
             record.run();
             Telemetry.replied(store, measured, reply);
+            if (router != null && router.adaptive()) Journal.later(thread, name);
             changes = (Changes) saved[1];
             String shown = plan ? (note == null ? PLAN : PLAN + " · " + note) : note;
             return new Entry(reply, name, "user", seq, r.ok(), r.ok() ? r.text() : r.error(), shown, done, changes);
@@ -893,6 +898,12 @@ public final class ChatEngine implements AutoCloseable {
         }
     }
 
+    /** What a new session starts from: the thread's journal, where the router keeps one; else null. */
+    private String journal(RouterShadow.Routed router, int seq) throws Exception {
+        return router == null || !router.adaptive() || Journal.text(store, thread, true).isEmpty() ? null
+            : Journal.handover(store, thread, workdir, seq);
+    }
+
     /** The router's hints for a turn it has a part in. */
     private static Prompts.Built hinted(Prompts.Built b, RouterShadow.Routed router) {
         if (router == null) return b;
@@ -900,51 +911,8 @@ public final class ChatEngine implements AutoCloseable {
         return router.flags().isEmpty() ? out : Prompts.routed(out);
     }
 
-    /** Kind of the first step of a turn that started a new session by itself: a title, then the note left to it. */
+    /** Kind of the first step of a turn that started a new session by itself: a title, then the journal it starts from. */
     static final String SESSION = "session";
-
-    /** The longest the old session may take to write its note, and the longest note. */
-    private static final long HANDOVER_MS = 180_000;
-    private static final int HANDOVER_CHARS = 12_000;
-
-    /**
-     * The note the agent's session {@code sid} leaves to the one that replaces it, "" when it could not
-     * write one (the last exchanges are sent in any case). It runs on the model it ran on, so its cache still counts.
-     */
-    private String handover(String name, String sid, int seq, RouterShadow.Routed router, Agents.Owner owner, TurnRun steps)
-            throws LotReader.Stopped {
-        String size = UsageText.tokens(router.renew());
-        steps.first(new Step(SESSION, "Pregătesc o sesiune nouă: cea veche a ajuns la " + size + " tokeni și își scrie predarea"));
-        long row = Telemetry.start(store, project, thread, seq, name, sid, null), began = System.nanoTime();
-        Thread watchdog = new Thread(() -> {
-            try {
-                Thread.sleep(HANDOVER_MS);
-                if (owner.process != null) Agents.stop(owner.process, "predarea a durat prea mult");
-            } catch (InterruptedException ignore) {
-                // it answered
-            }
-        }, "aibrain-handover-timeout");
-        watchdog.setDaemon(true);
-        watchdog.start();
-        Result r;
-        try {
-            // Codex in its read-only mode; Claude's plan mode would write a plan instead.
-            r = Agents.byName(name, router.before()).run(sid, Prompts.HANDOVER, workdir, s -> {}, s -> {}, name.equals("codex"));
-        } catch (Exception e) {
-            r = new Result(false, null, null, String.valueOf(e.getMessage()), false);
-        } finally {
-            watchdog.interrupt();
-        }
-        Telemetry.finish(store, row, name, r, (System.nanoTime() - began) / 1_000_000, false, true, null, 0);
-        Telemetry.handover(store, row);
-        if (!r.ok() && String.valueOf(r.error()).contains(Agents.STOPPED_BY_USER)) throw new LotReader.Stopped(r.error());
-        String note = r.ok() && !Agents.EMPTY.equals(r.text()) ? r.text().strip() : "";
-        if (note.length() > HANDOVER_CHARS) note = note.substring(0, HANDOVER_CHARS) + "…";
-        if (!r.ok()) System.err.println("aibrain-chat: sesiunea veche nu a scris predarea: " + r.error());
-        steps.first(new Step(SESSION, "Sesiune nouă: cea veche ajunsese la " + size + " tokeni"
-            + (note.isEmpty() ? " (fără predare scrisă, pornește de la ultimele mesaje)" : "\n" + note)));
-        return note;
-    }
 
     /** The unified diff of what the turn answered by #seq changed in the project. */
     public String diff(int seq) throws Exception {

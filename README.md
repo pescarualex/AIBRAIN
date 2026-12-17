@@ -209,10 +209,15 @@ How it works:
   - It never goes *above* your model by itself: it proposes it in the answer's heading, and "continuă cu
     astra" uses it for that message.
   - Sessions renew themselves, for both agents: every call reads the whole session again (74% of the cost of 9,847
-    measured Codex calls). When a session is over 100k tokens and the message starts another piece of work, the old
-    session writes a handover note (what is done, what comes next, your decisions) and the work goes on in a new
-    one. A green line above the answer says so, and the note opens under it. A question, a commit, a correction or
-    work that stopped midway stays in its session. If the note fails, the last messages are sent, as after `/new`.
+    measured Codex calls). When a session is over 100k tokens and the message starts another piece of work, the
+    work goes on in a new one, which starts from the thread's journal. A green line above the answer says so, and
+    the journal opens under it. A question, a commit, a correction or work that stopped midway stays in its session,
+    and so does everything while the journal is behind.
+  - AIBRAIN keeps that journal itself; the agents write nothing. After each turn a small model of the same provider
+    (Haiku or Luna) reads only what is new and adds lines: open, how you want the work done, decided, found out, done.
+    Old lines are never rewritten, only closed. A new session also gets your own requests word for word, `git status`
+    and the DevTrack status of open items as they are then, and can look up any message by number. On 26 questions
+    about two real threads it answered 22, the note agents used to write 11; on 20 others 15 against 6 or 7.
   - One ordinary lot in four stays on your model, so the cheaper one has something to be compared with.
   - A running Codex session changes model only for work, not for a question or a commit (the prompt cache
     would be rebuilt). A Claude session that started on your model keeps it; leaving the router's model
@@ -223,6 +228,7 @@ How it works:
 - The **Consum** panel (web and desktop) has a Router card under the usage cards: cost per turn, renewed sessions,
   and the cheaper model against yours (cost per lot, checks, your reactions) for the last 30 days. Costs are API
   list prices computed from the measured tokens.
+  Under it, the thread's journal: the newest lines of what is open, how you want things done, decided and finished.
 - The **Router** button (web and desktop) switches the mode and shows a preview, the task and the indicators;
   the same as `/router …`, `/task`, `/kpi`.
 - `/task TASK-12 buget=200k`: once the task's measured tokens (new input, cache writes, output; not cache

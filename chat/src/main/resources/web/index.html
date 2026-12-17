@@ -39,6 +39,7 @@ header select { flex:1; min-width:0; font:inherit; font-size:15px; color:var(--f
 .card.kpi { flex:1 0 100%; box-sizing:border-box; } .card.kpi .rows { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:0 14px; }
 .card.kpi .agent.claude { color:var(--claude); } .card.kpi .agent.codex { color:var(--codex); }
 .card.kpi .val { white-space:pre-line; }
+.card.journal .rows { grid-template-columns:1fr; } .card.journal .val { overflow-wrap:anywhere; }
 .bar { height:6px; background:#232836; border-radius:3px; overflow:hidden; margin:4px 0 2px; }
 .bar i { display:block; height:100%; background:#5B8EF0; }
 .bar i.claude { background:#E0656F; } .bar i.plan { background:var(--accent); }

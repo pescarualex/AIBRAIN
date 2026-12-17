@@ -1053,6 +1053,7 @@ public final class ChatServer {
         }
         o.set("usage", usage(p.engine));
         o.set("kpis", M.valueToTree(p.engine.routerCard()));
+        o.set("journal", M.valueToTree(p.engine.journalCard()));
         json(x, 200, o);
     }
 

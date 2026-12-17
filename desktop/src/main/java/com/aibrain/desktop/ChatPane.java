@@ -888,14 +888,15 @@ final class ChatPane extends BorderPane {
         refreshBranch();
         ChatEngine e = engine;
         if (e == null) return;
-        background(() -> new Snapshot(e.status(), e.usage(), e.routerCard()), s -> {
+        background(() -> new Snapshot(e.status(), e.usage(), e.routerCard(), e.journalCard()), s -> {
             status.setText("");
-            usagePanel.show(s.usage(), s.status(), s.router());
+            usagePanel.show(s.usage(), s.status(), s.router(), s.journal());
         });
     }
 
     private record Snapshot(List<ChatEngine.AgentStatus> status, List<ChatEngine.AgentUsage> usage,
-                            List<com.aibrain.chat.RouterCard.Section> router) {}
+                            List<com.aibrain.chat.RouterCard.Section> router,
+                            List<com.aibrain.chat.RouterCard.Section> journal) {}
 
     /**
      * While agents work (from this tab or the phone), Stop shows next to the send button; sending

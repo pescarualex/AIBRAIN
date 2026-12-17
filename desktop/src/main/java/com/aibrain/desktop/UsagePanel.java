@@ -38,31 +38,33 @@ final class UsagePanel extends ScrollPane {
         VBox box = new VBox(14, title, cards);
         box.getStyleClass().add("usage-box");
         setContent(box);
-        show(java.util.Arrays.asList(null, null), List.of(), List.of());
+        show(java.util.Arrays.asList(null, null), List.of(), List.of(), List.of());
     }
 
     /** usage and status in agent order: claude, codex; an entry may be null. */
-    void show(List<AgentUsage> usage, List<AgentStatus> status, List<RouterCard.Section> router) {
+    void show(List<AgentUsage> usage, List<AgentStatus> status, List<RouterCard.Section> router,
+              List<RouterCard.Section> journal) {
         cards.getChildren().setAll(
             card("claude", usage.get(0), find(status, "claude")),
-            card("codex", usage.get(1), find(status, "codex")), router(router));
+            card("codex", usage.get(1), find(status, "codex")), section("Router · " + RouterCard.DAYS + " de zile", router, "Niciun tur măsurat încă în acest proiect."));
+        if (!journal.isEmpty()) cards.getChildren().add(section("Jurnalul firului", journal, ""));
     }
 
-    /** The router's figures for the project, under the agents' cards. */
-    private static VBox router(List<RouterCard.Section> sections) {
-        Label title = new Label("Router · " + RouterCard.DAYS + " de zile");
+    /** Under the agents' cards: the router's figures for the project, and the thread's journal. */
+    private static VBox section(String heading, List<RouterCard.Section> sections, String empty) {
+        Label title = new Label(heading);
         title.getStyleClass().addAll("usage-name", "name-router");
         VBox card = new VBox(10, title);
         card.getStyleClass().add("usage-card");
         if (sections.isEmpty()) {
-            Label none = new Label("Niciun tur măsurat încă în acest proiect.");
+            Label none = new Label(empty);
             none.getStyleClass().add("usage-dim");
             none.setWrapText(true);
             card.getChildren().add(none);
         }
         for (RouterCard.Section s : sections) {
             Label name = new Label(s.name());
-            name.getStyleClass().addAll("usage-agent", "name-" + s.name().toLowerCase(java.util.Locale.ROOT));
+            name.getStyleClass().addAll("usage-agent", "name-" + s.name().toLowerCase(java.util.Locale.ROOT).replace(' ', '-'));
             card.getChildren().add(name);
             for (RouterCard.Row r : s.rows()) {
                 Label l = new Label(r.label()), v = new Label(r.value());

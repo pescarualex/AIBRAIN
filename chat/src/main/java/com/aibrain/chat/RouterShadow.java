@@ -23,11 +23,10 @@ final class RouterShadow {
 
     /**
      * A recipient's turn: the microseconds routing took, the CLI flags (none = the user's model).
-     * {@code renew}: the tokens its session has grown to when this turn starts a new one (0: it does not),
-     * {@code before}: the flags that session ran with. {@code adaptive}: false when only leaving the router.
+     * {@code renew}: the tokens its session has grown to when this turn starts a new one (0: it does not).
+     * {@code adaptive}: false when only leaving the router.
      */
-    record Routed(long micros, List<String> flags, String label, boolean escalated, long renew, List<String> before,
-                  boolean adaptive) {}
+    record Routed(long micros, List<String> flags, String label, boolean escalated, long renew, boolean adaptive) {}
 
     /**
      * A session above this many tokens ends with its lot of work. Every call reads the whole session
@@ -72,7 +71,7 @@ final class RouterShadow {
                     if (!was) continue;
                     boolean left = leave(store, thread, agent);
                     store.run("DELETE FROM chat_route_sessions WHERE thread_id=? AND agent=?", thread, agent);
-                    if (left) out.put(agent, new Routed((System.nanoTime() - began) / 1000, List.of(), LEFT, false, 0, List.of(), false));
+                    if (left) out.put(agent, new Routed((System.nanoTime() - began) / 1000, List.of(), LEFT, false, 0, false));
                     continue;
                 }
                 boolean adaptive = mode.equals("adaptive");
@@ -91,8 +90,7 @@ final class RouterShadow {
                     flags.addAll(model(agent, c.step()));
                     flags.addAll(withoutVirtualLab(agent));
                 }
-                out.put(agent, new Routed((System.nanoTime() - began) / 1000, flags, label, escalated, c.renew(),
-                    was && agent.equals("codex") ? model(agent, prev.decision().chain().get(prev.ran())) : List.of(), adaptive));
+                out.put(agent, new Routed((System.nanoTime() - began) / 1000, flags, label, escalated, c.renew(), adaptive));
             }
         } catch (LotReader.Stopped s) {
             throw s;
@@ -121,7 +119,8 @@ final class RouterShadow {
         // Routed work that failed goes one step up, whatever the message asks: nothing to read.
         boolean unhappy = Boolean.FALSE.equals(Router.verdict(message)), decided = was && (unhappy || prev.step() > prev.ran());
         Router.Lot lot = LotReader.read(store, thread, seq, agent, message, plan, task, adaptive && (movable || large) && !decided);
-        boolean renew = adaptive && large && !decided && !unhappy && lot.read() && !lot.unfinished() && Router.work(lot.kind());
+        boolean renew = adaptive && large && !decided && !unhappy && lot.read() && !lot.unfinished() && Router.work(lot.kind())
+            && (seq == Integer.MAX_VALUE || Journal.ready(store, thread, agent, seq));   // a preview writes nothing
         boolean fresh = cli == null || renew;
         Router.Catalog catalog = Router.catalog(agent);
         Router.Turn turn = Router.session(prev, (String) task.get("task_key"), lot, fresh, unhappy, catalog);

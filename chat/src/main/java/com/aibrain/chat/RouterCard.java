@@ -72,23 +72,16 @@ public final class RouterCard {
     static List<Section> of(ChatStore store, String project, Instant now) throws Exception {
         var turns = store.rows("SELECT m.*, json_extract(r.json,'$.group') AS side, json_extract(r.json,'$.renewed') AS renewed "
             + "FROM chat_turn_metrics m LEFT JOIN chat_routes r USING(thread_id,seq,agent) WHERE m.project=? "
-            + "AND m.outcome IN ('ok','handover') AND julianday(m.started_at)>=julianday(?) ORDER BY m.id",
+            + "AND m.outcome='ok' AND julianday(m.started_at)>=julianday(?) ORDER BY m.id",
             project, now.minus(Duration.ofDays(DAYS)).toString());
         List<Section> out = new ArrayList<>();
         for (String agent : ChatStore.AGENTS) {
             var mine = turns.stream().filter(t -> agent.equals(t.get("agent"))).toList();
-            // What the old session spent on its note belongs to the turn it was written for.
-            Map<String, double[]> notes = new HashMap<>();
-            for (var t : mine)
-                if ("handover".equals(t.get("outcome"))) notes.put(t.get("thread_id") + "#" + t.get("seq"), cost(t));
             int priced = 0, renewed = 0;
             double total = 0, read = 0, left = 0;
             Side cheap = new Side(), control = new Side();
             for (var t : mine) {
-                if (!"ok".equals(t.get("outcome"))) continue;
-                String key = t.get("thread_id") + "#" + t.get("seq");
-                double[] c = cost(t), note = notes.get(key);
-                if (notes.containsKey(key)) c = c == null || note == null ? null : new double[] {c[0] + note[0], c[1] + note[1]};
+                double[] c = cost(t);
                 if (c != null) {
                     priced++;
                     total += c[0];

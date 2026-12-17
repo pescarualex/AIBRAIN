@@ -271,6 +271,7 @@
 .av-claude { -fx-background-color: #B8343F; }
 .av-codex  { -fx-background-color: #2C5BC4; }
 .usage-name { -fx-font-size: 16px; -fx-font-weight: bold; }
+.usage-agent { -fx-text-fill: #E8EAF0; }
 .name-claude { -fx-text-fill: #F08A93; }
 .name-codex  { -fx-text-fill: #8DB2F7; }
 .name-router { -fx-text-fill: #E8EAF0; }

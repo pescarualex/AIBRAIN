@@ -148,7 +148,7 @@ function apply(r) {
   setRunning(r.running);
   AIBRAIN.syncQueued(log, r.queued || [], prepare);
   if (!(r.queued || []).length) clearQueuedHint();
-  renderUsage(r.usage, r.kpis || []);
+  renderUsage(r.usage, r.kpis || [], r.journal || []);
   if (stick) toBottom();
   if (!log.children.length) log.innerHTML = '<div class="empty">Niciun mesaj încă. Începe cu @claude, @codex sau @both.</div>';
   else { const empty = log.querySelector('.empty'); if (empty && log.children.length > 1) empty.remove(); }
@@ -333,13 +333,13 @@ function bar(share, kind) {
 function esc(s) { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
 
 // The router's figures, as RouterCard words them.
-function kpiCard(sections) {
-  return '<div class="card kpi"><b class="name">Router · 30 de zile</b>' + (sections.length ? sections.map((s) =>
+function kpiCard(title, sections, none) {
+  return '<div class="card kpi' + (none ? '' : ' journal') + '"><b class="name">' + title + '</b>' + (sections.length ? sections.map((s) =>
     '<div class="agent ' + s.name.toLowerCase() + '">' + esc(s.name) + '</div><div class="rows">' + s.rows.map((r) => '<div title="' + esc(r.tip).replace(/"/g, '&quot;') + '"><div class="lbl">' + esc(r.label)
-      + '</div><div class="val">' + esc(r.value) + '</div></div>').join('') + '</div>').join('') : '<div class="dim">Niciun tur măsurat încă în acest proiect.</div>') + '</div>';
+      + '</div><div class="val">' + esc(r.value) + '</div></div>').join('') + '</div>').join('') : '<div class="dim">' + none + '</div>') + '</div>';
 }
 
-function renderUsage(cards, kpis) {
+function renderUsage(cards, kpis, journal) {
   const box = $('usage');
   box.innerHTML = cards.map((c) => {
     let h = '<div class="card ' + c.agent + '"><div class="top"><div class="av ' + c.agent + '">'
@@ -357,7 +357,8 @@ function renderUsage(cards, kpis) {
       h += '<div class="dim" style="margin-top:8px">Limite plan: neraportate la ultimul tur</div>';
     }
     return h + '</div>';
-  }).join('') + kpiCard(kpis);
+  }).join('') + kpiCard('Router · 30 de zile', kpis, 'Niciun tur măsurat încă în acest proiect.')
+    + (journal.length ? kpiCard('Jurnalul firului', journal) : '');
 }
 
 $('usageBtn').addEventListener('click', () => {

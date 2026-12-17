@@ -79,7 +79,7 @@ final class LotReader {
         if (plan || !ask || Router.readOnly(rules.kind()) && message.strip().endsWith("?"))
             return new Router.Lot(rules.kind(), declared(rules.risk(), declared), null, null, false, true);
         try {
-            JsonNode n = answer(call(agent, thread, PROMPT + "\n" + context(store, thread, seq, message, task)));
+            JsonNode n = answer(call(agent, thread, TIMEOUT_MS, PROMPT + "\n" + context(store, thread, seq, message, task)));
             return new Router.Lot(Router.Kind.valueOf(n.path("kind").asText()),
                 declared(Router.Risk.valueOf(n.path("risk").asText()), declared), clean(n.path("why").asText("")), null, true,
                 cut(store, thread, seq, agent) || n.path("unfinished").asBoolean(true));
@@ -109,7 +109,7 @@ final class LotReader {
     }
 
     /** The JSON object in the model's answer (it may put it in a code block). */
-    private static JsonNode answer(String text) throws Exception {
+    static JsonNode answer(String text) throws Exception {
         int from = text.indexOf('{'), to = text.lastIndexOf('}');
         if (from < 0 || to < from) throw new IllegalStateException("răspuns fără JSON: " + Agents.tail(text));
         return JSON.readTree(text.substring(from, to + 1));
@@ -154,8 +154,8 @@ final class LotReader {
 
     // ---- the call ----
 
-    /** One short call in an empty folder: no tools, no user settings, nothing saved for import. */
-    private static String call(String agent, long thread, String prompt) throws Exception {
+    /** One short call to the provider's small model in an empty folder: no tools, no user settings, nothing saved for import. */
+    static String call(String agent, long thread, int timeout, String prompt) throws Exception {
         List<String> cmd = new ArrayList<>(agent.equals("claude")
             ? List.of(Agents.bin("AIBRAIN_CHAT_CLAUDE_BIN", "claude"), "-p", "--output-format", "json", "--model", "haiku",
                 "--effort", "low", "--safe-mode", "--tools", "", "--no-session-persistence")
@@ -165,10 +165,10 @@ final class LotReader {
         Path empty = Files.createTempDirectory("aibrain-router");
         Agents.Owner was = Agents.OWNER.get(), mine = new Agents.Owner(thread, agent);   // Stop reaches it
         Agents.OWNER.set(mine);
-        String late = "nu a răspuns în " + TIMEOUT_MS / 1000 + " s";
+        String late = "nu a răspuns în " + timeout / 1000 + " s";
         Thread watchdog = new Thread(() -> {
             try {
-                Thread.sleep(TIMEOUT_MS);
+                Thread.sleep(timeout);
                 if (mine.process != null) Agents.stop(mine.process, late);
             } catch (InterruptedException ignore) {
                 // it answered
