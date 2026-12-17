@@ -10,6 +10,7 @@ import javafx.scene.control.Label;
 import javafx.scene.control.ProgressBar;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Tooltip;
+import javafx.scene.input.ScrollEvent;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
@@ -38,6 +39,13 @@ final class UsagePanel extends ScrollPane {
         VBox box = new VBox(14, title, cards);
         box.getStyleClass().add("usage-box");
         setContent(box);
+        // JavaFX moves ~40 px per wheel notch, slow for a long column: as far as in the thread beside it.
+        addEventFilter(ScrollEvent.SCROLL, e -> {
+            double hidden = box.getHeight() - getViewportBounds().getHeight();
+            if (e.getDeltaY() == 0 || e.isControlDown() || hidden <= 0) return;
+            setVvalue(Math.max(0, Math.min(1, getVvalue() - e.getDeltaY() * ChatPane.WHEEL_FACTOR / hidden)));
+            e.consume();
+        });
         show(java.util.Arrays.asList(null, null), List.of(), List.of(), List.of(), null);
     }
 

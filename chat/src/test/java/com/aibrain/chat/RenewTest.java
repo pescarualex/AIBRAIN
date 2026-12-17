@@ -14,6 +14,7 @@ import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -230,6 +231,28 @@ class RenewTest extends ChatEngineTestBase {
         var calls = calls("codex");
         assertTrue(argv(calls.get(calls.size() - 1)).contains(session(e, "codex")));
         assertTrue(resumes(calls.get(calls.size() - 1)));
+    }
+
+    @Test
+    void aTurnStoppedBeforeItDidAnythingDoesNotKeepTheSession() throws Exception {
+        ChatEngine e = adaptive("renew-empty-stop");
+        long t = e.threadId();
+        lot("STANDARD", false);
+        Map<String, Object> none = Map.of();
+        try (ChatStore s = new ChatStore(ChatBridge.open())) {
+            s.append(t, "user", "codex", null, "ok", "fă parserul", null);
+            s.append(t, "codex", "user", 1, "ok", "gata", "s1");
+            int stopped = s.append(t, "codex", "user", 1, "error", "oprit de utilizator", "s1");
+            s.saveSteps(t, stopped, List.of(new ChatEngine.Step("note", "Mă uit.")));
+            assertFalse(LotReader.read(s, t, 99, "codex", "fă exportul", false, none, true).unfinished(), "nu a făcut nimic");
+            int worked = s.append(t, "codex", "user", 1, "error", "oprit de utilizator", "s1");
+            s.saveSteps(t, worked, List.of(new ChatEngine.Step("note", "Mă uit."), new ChatEngine.Step("run", "mvn test")));
+            assertTrue(LotReader.read(s, t, 99, "codex", "fă exportul", false, none, true).unfinished(), "a lucrat");
+            s.append(t, "codex", "user", 1, "error", "oprit de utilizator", "s1");
+            assertTrue(LotReader.read(s, t, 99, "codex", "fă exportul", false, none, true).unfinished(), "lucrul dinainte e tot acolo");
+            s.append(t, "codex", "user", 1, "ok", "gata", "s1");
+            assertFalse(LotReader.read(s, t, 99, "codex", "fă exportul", false, none, true).unfinished());
+        }
     }
 
     @Test

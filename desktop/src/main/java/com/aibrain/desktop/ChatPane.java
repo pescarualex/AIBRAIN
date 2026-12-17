@@ -52,7 +52,7 @@ import java.util.regex.Pattern;
 final class ChatPane extends BorderPane {
 
     private static final int INITIAL_HISTORY = 200;
-    private static final double WHEEL_FACTOR = 2.5;
+    static final double WHEEL_FACTOR = 2.5;
     /** How often the thread is checked for messages from elsewhere (phone, terminal). */
     private static final Duration LIVE_EVERY = Duration.millis(1500);
 

@@ -212,7 +212,8 @@ How it works:
   - Sessions renew themselves, for both agents: every call reads the whole session again (74% of the cost of 9,847
     measured Codex calls). When a session is over 100k tokens and the message starts another piece of work, the
     work goes on in a new one, which starts from the thread's journal. A green line above the answer says so, and
-    the journal opens under it. A question, a commit, a correction or work that stopped midway stays in its session,
+    the journal opens under it. A question, a commit, a correction or work that stopped midway stays in its session
+    (a turn stopped before it did anything does not count),
     and so does everything while the journal is behind.
   - AIBRAIN keeps that journal itself; the agents write nothing. After each turn a small model of the same provider
     (Haiku or Luna) reads only what is new and adds lines: open, how you want the work done, decided, found out, done.

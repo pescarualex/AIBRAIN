@@ -91,11 +91,19 @@ final class LotReader {
         }
     }
 
-    /** The agent's last turn was stopped or failed: its session holds work no answer tells about. */
+    /**
+     * The agent's last turn was stopped or failed midway: its session holds work no answer tells about.
+     * A turn that ended before it used a tool or changed a file left nothing there: the one before it counts.
+     */
     private static boolean cut(ChatStore store, long thread, int seq, String agent) throws Exception {
-        var last = store.rows("SELECT status FROM chat_messages WHERE thread_id=? AND seq<? AND author=? ORDER BY seq DESC LIMIT 1",
-            thread, seq, agent);
-        return !last.isEmpty() && !"ok".equals(last.get(0).get("status"));
+        for (var r : store.rows("SELECT seq, status FROM chat_messages WHERE thread_id=? AND seq<? AND author=? ORDER BY seq DESC LIMIT 20",
+                thread, seq, agent)) {
+            if ("ok".equals(r.get("status"))) return false;
+            int reply = ((Number) r.get("seq")).intValue();
+            if (store.steps(thread, reply - 1, reply).getOrDefault(reply, List.of()).stream().anyMatch(s -> !WORDS.contains(s.kind()))
+                || !store.rows("SELECT 1 FROM chat_changes WHERE thread_id=? AND seq=?", thread, reply).isEmpty()) return true;
+        }
+        return false;
     }
 
     /** The risk the user gave with /task replaces the one read, except a high one. */
@@ -199,6 +207,9 @@ final class LotReader {
             Files.deleteIfExists(empty);
         }
     }
+
+    /** Steps that are not work: what the agent said or thought, and the line of a new session. */
+    private static final Set<String> WORDS = Set.of("note", "think", ChatEngine.SESSION);
 
     private LotReader() {}
 }
