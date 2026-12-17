@@ -70,7 +70,7 @@ class RenewTest extends ChatEngineTestBase {
             assertTrue(resumes(calls.get(1)) && argv(calls.get(1)).contains(old), "predarea o scrie sesiunea veche");
             assertFalse(resumes(calls.get(2)), "lucrul pornește într-una nouă");
             String prompt = calls.get(2).path("stdin").asText();
-            assertTrue(prompt.contains("<handover>\n" + NOTE + "\n</handover>") && prompt.contains("fă parserul")
+            assertTrue(prompt.contains("It knew the thread up to #") && prompt.contains("<handover>\n" + NOTE + "\n</handover>") && prompt.contains("fă parserul")
                 && prompt.contains(Prompts.THRIFT_HINT) && !prompt.contains("The user started a new session"), prompt);
             assertNotEquals(old, session(e, agent));
             // Seen on every screen: the line, and the note under it.

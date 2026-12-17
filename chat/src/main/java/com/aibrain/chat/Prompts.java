@@ -48,6 +48,8 @@ final class Prompts {
         - what the user decided, asked for or refused, also earlier in this session
         - facts that were expensive to find: causes, traps, commands that work, the files and lines that matter
         - uncommitted changes, running processes, test data left behind
+        A read-only sandbox or a tool missing right now is only for this note: the new session has its usual permissions and tools,
+        so do not write about them.
         Give exact paths, names and ids. Leave out what the files or git history show by themselves. Say when you are not sure.
         """;
 
@@ -93,7 +95,8 @@ final class Prompts {
         if (reset && handover != null)
             b.append("AIBRAIN started a new session for you, because the earlier one had grown large; the thread and the work go on.")
              .append(handover.isEmpty() ? " The last exchanges and the project memory below tell you what has been worked on;"
-                 : " Below are the note it left you and the last exchanges;")
+                 : " Below are the note it left you and the last exchanges. It knew the thread up to #" + deliveredSeq
+                     + ": later messages are newer than the note, and what they say wins;")
              .append(" check in the files what you rely on.\n")
              .append(handover.isEmpty() ? "" : "<handover>\n" + handover + "\n</handover>\n");
         else if (reset)
