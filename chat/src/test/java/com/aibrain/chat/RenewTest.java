@@ -107,6 +107,21 @@ class RenewTest extends ChatEngineTestBase {
     }
 
     @Test
+    void afterAStoppedOrFailedTurnTheSessionStaysWhateverTheModelSays() throws Exception {
+        ChatEngine e = adaptive("renew-after-fail");
+        lot("STANDARD", true);
+        send(e, "@codex fă parserul");
+        knob("MOCK_FAIL_CODEX", "1");
+        send(e, "@codex continuă");
+        noKnobs();
+        lot("STANDARD", false);
+        send(e, "@codex scuze, continuă");
+        var calls = calls("codex");
+        assertEquals(3, calls.size());
+        assertTrue(resumes(calls.get(2)));
+    }
+
+    @Test
     void withoutANoteTheNewSessionStartsFromTheLastMessages() throws Exception {
         ChatEngine e = adaptive("renew-nonote");
         lot("STANDARD", false);

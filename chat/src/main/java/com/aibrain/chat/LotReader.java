@@ -54,9 +54,11 @@ final class LotReader {
          HIGH = can lose data, break security or affect systems outside the project
         A word such as "securitate" in a name does not make the work critical: judge what will be done.
         unfinished: would a colleague who only reads a one-page handover be missing something?
-         true = the last turn stopped inside one piece of work (a half-made change, a failing test, a question or a choice put
-          to the user) and the message goes on with exactly that, answers it or corrects it
-         false = the last piece is finished and the next one is another bug, task, batch or topic, even if the user says "continuă"
+         true = the message is about what the last turn did or said: it objects to it, reports that it does not work or is
+          incomplete, asks to change it, or answers a question or a choice the last answer put to the user ("da", "pornește", "fă
+          punctul 1"); or the last turn stopped inside one piece of work and the message goes on with exactly that
+         false = the last piece is finished and accepted and the next one is another bug, task, batch or topic, even if the user
+          says "continuă" or approves the finished piece first
         why: the next piece of work in at most 6 Romanian words.
 
         Answer with one JSON object only: {"kind":"...","risk":"...","unfinished":true|false,"why":"..."}
@@ -80,13 +82,20 @@ final class LotReader {
             JsonNode n = answer(call(agent, thread, PROMPT + "\n" + context(store, thread, seq, message, task)));
             return new Router.Lot(Router.Kind.valueOf(n.path("kind").asText()),
                 declared(Router.Risk.valueOf(n.path("risk").asText()), declared), clean(n.path("why").asText("")), null, true,
-                n.path("unfinished").asBoolean(true));
+                cut(store, thread, seq, agent) || n.path("unfinished").asBoolean(true));
         } catch (Stopped s) {
             throw s;
         } catch (Exception e) {
             System.err.println("aibrain-chat: routerul nu a putut citi mesajul: " + e.getMessage());
             return new Router.Lot(Router.Kind.STANDARD, Router.Risk.UNKNOWN, null, null, false, true);
         }
+    }
+
+    /** The agent's last turn was stopped or failed: its session holds work no answer tells about. */
+    private static boolean cut(ChatStore store, long thread, int seq, String agent) throws Exception {
+        var last = store.rows("SELECT status FROM chat_messages WHERE thread_id=? AND seq<? AND author=? ORDER BY seq DESC LIMIT 1",
+            thread, seq, agent);
+        return !last.isEmpty() && !"ok".equals(last.get(0).get("status"));
     }
 
     /** The risk the user gave with /task replaces the one read, except a high one. */
