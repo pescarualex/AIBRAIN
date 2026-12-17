@@ -25,7 +25,7 @@ final class TurnChanges {
         this.files = files;
     }
 
-    /** A finished turn's changes and its diff, to save with the answer. */
+    /** A finished turn's changes and its diff, to save with the answer; the diff is null when it is too big to keep. */
     record Turn(ChatEngine.Changes changes, byte[] diff) {}
 
     /**
@@ -45,7 +45,13 @@ final class TurnChanges {
         if (after.tree().equals(before.tree()) && big.isEmpty()) return null;
         try {
             TurnGit.Stat st = TurnGit.stat(workdir, before.tree(), after.tree(), out);
-            byte[] diff = TurnGit.diffBytes(workdir, before.tree(), after.tree(), out);
+            byte[] diff = null;
+            if (TurnFiles.maxDiff == TurnFiles.FAIL) throw new OutOfMemoryError("test");
+            try {
+                diff = TurnGit.diffBytes(workdir, before.tree(), after.tree(), out, TurnFiles.maxDiff);
+            } catch (TurnGit.TooBig e) {
+                // The numbers are kept; the diff is read from git when asked for, while its objects last.
+            }
             if (st.files() == 0 && big.isEmpty()) return null;
             return new Turn(new ChatEngine.Changes(before.tree(), after.tree(), st.files(), st.added(), st.removed(), overlap, false,
                 null, List.copyOf(big)), diff);

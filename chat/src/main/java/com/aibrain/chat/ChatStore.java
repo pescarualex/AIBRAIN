@@ -140,7 +140,8 @@ final class ChatStore implements AutoCloseable {
             for (String s : SCHEMA) st.execute(s);
             threadTopics(c);
             threadWorktrees(c);
-            turnFeedback(c);
+            addColumn(c, "chat_turn_metrics", "feedback");   // v12: the user's next message on a turn: good, bad or NULL
+            addColumn(c, "chat_running", "answer");          // v12: the agent's answer, while the turn is still being stored
             st.execute("CREATE INDEX IF NOT EXISTS idx_chat_messages_thread ON chat_messages(thread_id, seq)");
             // meta is a core table; record the chat schema version without touching other keys.
             st.execute("INSERT INTO meta(key,value) VALUES('chat_schema_version','" + SCHEMA_VERSION + "') "
@@ -177,13 +178,12 @@ final class ChatStore implements AutoCloseable {
         }
     }
 
-    /** v12: what the user's next message said of a turn: good, bad or NULL (nothing). */
-    private static void turnFeedback(Connection c) throws SQLException {
+    private static void addColumn(Connection c, String table, String column) throws SQLException {
         try (Statement st = c.createStatement()) {
-            try (ResultSet r = st.executeQuery("PRAGMA table_info(chat_turn_metrics)")) {
-                while (r.next()) if ("feedback".equals(r.getString("name"))) return;
+            try (ResultSet r = st.executeQuery("PRAGMA table_info(" + table + ")")) {
+                while (r.next()) if (column.equals(r.getString("name"))) return;
             }
-            st.execute("ALTER TABLE chat_turn_metrics ADD COLUMN feedback TEXT");
+            st.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " TEXT");
         } catch (SQLException e) {
             // another process added it in between
             if (!String.valueOf(e.getMessage()).contains("duplicate column")) throw e;
@@ -801,6 +801,18 @@ final class ChatStore implements AutoCloseable {
                 return r.next() && r.getInt(1) != 0;
             }
         }
+    }
+
+    /** The agent answered: kept here until the answer is in the thread, so nothing in between can lose it. */
+    synchronized void saveAnswer(long thread, String agent, String owner, String session, String answer) throws SQLException {
+        run("UPDATE chat_running SET session_id=COALESCE(?,session_id), answer=?, updated_at=? WHERE thread_id=? AND agent=? AND owner=?",
+            session, answer, now(), thread, agent, owner);
+    }
+
+    /** The answer kept with {@link #saveAnswer}, or null. */
+    synchronized String savedAnswer(long thread, String agent, String owner) throws SQLException {
+        var r = rows("SELECT answer FROM chat_running WHERE thread_id=? AND agent=? AND owner=?", thread, agent, owner);
+        return r.isEmpty() ? null : (String) r.get(0).get("answer");
     }
 
     /** The turn ended (its answer is stored): forget it. Returns whether the row was there. */

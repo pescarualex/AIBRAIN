@@ -116,6 +116,60 @@ class ChatEngineResilienceTest extends ChatEngineTestBase {
         assertEquals(sid, e.status().get(0).sessionId());
     }
 
+    /** Message #368 of DevTrack: the turn deleted a 15 GB cache, its diff did not fit in an array and the answer was lost. */
+    @Test
+    void aDiffTooBigToKeepDoesNotLoseTheAnswer() throws Exception {
+        ChatEngine e = open(project("DiffMare"));
+        knob("MOCK_EDIT_CODEX", "src/nou.txt");
+        int was = TurnFiles.maxDiff;
+        TurnFiles.maxDiff = 20;
+        try {
+            ChatEngine.Entry r = send(e, "@codex curăță").reply("codex");
+            assertTrue(r.ok(), r.text());
+            assertEquals("codex răspunde la: curăță", e.entry(r.seq()).text());
+            assertEquals(1, r.changes().files());
+            assertEquals(null, r.changes().file(), "diff-ul nu se păstrează");
+            assertTrue(e.diff(r.seq()).contains("nou.txt"), "dar se citește din git");
+        } finally {
+            TurnFiles.maxDiff = was;
+        }
+    }
+
+    @Test
+    void anErrorAfterTheAgentAnsweredKeepsItsAnswer() throws Exception {
+        ChatEngine e = open(project("EroareDupă"));
+        knob("MOCK_EDIT_CODEX", "src/nou.txt");
+        int was = TurnFiles.maxDiff;
+        TurnFiles.maxDiff = TurnFiles.FAIL;        // an Error where the answer was lost
+        try {
+            ChatEngine.Entry r = send(e, "@codex lucrează").reply("codex");
+            assertTrue(r.ok(), r.text());
+            assertEquals("codex răspunde la: lucrează", e.entry(r.seq()).text());
+            assertEquals(ChatEngine.RECOVERED, e.entry(r.seq()).note());
+        } finally {
+            TurnFiles.maxDiff = was;
+        }
+        assertEquals(List.of(), e.working());
+        noKnobs();
+        assertTrue(send(e, "@codex continuă").reply("codex").ok());
+        assertTrue(calls("codex").get(1).path("argv").toString().contains("resume"), "aceeași sesiune");
+    }
+
+    @Test
+    void anAnswerGivenBeforeTheProcessDiedIsRecovered() throws Exception {
+        ChatEngine e = open(project("RăspunsPăstrat"));
+        try (ChatStore s = new ChatStore(ChatBridge.open())) {
+            int q = s.append(e.threadId(), "user", "codex", null, "ok", "organizează", null);
+            s.startRunning(e.threadId(), "codex", q, "999999999@1");
+            s.saveAnswer(e.threadId(), "codex", "999999999@1", "sid-1", "Am organizat proiectul.");
+        }
+        e.working();
+        ChatEngine.Entry r = last(e);
+        assertTrue(r.ok());
+        assertEquals("Am organizat proiectul.", r.text());
+        assertEquals(ChatEngine.RECOVERED, r.note());
+    }
+
     @Test
     void aTurnOfAnotherLivingProcessCountsAsWorkingAndGetsTheStop() throws Exception {
         ChatEngine e = open(project("Altundeva"));

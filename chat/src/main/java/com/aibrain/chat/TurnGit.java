@@ -167,9 +167,17 @@ final class TurnGit {
         return new Stat(files, added, removed);
     }
 
-    /** The turn's diff as bytes, binary files included: what is saved, shown and undone. */
-    static byte[] diffBytes(Path root, String before, String after, Collection<String> exclude) throws Exception {
-        Raw d = raw(root, objects(root), null,
+    /** A git command wrote more than its caller can hold. */
+    static final class TooBig extends IllegalStateException {
+        TooBig(long max) { super("peste " + max / 1_000_000 + " MB"); }
+    }
+
+    /**
+     * The turn's diff as bytes, binary files included: what is saved, shown and undone. {@link TooBig}
+     * above {@code max}: a turn that deletes a build cache has a diff of gigabytes, more than an array holds.
+     */
+    static byte[] diffBytes(Path root, String before, String after, Collection<String> exclude, int max) throws Exception {
+        Raw d = raw(root, objects(root), null, max,
             without(new String[]{"diff", "--binary", "--no-color", "--no-ext-diff", "--no-renames", before, after}, exclude)
                 .toArray(String[]::new));
         if (d.exit() != 0) throw new IllegalStateException(d.err().strip());
@@ -217,7 +225,14 @@ final class TurnGit {
         return new Out(r.exit(), r.exit() == 0 ? o : r.err() + o);
     }
 
+    /** What any other git command may write (a list of files, a message). */
+    private static final int MAX_OUT = 500_000_000;
+
     static Raw raw(Path root, Map<String, String> env, byte[] stdin, String... args) throws Exception {
+        return raw(root, env, stdin, MAX_OUT, args);
+    }
+
+    private static Raw raw(Path root, Map<String, String> env, byte[] stdin, int max, String... args) throws Exception {
         List<String> cmd = new ArrayList<>();
         cmd.add("git");
         cmd.add("-c");
@@ -242,7 +257,13 @@ final class TurnGit {
         errReader.setDaemon(true);
         errReader.start();
         byte[] out;
-        try (InputStream in = p.getInputStream()) { out = in.readAllBytes(); }
+        try (InputStream in = p.getInputStream()) {
+            out = in.readNBytes(max);
+            if (out.length == max && in.read() >= 0) {
+                p.destroyForcibly();
+                throw new TooBig(max);
+            }
+        }
         if (!p.waitFor(120, TimeUnit.SECONDS)) {
             p.destroyForcibly();
             return new Raw(-1, new byte[0], "git nu a răspuns în 120 s");

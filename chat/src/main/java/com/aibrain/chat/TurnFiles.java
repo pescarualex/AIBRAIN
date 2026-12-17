@@ -21,7 +21,13 @@ final class TurnFiles {
     static final Duration KEEP = Duration.ofDays(90);
 
     /** A saved diff bigger than this is not kept (shown and undone from git while its objects last). */
-    static final int MAX_DIFF = 20_000_000;
+    static volatile int maxDiff = 20_000_000;   // changed only by tests
+
+    /** For tests: measuring a turn ends with an Error, as running out of memory does. */
+    static final int FAIL = -1;
+
+    /** The biggest diff read back from git, to show or undo a turn. */
+    private static final int MAX_READ = 200_000_000;
 
     private static final AtomicBoolean CLEANED = new AtomicBoolean();
 
@@ -80,11 +86,11 @@ final class TurnFiles {
         return ch.with(Files.exists(d) ? d.toString() : null, big);
     }
 
-    /** Save answer #seq's diff and its big files; a diff above {@link #MAX_DIFF} is not kept. */
+    /** Save answer #seq's diff and its big files; a diff above {@link #maxDiff} (null) is not kept. */
     void save(int seq, ChatEngine.Changes ch, byte[] diff) throws Exception {
         Files.createDirectories(dir);
         // Never keep an older file under this name (a database made anew reuses thread ids).
-        if (diff.length <= MAX_DIFF) Files.write(diff(seq), diff);
+        if (diff != null) Files.write(diff(seq), diff);
         else Files.deleteIfExists(diff(seq));
         if (!ch.big().isEmpty()) Files.writeString(big(seq), String.join("\n", ch.big()) + "\n");
         else Files.deleteIfExists(big(seq));
@@ -94,7 +100,9 @@ final class TurnFiles {
     byte[] read(int seq, ChatEngine.Changes ch, Path workdir) throws Exception {
         if (ch.file() != null) return Files.readAllBytes(Path.of(ch.file()));
         try {
-            return TurnGit.diffBytes(workdir, ch.before(), ch.after(), null);
+            return TurnGit.diffBytes(workdir, ch.before(), ch.after(), null, MAX_READ);
+        } catch (TurnGit.TooBig e) {
+            throw new IllegalStateException("diff-ul turului #" + seq + " e prea mare (" + e.getMessage() + "): nu poate fi arătat sau anulat de aici");
         } catch (IllegalStateException e) {
             throw new IllegalStateException("diff-ul turului #" + seq + " nu mai există (păstrat " + KEEP.toDays() + " de zile)");
         }

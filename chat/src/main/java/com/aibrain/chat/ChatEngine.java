@@ -71,7 +71,7 @@ public final class ChatEngine implements AutoCloseable {
     static final java.time.Duration KEEP_DIFFS = TurnFiles.KEEP;
 
     /** A saved diff bigger than this is not kept (shown and undone from git while its objects last). */
-    static final int MAX_SAVED_DIFF = TurnFiles.MAX_DIFF;
+    static final int MAX_SAVED_DIFF = TurnFiles.maxDiff;
 
     /** An agent working on #seq right now, with the steps so far. */
     public record Live(String agent, int seq, long elapsedMs, List<Step> steps) {}
@@ -408,6 +408,9 @@ public final class ChatEngine implements AutoCloseable {
 
     // ---- turns cut short: the process that ran them is gone (see TurnProgress) ----
 
+    /** The heading of an answer whose turn failed after the agent had finished. */
+    static final String RECOVERED = "răspuns recuperat; modificările turului nu au fost măsurate";
+
     /** What a turn cut short answers, before its steps. */
     static final String INTERRUPTED = "Întrerupt: procesul AIBRAIN care rula tura s-a oprit (ultimul semn de viață la %s),"
         + " înainte ca agentul să răspundă. Pașii de mai jos sunt cei făcuți până atunci.%s";
@@ -431,8 +434,11 @@ public final class ChatEngine implements AutoCloseable {
                     : " Sesiunea agentului e păstrată: scrie-i să continue și reia de unde a rămas.");
                 Integer reply = store.atomically(() -> {
                     // Only one process takes it: the row goes in the same transaction as the answer.
+                    String answer = store.savedAnswer(r.thread(), r.agent(), r.owner());
                     if (!store.endRunning(r.thread(), r.agent(), r.owner())) return null;
-                    int s = store.append(r.thread(), r.agent(), "user", r.seq(), "error", text, r.sessionId());
+                    int s = store.append(r.thread(), r.agent(), "user", r.seq(), answer == null ? "error" : "ok",
+                        answer == null ? text : answer, r.sessionId());
+                    if (answer != null) store.saveNote(r.thread(), s, RECOVERED);
                     store.saveSteps(r.thread(), s, r.steps());
                     // The session got message #seq (its prompt held the history before it): continue it.
                     if (r.sessionId() != null) store.saveState(r.thread(), r.agent(), r.sessionId(), r.seq());
@@ -666,16 +672,23 @@ public final class ChatEngine implements AutoCloseable {
                 TurnRun mine = runs.get(name);
                 Prompts.Built prompt = router != null && !router.flags().isEmpty() ? Prompts.routed(built) : built;
                 tasks.add(() -> {
-                    Entry reply = runAgent(agent, seq, asked, recipients, state, prompt, route.plan(), router);
+                    Entry reply;
+                    try {
+                        reply = runAgent(agent, seq, asked, recipients, state, prompt, route.plan(), router);
+                    } catch (Throwable t) {
+                        // Errors too (out of memory): a message never stays without an answer.
+                        reply = unstored(name, seq, t);
+                    }
+                    Entry done = reply;
                     // Counted as running before the agent is free: "nobody works" comes with the check's line.
-                    Runnable check = reply.changes() != null && reply.seq() > 0 ? checks.after(reply.seq(), router != null && !router.flags().isEmpty()) : null;
+                    Runnable check = done.changes() != null && done.seq() > 0 ? checks.after(done.seq(), router != null && !router.flags().isEmpty()) : null;
                     // Shown first, then free: a message to this agent sent right after its answer is accepted.
                     try {
-                        listener.reply(reply);
+                        listener.reply(done);
                     } finally {
                         Agenda.release(thread, name, mine);
                     }
-                    finished(reply);
+                    finished(done);
                     if (check != null) ThreadChecks.start(check);
                 });
             }
@@ -708,6 +721,32 @@ public final class ChatEngine implements AutoCloseable {
             Entry e = new Entry(reply, name, "user", seq, false, why, null);
             listener.reply(e);
             finished(e);
+        }
+    }
+
+    /** The turn broke before its answer was stored: the answer the agent had given, else what went wrong. */
+    private Entry unstored(String name, int seq, Throwable why) {
+        System.err.println("aibrain-chat: turul #" + seq + " (" + name + ") s-a oprit neașteptat: " + why);
+        try {
+            return store.atomically(() -> {
+                String answer = store.savedAnswer(thread, name, TurnProgress.ME);
+                String session = null;
+                List<Step> steps = List.of();
+                for (ChatStore.Running r : store.running(thread))
+                    if (r.agent().equals(name) && r.owner().equals(TurnProgress.ME)) {
+                        session = r.sessionId();
+                        steps = r.steps();
+                    }
+                store.endRunning(thread, name, TurnProgress.ME);
+                String text = answer != null ? answer : "eroare în AIBRAIN, nu în agent: " + why + ". Scrie-i să continue.";
+                int reply = store.append(thread, name, "user", seq, answer != null ? "ok" : "error", text, session);
+                saveSteps(reply, steps);
+                if (answer != null) store.saveNote(thread, reply, RECOVERED);
+                if (session != null) store.saveState(thread, name, session, seq);
+                return new Entry(reply, name, "user", seq, answer != null, text, answer != null ? RECOVERED : null, steps, null);
+            });
+        } catch (Throwable t) {
+            return new Entry(0, name, "user", seq, false, "nu am putut salva răspunsul: " + t, null);
         }
     }
 
@@ -760,7 +799,7 @@ public final class ChatEngine implements AutoCloseable {
                 if (router != null && !router.flags().isEmpty()) again = Prompts.routed(again);
                 r = agent.run(null, again.text(), workdir, onSession, onStep, plan);
             }
-        } catch (Exception e) {
+        } catch (Exception | OutOfMemoryError e) {
             r = new Result(false, null, null, String.valueOf(e.getMessage()), false);
         } finally {
             Agents.OWNER.remove();
@@ -768,6 +807,13 @@ public final class ChatEngine implements AutoCloseable {
         }
         long took = (System.nanoTime() - began) / 1_000_000;
         List<Step> done = steps.finished(r.ok() ? r.text() : null);
+        if (r.ok()) {
+            try {
+                store.saveAnswer(thread, name, TurnProgress.ME, r.sessionId(), r.text());
+            } catch (Exception e) {
+                System.err.println("aibrain-chat: răspunsul nu a fost păstrat înainte de măsurare: " + e.getMessage());
+            }
+        }
         TurnChanges.Turn turn = changes.measure(before, steps.overlap);
         Changes changes = turn == null ? null : turn.changes();
         // Recorded after the answer is stored, so measuring never delays it.
