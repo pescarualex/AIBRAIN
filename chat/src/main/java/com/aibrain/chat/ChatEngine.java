@@ -638,14 +638,21 @@ public final class ChatEngine implements AutoCloseable {
             refuse(recipients, seq, spent, listener);
             return;
         }
-        // What the router decided per agent; empty when it is off.
-        Map<String, RouterShadow.Routed> routed =
-            RouterShadow.route(store, project, thread, workdir, seq, text, route.plan(), recipients);
-        String asked = route.plan() ? PLAN_NOTE + text : text;
         for (String name : recipients) {
             TurnRun r = Agenda.run(thread, name);
             if (r != null) r.seq = seq;
         }
+        // Before the router: reading the message may take it a few seconds.
+        listener.sent(new Entry(seq, "user", String.join(",", recipients), null, true, text, route.plan() ? PLAN : null));
+        // What the router decided per agent; empty when it is off.
+        Map<String, RouterShadow.Routed> routed;
+        try {
+            routed = RouterShadow.route(store, project, thread, workdir, seq, text, route.plan(), recipients);
+        } catch (LotReader.Stopped stopped) {
+            refuse(recipients, seq, stopped.getMessage(), listener);
+            return;
+        }
+        String asked = route.plan() ? PLAN_NOTE + text : text;
         List<Runnable> tasks = new ArrayList<>();
         Exception failed = null;
         try {
@@ -661,7 +668,7 @@ public final class ChatEngine implements AutoCloseable {
                 tasks.add(() -> {
                     Entry reply = runAgent(agent, seq, asked, recipients, state, prompt, route.plan(), router);
                     // Counted as running before the agent is free: "nobody works" comes with the check's line.
-                    Runnable check = reply.changes() != null && reply.seq() > 0 ? checks.after(reply.seq()) : null;
+                    Runnable check = reply.changes() != null && reply.seq() > 0 ? checks.after(reply.seq(), router != null && !router.flags().isEmpty()) : null;
                     // Shown first, then free: a message to this agent sent right after its answer is accepted.
                     try {
                         listener.reply(reply);
@@ -675,7 +682,6 @@ public final class ChatEngine implements AutoCloseable {
         } catch (Exception e) {
             failed = e;
         }
-        listener.sent(new Entry(seq, "user", String.join(",", recipients), null, true, text, route.plan() ? PLAN : null));
         if (failed != null) {
             // The message is stored: answer it with a failure per agent, so the thread never has a silent gap.
             refuse(recipients, seq, "nu am putut pregăti mesajul pentru agent: " + failed.getMessage(), listener);
@@ -875,7 +881,7 @@ public final class ChatEngine implements AutoCloseable {
      */
     public Entry command(String input) throws Exception {
         if (!Telemetry.isCommand(input.strip())) return checks.command(input);
-        String text = Telemetry.command(store, project, thread, input.strip());
+        String text = Telemetry.command(store, project, thread, workdir, input.strip());
         int seq = store.append(thread, ChatStore.SYSTEM, SETTING, null, "ok", text, null);
         return new Entry(seq, ChatStore.SYSTEM, SETTING, null, true, text, null);
     }

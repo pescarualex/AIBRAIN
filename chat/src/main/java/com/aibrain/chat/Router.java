@@ -18,9 +18,9 @@ import java.util.regex.Pattern;
  */
 final class Router {
 
-    static final String POLICY = "poc1-2026-12-14";
+    static final String POLICY = "lot1-2026-12-17";
 
-    enum Kind { SUMMARY, EXPLORE, SMALL_CHANGE, STANDARD, COMPLEX_DEBUG, ARCHITECTURE, TEST_GEN, REVIEW, CRITICAL }
+    enum Kind { SUMMARY, EXPLORE, GIT, SMALL_CHANGE, STANDARD, COMPLEX_DEBUG, ARCHITECTURE, TEST_GEN, REVIEW, CRITICAL }
 
     /** UNKNOWN is not LOW: only LOW opens the cheap routes. */
     enum Risk { LOW, MEDIUM, HIGH, UNKNOWN }
@@ -88,6 +88,7 @@ final class Router {
             return switch (kind) {
                 case SUMMARY -> List.of(LOCAL, s("haiku", "low"), s("sonnet", "medium"));
                 case EXPLORE -> List.of(s("haiku", "low"), s("sonnet", "medium"));
+                case GIT -> List.of(s("sonnet", "medium"));
                 case SMALL_CHANGE -> List.of(s("haiku", "medium"), s("sonnet", "medium"));
                 case STANDARD -> List.of(s("sonnet", "medium"), s("sonnet", "high"), s("opus", "medium"));
                 case TEST_GEN, REVIEW -> List.of(s("sonnet", "medium"), s("opus", "medium"));
@@ -100,7 +101,7 @@ final class Router {
             case SUMMARY -> List.of(LOCAL, s("gpt-6.1-terra", "low"), s("gpt-6.1-terra", "medium"));
             case EXPLORE -> List.of(s("gpt-6.1-terra", "low"), s("gpt-6.1-terra", "medium"));
             case SMALL_CHANGE -> List.of(s("gpt-6-luna", "medium"), s("gpt-6.1-terra", "medium"));
-            case STANDARD, TEST_GEN, REVIEW -> List.of(s("gpt-6.1-terra", "medium"), s("gpt-6.2-sol", "medium"));
+            case GIT, STANDARD, TEST_GEN, REVIEW -> List.of(s("gpt-6.1-terra", "medium"), s("gpt-6.2-sol", "medium"));
             case COMPLEX_DEBUG -> List.of(s("gpt-6.2-sol", "medium"), s("gpt-6.2-astra", "medium"));
             case ARCHITECTURE -> List.of(s("gpt-6.2-astra", "medium"), s("gpt-6.2-astra", "high"));
             case CRITICAL -> List.of(s("gpt-6.2-astra", "high"), s("gpt-6.2-astra", "xhigh"));
@@ -179,49 +180,106 @@ final class Router {
         return new Next(-1, "limita de încercări atinsă: task nerezolvat");
     }
 
-    // ---- one route per session ----
+    // ---- the route of a lot ----
 
-    /** The route a CLI session keeps: the task it was chosen for, the chain step, the changes made to it. */
-    record Session(String task, Decision decision, int step, int escalations, int riskRaises, boolean adaptive, int ran) {
-        Session(String task, Decision decision, int step, int escalations, int riskRaises) {
-            this(task, decision, step, escalations, riskRaises, false, 0);
-        }
+    /**
+     * The piece of work a message asks for (see {@link LotReader}). {@code asked}: the model the user
+     * named for it, or null. {@code read}: a model read it with its context; the word rules otherwise.
+     */
+    record Lot(Kind kind, Risk risk, String why, Step asked, boolean read) {}
 
+    /** An agent's current route: the lot's decision, the step in use, and whether the last turn ran on it. */
+    record Session(String task, Decision decision, int step, int escalations, boolean adaptive, int ran) {
         /** {@code on}: this turn runs on the router's model, at {@code step}. */
         Session running(boolean on) {
-            return new Session(task, decision, step, escalations, riskRaises, on, on ? step : ran);
+            return new Session(task, decision, step, escalations, on, on ? step : 0);
         }
     }
 
-    private static boolean readOnly(Kind kind) {
+    private static final List<String> EFFORTS = List.of("low", "medium", "high", "xhigh", "max", "ultra");
+    private static final List<List<String>> TIERS = List.of(List.of("haiku", "luna"), List.of("sonnet", "terra"),
+        List.of("opus", "sol"), List.of("fable", "astra"));
+
+    /** How much a step costs against others of its provider; -1 for a model we do not know. */
+    static int rank(Step s) {
+        for (int i = 0; i < TIERS.size(); i++)
+            if (TIERS.get(i).stream().anyMatch(s.model()::contains))
+                return i * 10 + Math.max(0, EFFORTS.indexOf(s.effort().isEmpty() ? "medium" : s.effort()));
+        return -1;
+    }
+
+    static boolean readOnly(Kind kind) {
         return kind == Kind.SUMMARY || kind == Kind.EXPLORE;
     }
 
+    private static final String ASKED = "cerut de tine";
+
     /**
-     * The step adaptive execution may run for this session, or null: low risk only, no approval
-     * needed, and work that can change files only when the project has a check.
+     * The step this turn may run on, or null for the user's own model. The router only goes down: a
+     * dearer model needs the user to name it. Work that changes files goes down only when the project
+     * has a check to catch a bad result; what fails quietly (audits, unclear bugs) does not go down.
      */
-    static Step applicable(Session s, Catalog catalog, boolean hasCheck) {
+    static Step applicable(Session s, Catalog catalog, Step own, boolean hasCheck) {
         Decision d = s.decision();
-        if (d.action() != Action.ROUTE || d.risk() != Risk.LOW || d.needsApproval()) return null;
-        if (!readOnly(d.kind()) && !hasCheck) return null;
-        int i = s.step();
-        while (i > 0 && d.chain().get(i).needsApproval()) i--;
-        Step step = d.chain().get(i);
-        return step.needsApproval() || step.local() || !catalog.supports(step) ? null : step;
+        if (d.action() != Action.ROUTE) return null;
+        Step step = d.chain().get(s.step());
+        if (d.reason().equals(ASKED)) return catalog.supports(step) ? step : null;
+        if (d.risk() != Risk.LOW && d.risk() != Risk.MEDIUM) return null;
+        boolean allowed = switch (d.kind()) {
+            case SUMMARY, EXPLORE, GIT -> true;
+            case REVIEW -> d.risk() == Risk.LOW;
+            case SMALL_CHANGE, STANDARD, TEST_GEN -> hasCheck;
+            case COMPLEX_DEBUG, ARCHITECTURE, CRITICAL -> false;
+        };
+        if (!allowed || step.local() || step.needsApproval() || !catalog.supports(step)) return null;
+        return own != null && rank(step) >= 0 && rank(step) < rank(own) ? step : null;
+    }
+
+    /** The dearer model worth proposing for hard work, or null. Never run without the user naming it. */
+    static Step harder(Session s, Lot lot, Step own) {
+        Decision d = s.decision();
+        if (!lot.read() || own == null || rank(own) < 0 || d.action() != Action.ROUTE
+            || (lot.kind() != Kind.ARCHITECTURE && lot.kind() != Kind.CRITICAL)) return null;
+        return rank(d.start()) > rank(own) ? d.start() : null;
     }
 
     /** {@code transition}: why the route differs from before (null = unchanged). */
     record Turn(Session session, String transition) {}
 
-    static final String CACHE_NOTE = " (schimbarea modelului ar reconstrui prompt cache-ul)";
+    private static Session own(String provider, String task, Lot lot, String reason) {
+        return new Session(task, new Decision(provider, POLICY, lot.kind(), lot.risk(), Action.KEEP_MANUAL, List.of(),
+            List.of(), reason, false), 0, 0, false, 0);
+    }
 
-    private static final Pattern CONTINUATION = Pattern.compile(
-        "^(da|ok|okay|yes|continua|continue|fa-o|fa o|fa asta|fa$|mergi|go|proceed|aplica|implementeaza-o|sigur|perfect)\\b.*");
-
-    static boolean isContinuation(String message) {
-        String t = plain(message);
-        return t.length() < 60 && CONTINUATION.matcher(t).matches();
+    /**
+     * The route for a turn, decided for its lot: the risk of one lot does not stay with the next.
+     * A running session keeps its model for what costs less than rebuilding the prompt cache (a
+     * question, a commit) or does as well on it (a review between fixes). A failed check or an
+     * unhappy user moves the routed work one step up. {@code fresh}: no CLI session yet.
+     */
+    static Turn session(Session prev, String task, Lot lot, boolean fresh, boolean unhappy, Catalog catalog) {
+        boolean routed = prev != null && prev.adaptive(), asked = routed && prev.decision().reason().equals(ASKED);
+        if (lot.asked() != null)
+            return new Turn(new Session(task, new Decision(catalog.provider(), POLICY, lot.kind(), lot.risk(), Action.ROUTE,
+                List.of(lot.asked()), List.of(), ASKED, false), 0, 0, false, 0), ASKED);
+        if (routed && lot.risk() != Risk.HIGH) {
+            if (prev.step() > prev.ran()) return new Turn(prev, null);   // a failed check has moved it already
+            if (unhappy) {
+                Turn up = failure(prev, "rezultat nemulțumitor");
+                return up.transition() != null ? up
+                    : new Turn(own(catalog.provider(), task, lot, "rezultat nemulțumitor"), "rezultat nemulțumitor: modelul tău");
+            }
+        }
+        boolean light = readOnly(lot.kind()) || lot.kind() == Kind.GIT;
+        if (!fresh && lot.risk() != Risk.HIGH) {
+            if (light && !routed) return new Turn(own(catalog.provider(), task, lot, "rămâne pe modelul sesiunii"), null);
+            if (routed && (light && (readOnly(lot.kind()) || !readOnly(prev.decision().kind()))
+                    || lot.kind() == Kind.REVIEW && !asked && !readOnly(prev.decision().kind())))
+                return new Turn(prev, null);
+        }
+        Session next = new Session(task, decide(new Task(lot.kind(), lot.risk(), false, true, false), catalog), 0, 0, false, 0);
+        boolean same = prev != null && label(prev).equals(label(next));
+        return new Turn(next, prev == null ? "inițializare" : same ? null : "alt lot: " + label(prev) + " → " + label(next));
     }
 
     private static String label(Session s) {
@@ -230,55 +288,13 @@ final class Router {
         return step.model() + " " + step.effort();
     }
 
-    /**
-     * The route for a turn. It is chosen when the session starts (or the task changes) from the task's
-     * text and the explicit risk, and kept: a continuation inherits it. A running session changes only
-     * when a message shows high risk, once; it never gets cheaper. {@code fresh}: no CLI session yet.
-     */
-    static Turn session(Session prev, String task, String taskText, Risk taskRisk, String message, boolean plan,
-                        boolean fresh, Catalog catalog) {
-        Task said = classify(message, plan);
-        Risk now = taskRisk == Risk.HIGH ? Risk.HIGH : said.risk();   // the user's declared risk counts at once
-        boolean same = prev != null && java.util.Objects.equals(prev.task(), task);
-        if (same && (!fresh || isContinuation(message))) {
-            // A read-only route does not carry over to work, nor to a "da" that may confirm a proposal.
-            // Only a message that itself reads as a question stays on it: an unknown verb is not one.
-            if (readOnly(prev.decision().kind()) && now != Risk.HIGH && !readOnly(said.kind())) {
-                Decision d = decide(new Task(Kind.STANDARD, Risk.UNKNOWN, false, true, false), catalog);
-                Session work = new Session(task, d, 0, prev.escalations(), prev.riskRaises(), prev.adaptive(), 0);
-                return new Turn(work, "cerere de lucru pe o rută de citire: " + label(prev) + " → " + label(work) + CACHE_NOTE);
-            }
-            // A low risk the user declared and then changed or took back no longer holds.
-            if (now != Risk.HIGH && prev.decision().risk() == Risk.LOW
-                    && (taskRisk == Risk.MEDIUM || (!readOnly(prev.decision().kind()) && taskRisk != Risk.LOW))) {
-                Decision d = decide(new Task(Kind.STANDARD, taskRisk == null ? Risk.UNKNOWN : taskRisk, false, true, false), catalog);
-                Session plain = new Session(task, d, 0, prev.escalations(), prev.riskRaises(), prev.adaptive(), 0);
-                return new Turn(plain, "riscul task-ului s-a schimbat: " + label(prev) + " → " + label(plain) + CACHE_NOTE);
-            }
-            if (now != Risk.HIGH || prev.decision().risk() == Risk.HIGH || prev.riskRaises() > 0)
-                return new Turn(prev, null);
-            Decision d = decide(new Task(Kind.CRITICAL, Risk.HIGH, false, true, false), catalog);
-            Session raised = new Session(task, d, 0, prev.escalations(), prev.riskRaises() + 1, prev.adaptive(), 0);
-            return new Turn(raised, "risc ridicat într-un mesaj: " + label(prev) + " → " + label(raised) + CACHE_NOTE);
-        }
-        Task base = taskText == null ? said : classify(taskText, plan);
-        Risk risk = taskRisk != null ? taskRisk : base.risk();
-        if (base.risk() == Risk.HIGH || now == Risk.HIGH
-                || (same && task != null && prev.decision().risk() == Risk.HIGH)) risk = Risk.HIGH;
-        Kind kind = risk == Risk.HIGH ? Kind.CRITICAL : base.kind();
-        if (readOnly(kind) && !readOnly(said.kind())) kind = Kind.STANDARD;
-        Session next = new Session(task, decide(new Task(kind, risk, false, true, false), catalog), 0, 0, 0);
-        String why = prev == null ? "inițializare" : (same ? "sesiune nouă" : "alt task") + ": " + label(prev) + " → " + label(next);
-        return new Turn(next, why);
-    }
-
-    /** After a verified failed check: the step to recommend next, within the escalation limit. */
-    static Turn verifiedFailure(Session s) {
+    /** After a failed check (or an unhappy user): the next step, within the escalation limit. */
+    static Turn failure(Session s, String what) {
         if (s.decision().action() != Action.ROUTE) return new Turn(s, null);
         Next n = next(s.decision(), s.step(), MAX_SAME_MODEL_RETRIES, s.escalations(), Failure.IMPLEMENTATION, false);
         if (n.stop()) return new Turn(s, null);
-        Session up = new Session(s.task(), s.decision(), n.step(), s.escalations() + 1, s.riskRaises(), s.adaptive(), s.ran());
-        return new Turn(up, "verificare picată: " + n.reason() + " recomandată " + label(s) + " → " + label(up) + CACHE_NOTE);
+        Session up = new Session(s.task(), s.decision(), n.step(), s.escalations() + 1, s.adaptive(), s.ran());
+        return new Turn(up, what + ": " + n.reason() + " " + label(s) + " → " + label(up));
     }
 
     // ---- Virtual Lab ----
@@ -315,8 +331,44 @@ final class Router {
     private static final Pattern READ_WORDS = Pattern.compile(
         "^(?:ce |cum |de ce |unde |care |cat |explica|listeaza|arata|what |how |why |where |explain|list |show )");
 
+    private static final Pattern DESTRUCTIVE = words("rm -rf|reset --hard|force[- ]push|push --force|drop table"
+        + "|delete (?:database|table)|sterge\\w* (?:toata )?baza de date");
+
+    /** Cannot be taken back: high risk whatever else the message says. */
+    static boolean destructive(String message) {
+        return DESTRUCTIVE.matcher(plain(message)).find();
+    }
+
+    // "luna" and "sol" are also Romanian words: they count only after "modelul" or "gpt".
+    private static final Pattern NAMED = Pattern.compile("(?<!nu )(?<!fara )\\b(?:cu|pe|folosi\\w*|folosesti|foloseste|treci la)\\s+"
+        + "(?:(?:modelul\\s+)?(haiku|sonnet|opus|fable|terra|astra)|(?:modelul\\s+|gpt[-\\w.]*?)(luna|sol))\\b");
+
+    /** The model of this provider the user named for the work ("continuă cu astra"), or null. */
+    static Step named(String message, Catalog catalog) {
+        var m = NAMED.matcher(plain(message));
+        if (!m.find()) return null;
+        String name = m.group(1) != null ? m.group(1) : m.group(2);
+        for (Kind k : new Kind[]{Kind.CRITICAL, Kind.COMPLEX_DEBUG, Kind.STANDARD, Kind.SMALL_CHANGE, Kind.EXPLORE})
+            for (Step s : chain(catalog.provider(), k))
+                if (s.model().contains(name) && catalog.supports(s)) return s(s.model(), s.effort());
+        return null;
+    }
+
+    private static final Pattern PLEASED = Pattern.compile("^(?:(?:ok|da|deci|acum)[,. ]+)*(?:super|perfect|nice|good|bravo|excelent"
+        + "|foarte bine|bine lucrat|treaba buna|buna treaba|superb|genial|tare|merge perfect|arata bine)\\b.*", Pattern.DOTALL);
+    private static final Pattern UNHAPPY = Pattern.compile("\\b(?:nu merge|nu mai merge|nu functioneaza|nu e bine|nu este bine|nu e in regula"
+        + "|nu e ok|gresit|tot nu|nu ai (?:facut|rezolvat|reparat|terminat)|nu vad (?:rezultat|nimic|nici)|nu pot trece|a picat"
+        + "|ai stricat|s-a stricat|inca (?:apare|pica)|la fel ca inainte)\\b");
+
+    /** What the message says of the work before it: TRUE pleased, FALSE unhappy, null nothing. */
+    static Boolean verdict(String message) {
+        String t = plain(message);
+        if (UNHAPPY.matcher(t).find()) return false;
+        return PLEASED.matcher(t).matches() ? true : null;
+    }
+
     /** Lower case, without diacritics. */
-    private static String plain(String s) {
+    static String plain(String s) {
         return Normalizer.normalize(s.toLowerCase(Locale.ROOT), Normalizer.Form.NFD).replaceAll("\\p{M}", "").strip();
     }
 

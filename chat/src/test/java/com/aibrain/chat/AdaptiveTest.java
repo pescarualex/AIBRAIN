@@ -10,6 +10,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Adaptive execution through the engine, with the mock CLIs: what each call actually gets. */
@@ -22,70 +23,6 @@ class AdaptiveTest extends ChatEngineTestBase {
         return out;
     }
 
-    @Test
-    void theRouterNoteStaysWithTheAnswerForEveryScreen() throws Exception {
-        ChatEngine e = adaptive("audit-note");
-        Heard heard = send(e, "@claude Ce face README?");
-        int reply = heard.reply("claude").seq();
-        assertEquals("router: haiku low", e.entry(reply).note());          // read back, as web and desktop do
-        send(e, "@claude da");
-        assertEquals("router: sesiune nouă, pe modelul tău", e.after(reply).get(e.after(reply).size() - 1).note());
-    }
-
-    // ---- audit: leaving the router's model ----
-
-    @Test
-    void leavingTheRoutersModelStartsANewClaudeSessionAndResumesCodex() throws Exception {
-        ChatEngine e = adaptive("audit-leave");
-        send(e, "@both Ce face README?");
-        send(e, "@both da");                       // Claude would resume on haiku: a new session instead
-        assertFalse(argv("claude").contains("--resume"), argv("claude").toString());
-        assertFalse(argv("claude").contains("--model"));
-        assertTrue(argv("codex").contains("resume"));       // Codex takes the configured model again
-        send(e, "@claude continuă");                        // the user's own session is kept from now on
-        assertTrue(argv("claude").contains("--resume"));
-    }
-
-    @Test
-    void switchingTheRouterOffOrToShadowLeavesItsClaudeSession() throws Exception {
-        for (String mode : List.of("off", "shadow")) {
-            ChatEngine e = adaptive("audit-" + mode);
-            send(e, "@claude Ce face README?");
-            e.command("/router " + mode);
-            send(e, "@claude Unde e folosit?");
-            assertFalse(argv("claude").contains("--resume"), mode + " " + argv("claude"));
-            send(e, "@claude Și altceva?");
-            assertTrue(argv("claude").contains("--resume"), mode);
-        }
-    }
-
-    @Test
-    void riskRaisedOrWithdrawnWithTaskCountsAtOnce() throws Exception {
-        for (String change : List.of("/task TASK-99901 risc=high", "/task TASK-99901 risc=medium", "/task TASK-99901")) {
-            ChatEngine e = adaptive("audit-risk" + change.length());
-            e.command("/check true");
-            e.command("/task TASK-99901 risc=low implementeaza butonul");
-            send(e, "@codex implementează butonul");
-            assertTrue(argv("codex").contains("-m"), change);
-            e.command(change);
-            send(e, "@codex continuă");
-            assertFalse(argv("codex").contains("-m"), change + " " + argv("codex"));
-        }
-    }
-
-    @Test
-    void aReadOnlySessionKeepsItsCheapModelOnlyForReadOnlyMessages() throws Exception {
-        int i = 0;
-        for (String work : List.of("Mută funcția total în alt fișier", "Poți să pui un buton?", "Ce zici să redenumești fișierul?",
-                "rezolvă problema", "git reset --hard te rog")) {
-            ChatEngine e = adaptive("audit-work" + i++);
-            send(e, "@codex Ce face README?");
-            assertTrue(argv("codex").contains("-m"));
-            send(e, "@codex " + work);
-            assertFalse(argv("codex").contains("-m"), work);
-        }
-    }
-
     private String prompt(String agent) throws Exception {
         var mine = calls(agent);
         return mine.get(mine.size() - 1).path("stdin").asText();
@@ -96,84 +33,155 @@ class AdaptiveTest extends ChatEngineTestBase {
         return i < 0 ? null : args.get(i + 1);
     }
 
+    /** The model the last turn of this agent was started on; null = the user's own. */
+    private String model(String agent) throws Exception {
+        return after(argv(agent), agent.equals("codex") ? "-m" : "--model");
+    }
+
+    /** What the small model answers when the router asks it about the next messages. */
+    private static void lot(String kind, String risk, String why) throws Exception {
+        knob("MOCK_LOT", "{\"kind\":\"" + kind + "\",\"risk\":\"" + risk + "\",\"why\":\"" + why + "\"}");
+    }
+
     private ChatEngine adaptive(String name) throws Exception {
         ChatEngine e = open(project(name));
         e.command("/router adaptive");
         return e;
     }
 
+    private static final String TERRA = "gpt-6.1-terra";
+
+    // ---- nothing but the message from the user ----
+
     @Test
-    void thePreviewSaysWhatWouldRunAndChangesNothing() throws Exception {
-        ChatEngine e = open(project("adaptive-preview"));
-        String read = e.command("/router preview @claude Ce face README?").text();
-        assertTrue(read.contains("claude: haiku low") && !read.contains("codex:"), read);
-        String work = e.command("/router preview Repară funcția total").text();
-        assertTrue(work.contains("claude: modelul tău") && work.contains("codex: modelul tău"), work);
-        assertEquals("off", e.routerMode());
-        assertTrue(calls("claude").isEmpty());
-        send(e, "@claude Ce face README?");
-        assertTrue(e.command("/router preview @claude Ce face README?").text().contains("sesiunea în curs"));
+    void ordinaryWorkGoesDownByItselfAndRunsTheProjectsTests() throws Exception {
+        var dir = project("auto-work");
+        java.nio.file.Files.writeString(dir.resolve("gradlew"), "#!/bin/sh\nexit 0\n");
+        dir.resolve("gradlew").toFile().setExecutable(true);
+        ChatEngine e = open(dir);
+        e.command("/router adaptive");
+        lot("STANDARD", "MEDIUM", "reparații la editor");
+        knob("MOCK_EDIT_CODEX", "src/nou.txt");
+        Heard h = send(e, "@codex super! continua");
+        e.awaitChecks();
+        assertEquals(TERRA, model("codex"));
+        assertEquals("router: gpt-6.1-terra medium · reparații la editor", e.entry(h.reply("codex").seq()).note());
+        assertTrue(last(e).text().contains("✅ trece") && last(e).text().contains("./gradlew test"), last(e).text());
+        // Subagents and the user's MCP servers stay.
+        assertFalse(argv("codex").contains("--disable"), argv("codex").toString());
+        assertFalse(argv("codex").stream().anyMatch(a -> a.startsWith("mcp_servers.")), argv("codex").toString());
     }
 
     @Test
-    void aReadOnlySessionRunsCheapAndRestrictedUntilItAsksForWork() throws Exception {
-        ChatEngine e = adaptive("adaptive-read");
-        Heard first = send(e, "@both Ce face README?");
-        assertTrue(first.reply("claude").ok());
-        List<String> claude = argv("claude"), codex = argv("codex");
-        assertEquals("haiku", after(claude, "--model"));
-        assertEquals("low", after(claude, "--effort"));
-        assertTrue(claude.contains("--strict-mcp-config"));
-        assertEquals("gpt-6.1-terra", after(codex, "-m"));
-        assertTrue(codex.contains("mcp_servers.atlassian.enabled=false"), codex.toString());
-        assertTrue(codex.contains("multi_agent_v2"), codex.toString());
-        for (String agent : List.of("claude", "codex")) assertTrue(prompt(agent).contains(Prompts.ROUTED_HINT + "</aibrain-chat>"), agent);
-
-        send(e, "@both Unde e folosit?");                 // the same model, resumed
-        assertEquals("haiku", after(argv("claude"), "--model"));
-        assertEquals("gpt-6.1-terra", after(argv("codex"), "-m"));
-        send(e, "@both da");                              // may confirm a proposal: back to the user's model
-        assertFalse(argv("claude").contains("--model"));
-        assertFalse(argv("claude").contains("--strict-mcp-config"));
-        assertFalse(argv("codex").contains("-m"));
-        assertFalse(prompt("codex").contains(Prompts.ROUTED_HINT));       // the user's model: the prompt as before
-        send(e, "@both Ce mai e acolo?");                 // and it stays there for this session
-        assertFalse(argv("claude").contains("--model"));
+    void workStaysOnTheUsersModelWithoutTestsOrWithCheckOff() throws Exception {
+        ChatEngine e = adaptive("auto-notests");
+        lot("STANDARD", "LOW", "reparații");
+        send(e, "@codex continuă");
+        assertNull(model("codex"));
+        java.nio.file.Files.writeString(e.root().resolve("gradlew"), "#!/bin/sh\n");
+        e.command("/check off");
+        send(e, "@codex continuă");
+        assertNull(model("codex"));
     }
 
     @Test
-    void workNeedsLowRiskFromTheUserAndACheck() throws Exception {
-        ChatEngine e = adaptive("adaptive-work");
-        send(e, "@claude adaugă o linie");
-        assertFalse(argv("claude").contains("--model"), "risc necunoscut");
-        e.command("/task TASK-900 risc=low");
-        e.newSessions();
-        send(e, "@claude începe");
-        assertFalse(argv("claude").contains("--model"), "fără /check");
+    void theRiskOfOneLotDoesNotStayWithTheNext() throws Exception {
+        ChatEngine e = adaptive("auto-risk");
         e.command("/check true");
-        e.newSessions();
-        send(e, "@claude începe acum");
-        e.awaitChecks();
-        assertEquals("sonnet", after(argv("claude"), "--model"));
-        send(e, "@claude schimbă și parola");             // high risk: the user's model, never a cheap one
-        e.awaitChecks();
-        assertFalse(argv("claude").contains("--model"));
+        lot("CRITICAL", "HIGH", "schimbă autentificarea");
+        send(e, "@codex schimbă autentificarea");
+        assertNull(model("codex"));
+        lot("STANDARD", "MEDIUM", "reparații");
+        send(e, "@codex super, continuă cu bugurile");
+        assertEquals(TERRA, model("codex"));
     }
 
     @Test
-    void aFailedCheckEscalatesTheNextTurnOnlyOnce() throws Exception {
-        ChatEngine e = adaptive("adaptive-gate");
-        e.command("/task TASK-901 risc=low");
+    void aWordDoesNotMakeTheWorkCriticalButADestructiveCommandDoes() throws Exception {
+        ChatEngine e = adaptive("auto-words");
+        e.command("/check true");
+        lot("STANDARD", "MEDIUM", "repară suita");
+        send(e, "@codex vezi de ce a fost blocată suita de securitate și repar-o");
+        assertEquals(TERRA, model("codex"));
+        send(e, "@codex git reset --hard te rog");
+        assertNull(model("codex"));
+    }
+
+    @Test
+    void aRunningSessionKeepsItsModelForQuestionsCommitsAndReviews() throws Exception {
+        ChatEngine e = adaptive("auto-cache");
+        e.command("/check true");
+        lot("REVIEW", "MEDIUM", "caută buguri");
+        send(e, "@codex sapă peste tot");
+        assertNull(model("codex"), "un audit nou rămâne pe modelul tău");
+        lot("GIT", "LOW", "commit");
+        send(e, "@codex fă commit");
+        assertNull(model("codex"), "pentru un commit nu se reconstruiește cache-ul");
+        lot("STANDARD", "MEDIUM", "repară bugurile");
+        send(e, "@codex repară-le");
+        assertEquals(TERRA, model("codex"));
+        for (String[] light : new String[][]{{"GIT", "LOW"}, {"EXPLORE", "LOW"}, {"REVIEW", "MEDIUM"}}) {
+            lot(light[0], light[1], "x");
+            send(e, "@codex mai departe");
+            assertEquals(TERRA, model("codex"), light[0]);
+        }
+    }
+
+    @Test
+    void aRoutersQuestionModelIsNotKeptForWork() throws Exception {
+        ChatEngine e = adaptive("auto-read");
+        send(e, "@both Ce face README?");
+        assertTrue(calls("router").isEmpty(), "o întrebare clară nu cere alt apel");
+        assertEquals("haiku", model("claude"));
+        assertEquals("low", after(argv("claude"), "--effort"));
+        assertEquals(TERRA, model("codex"));
+        for (String agent : List.of("claude", "codex")) assertTrue(prompt(agent).contains(Prompts.ROUTED_HINT + "</aibrain-chat>"), agent);
+        lot("REVIEW", "MEDIUM", "audit");
+        send(e, "@codex fă un audit");
+        assertNull(model("codex"));
+        assertFalse(prompt("codex").contains(Prompts.ROUTED_HINT));
+        lot("COMPLEX_DEBUG", "MEDIUM", "eșec neclar");
+        send(e, "@claude vezi de ce pică");          // Claude resumes on its session's model: a new session
+        assertNull(model("claude"));
+        assertFalse(argv("claude").contains("--resume"));
+    }
+
+    // ---- what brings the work back up ----
+
+    @Test
+    void aFailedCheckMovesTheNextTurnUpOnceAndTheNextLotStartsAgain() throws Exception {
+        ChatEngine e = adaptive("auto-gate");
         e.command("/check false");
+        lot("STANDARD", "MEDIUM", "reparații");
+        knob("MOCK_EDIT_CODEX", "src/nou.txt");
+        send(e, "@codex continuă");
+        e.awaitChecks();
+        assertEquals(TERRA, model("codex"));
+        assertEquals(1, calls("codex").size(), "turul nu se reia singur");
+        int asked = calls("router").size();
+        noKnobs();
+        e.command("/check true");
+        send(e, "@codex continuă");
+        assertNull(model("codex"), "treapta următoare e modelul tău");
+        assertEquals(asked, calls("router").size(), "nu mai e nimic de citit");
+        lot("STANDARD", "MEDIUM", "alt lot");
+        send(e, "@codex super, continuă");
+        assertEquals(TERRA, model("codex"));
+    }
+
+    @Test
+    void claudeGoesUpInsideItsChainAndCountsTheEscalation() throws Exception {
+        ChatEngine e = adaptive("auto-gate-claude");
+        e.command("/check false");
+        lot("STANDARD", "LOW", "reparații");
         knob("MOCK_EDIT_CLAUDE", "src/nou.txt");
         send(e, "@claude începe");
         e.awaitChecks();
         assertEquals("medium", after(argv("claude"), "--effort"));
-        assertEquals(1, calls("claude").size(), "turul nu se reia singur");
         noKnobs();
         send(e, "@claude încă o dată");
         e.awaitChecks();
-        assertEquals("sonnet", after(argv("claude"), "--model"));
+        assertEquals("sonnet", model("claude"));
         assertEquals("high", after(argv("claude"), "--effort"));
         try (ChatStore s = new ChatStore(ChatBridge.open())) {
             var rows = s.rows("SELECT escalations FROM chat_turn_metrics WHERE project=? ORDER BY id", e.project());
@@ -182,29 +190,154 @@ class AdaptiveTest extends ChatEngineTestBase {
     }
 
     @Test
-    void shadowNeverChangesACallAndASessionIsNotSwitchedMidway() throws Exception {
-        ChatEngine e = open(project("adaptive-mid"));
-        e.command("/router shadow");
-        send(e, "@claude Ce face README?");
-        assertFalse(argv("claude").contains("--model"));
-        e.command("/router adaptive");
-        send(e, "@claude Unde e folosit?");
-        assertFalse(argv("claude").contains("--model"), "sesiunea a pornit pe modelul tău");
-        e.newSessions();
-        send(e, "@claude Ce face README?");
-        assertEquals("haiku", after(argv("claude"), "--model"));
-        e.command("/router off");
-        send(e, "@claude Unde e folosit?");
-        assertFalse(argv("claude").contains("--model"));
+    void anUnhappyAnswerMovesUpAndBothVerdictsAreRecorded() throws Exception {
+        ChatEngine e = adaptive("auto-verdict");
+        e.command("/check true");
+        lot("STANDARD", "MEDIUM", "reparații");
+        send(e, "@codex repară");
+        send(e, "@codex super! continuă");
+        assertEquals(TERRA, model("codex"));
+        send(e, "@codex tot nu merge butonul");
+        assertNull(model("codex"));
+        try (ChatStore s = new ChatStore(ChatBridge.open())) {
+            var rows = s.rows("SELECT feedback FROM chat_turn_metrics WHERE project=? ORDER BY id", e.project());
+            assertEquals("good", rows.get(0).get("feedback"));
+            assertEquals("bad", rows.get(1).get("feedback"));
+            assertNull(rows.get(2).get("feedback"));
+        }
+        String kpi = e.command("/kpi").text();
+        assertTrue(kpi.contains("Pe fel de lucru și model") && kpi.contains("standard · "), kpi);
+    }
+
+    // ---- a dearer model only when named ----
+
+    @Test
+    void hardWorkStaysOnTheUsersModelAndProposesTheDearerOne() throws Exception {
+        ChatEngine e = adaptive("auto-hard");
+        lot("ARCHITECTURE", "MEDIUM", "subsistem nou");
+        Heard h = send(e, "@codex construiește subsistemul");
+        assertNull(model("codex"));
+        String note = h.reply("codex").note();
+        assertTrue(note.startsWith("router: modelul tău · subsistem nou") && note.contains("„continuă cu astra”"), note);
+        send(e, "@codex continuă cu astra");
+        assertEquals("gpt-6.2-astra", model("codex"));
+        send(e, "@codex continuă");
+        assertNull(model("codex"), "modelul numit e doar pentru lotul acela");
+    }
+
+    // ---- when the reading fails, and Stop ----
+
+    @Test
+    void whenTheMessageCannotBeReadTheUsersModelStays() throws Exception {
+        ChatEngine e = adaptive("auto-unread");
+        e.command("/check true");
+        send(e, "@codex continuă");                       // MOCK_LOT missing: the call fails
+        assertNull(model("codex"));
+        knob("MOCK_LOT", "nu știu");
+        send(e, "@codex continuă");
+        assertNull(model("codex"));
+        knob("MOCK_LOT", "{\"kind\":\"ALTCEVA\",\"risk\":\"LOW\"}");
+        Heard h = send(e, "@codex continuă");
+        assertNull(model("codex"));
+        assertTrue(h.reply("codex").ok());
     }
 
     @Test
-    void aRunThatShowsAnotherServerIsStopped() throws Exception {
-        ChatEngine e = adaptive("adaptive-open");
-        knob("MOCK_INIT_MCP", "devtrack virtual-lab");
-        knob("MOCK_DELAY_CLAUDE", "5");
-        Heard h = send(e, "@claude Ce face README?");
-        assertFalse(h.reply("claude").ok());
-        assertTrue(h.reply("claude").text().contains("virtual-lab"), h.reply("claude").text());
+    void stopWhileTheMessageIsReadStartsNoTurn() throws Exception {
+        ChatEngine e = adaptive("auto-stop");
+        lot("STANDARD", "LOW", "x");
+        knob("MOCK_DELAY_ROUTER", "10");
+        Heard h = new Heard();
+        Thread t = sendLater(e, "@codex continuă", h);
+        waitFor(() -> !h.sent.isEmpty(), 5, "mesajul nu apare înainte de citire");
+        waitFor(() -> Agents.LIVE.size() > 0, 5, "citirea nu a pornit");
+        e.stop();
+        join(t);
+        assertFalse(h.reply("codex").ok());
+        assertTrue(h.reply("codex").text().contains("oprit de utilizator"), h.reply("codex").text());
+        assertTrue(calls("codex").isEmpty());
+    }
+
+    // ---- /task, the modes, the preview ----
+
+    @Test
+    void aRiskDeclaredWithTaskCountsAtOnce() throws Exception {
+        ChatEngine e = adaptive("auto-task");
+        e.command("/check true");
+        lot("STANDARD", "MEDIUM", "butonul");
+        e.command("/task TASK-99901 risc=high implementeaza butonul");
+        send(e, "@codex începe");
+        assertNull(model("codex"));
+        e.command("/task TASK-99901");
+        send(e, "@codex începe");
+        assertEquals(TERRA, model("codex"));
+    }
+
+    @Test
+    void theRouterNoteStaysWithTheAnswerForEveryScreen() throws Exception {
+        ChatEngine e = adaptive("audit-note");
+        int reply = send(e, "@claude Ce face README?").reply("claude").seq();
+        assertEquals("router: haiku low", e.entry(reply).note());          // read back, as web and desktop do
+        send(e, "@claude da");
+        assertEquals("router: sesiune nouă, pe modelul tău", e.after(reply).get(e.after(reply).size() - 1).note());
+    }
+
+    @Test
+    void leavingTheRoutersModelStartsANewClaudeSessionAndResumesCodex() throws Exception {
+        ChatEngine e = adaptive("audit-leave");
+        send(e, "@both Ce face README?");
+        send(e, "@both da");                       // Claude would resume on haiku: a new session instead
+        assertFalse(argv("claude").contains("--resume"), argv("claude").toString());
+        assertNull(model("claude"));
+        assertTrue(argv("codex").contains("resume"));       // Codex takes the configured model again
+        lot("STANDARD", "LOW", "x");
+        e.command("/check true");
+        send(e, "@claude continuă");                        // the user's own session is kept from now on
+        assertTrue(argv("claude").contains("--resume"));
+        assertNull(model("claude"));
+    }
+
+    @Test
+    void switchingTheRouterOffOrToShadowLeavesItsClaudeSession() throws Exception {
+        for (String mode : List.of("off", "shadow")) {
+            ChatEngine e = adaptive("audit-" + mode);
+            send(e, "@claude Ce face README?");
+            e.command("/router " + mode);
+            send(e, "@claude Unde e folosit?");
+            assertFalse(argv("claude").contains("--resume"), mode + " " + argv("claude"));
+            assertNull(model("claude"));
+            send(e, "@claude Și altceva?");
+            assertTrue(argv("claude").contains("--resume"), mode);
+        }
+    }
+
+    @Test
+    void shadowAsksNothingAndChangesNoCall() throws Exception {
+        ChatEngine e = open(project("adaptive-mid"));
+        e.command("/router shadow");
+        e.command("/check true");
+        lot("STANDARD", "LOW", "x");
+        send(e, "@both continuă");
+        assertNull(model("claude"));
+        assertNull(model("codex"));
+        assertTrue(calls("router").isEmpty());
+        e.command("/router adaptive");
+        send(e, "@claude continuă");
+        assertNull(model("claude"), "sesiunea Claude a pornit pe modelul tău");
+    }
+
+    @Test
+    void thePreviewSaysWhatWouldRunAndChangesNothing() throws Exception {
+        ChatEngine e = open(project("adaptive-preview"));
+        String read = e.command("/router preview @claude Ce face README?").text();
+        assertTrue(read.contains("claude: haiku low") && !read.contains("codex:"), read);
+        lot("STANDARD", "MEDIUM", "repară total");
+        String work = e.command("/router preview Repară funcția total").text();
+        assertTrue(work.contains("codex: modelul tău (repară total; tip standard, risc medium)") && work.contains("/check"), work);
+        e.command("/check true");
+        work = e.command("/router preview Repară funcția total").text();
+        assertTrue(work.contains("claude: sonnet medium") && work.contains("codex: gpt-6.1-terra medium"), work);
+        assertEquals("off", e.routerMode());
+        assertTrue(calls("claude").isEmpty() && calls("codex").isEmpty() && e.shadowRoutes().isEmpty());
     }
 }

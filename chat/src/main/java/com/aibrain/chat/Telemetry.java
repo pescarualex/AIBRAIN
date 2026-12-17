@@ -3,6 +3,7 @@ package com.aibrain.chat;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -185,6 +186,16 @@ final class Telemetry {
         }
     }
 
+    /** What the user's next message says of this agent's last turn before it. */
+    static void feedback(ChatStore store, long thread, int seq, String agent, boolean pleased) {
+        try {
+            store.run("UPDATE chat_turn_metrics SET feedback=? WHERE id=(SELECT id FROM chat_turn_metrics WHERE thread_id=? "
+                + "AND agent=? AND seq<? AND outcome='ok' ORDER BY id DESC LIMIT 1)", pleased ? "good" : "bad", thread, agent, seq);
+        } catch (Exception e) {
+            warn(e);
+        }
+    }
+
     /** The project's check after answer #reply: a verified gate. */
     static void gate(ChatStore store, long thread, int reply, boolean passed) {
         try {
@@ -212,7 +223,7 @@ final class Telemetry {
     }
 
     /** Runs a command and returns the line to show (Romanian). */
-    static String command(ChatStore store, String project, long thread, String input) throws Exception {
+    static String command(ChatStore store, String project, long thread, Path dir, String input) throws Exception {
         Matcher m = COMMAND.matcher(input);
         if (!m.matches()) throw new IllegalArgumentException("nu e o comandă: " + input);
         String name = m.group(1);
@@ -228,12 +239,14 @@ final class Telemetry {
                 if (mode.equals("preview")) {
                     String typed = input.strip().replaceFirst("^/router\\s+preview\\s*", "");
                     if (typed.isBlank()) throw new IllegalArgumentException("/router preview MESAJ");
-                    return RouterShadow.preview(store, thread, project, typed);
+                    return RouterShadow.preview(store, thread, project, dir, typed);
                 }
                 if (!mode.equals("status")) RouterShadow.setMode(store, project, mode);
                 return "Router (" + project + "): " + RouterShadow.mode(store, project)
-                    + ". shadow: doar înregistrează ce ar alege. adaptive: sesiunile noi cu risc scăzut rulează pe modelul ales"
-                    + " (cele care modifică fișiere cer /check și /task … risc=low), doar cu MCP devtrack, fără plugin-uri.";
+                    + ". shadow: doar înregistrează ce ar alege. adaptive: lucrul obișnuit coboară singur pe un model mai ieftin,"
+                    + " verificat cu testele proiectului (" + (ThreadChecks.command(store, project, dir) == null ? "negăsite: rămâne pe modelul tău"
+                    : ThreadChecks.command(store, project, dir)) + "); ce e greu sau riscant rămâne pe modelul tău."
+                    + " Un model mai scump pornește doar dacă îl numești, de exemplu „continuă cu astra”.";
             }
             case "task" -> {
                 return task(store, project, thread, args);
@@ -498,7 +511,33 @@ final class Telemetry {
                     + " / effort " + (t.get("effort") == null ? "indisponibil" : t.get("effort")), 1, Integer::sum);
             out.append("\n  modele: ").append(models);
         }
+        out.append(comparison(store, project, since));
         return out.toString();
+    }
+
+    /** Each kind of work by the model it ran on, so the same work is compared; empty without routed messages. */
+    private static String comparison(ChatStore store, String project, Instant since) throws Exception {
+        var rows = store.rows("SELECT json_extract(r.json,'$.lot') AS lot, m.model AS model, m.effort AS effort, count(*) AS n, "
+            + "avg(m.input_uncached) AS input, avg(m.cache_read) AS read, avg(m.output) AS output, avg(m.duration_ms) AS ms, "
+            + "sum(m.feedback='good') AS good, sum(m.feedback='bad') AS bad, sum(m.gate='pass') AS pass, sum(m.gate='fail') AS fail "
+            + "FROM chat_turn_metrics m JOIN chat_routes r USING(thread_id,seq,agent) WHERE m.project=? AND m.outcome='ok' "
+            + "AND julianday(m.started_at)>=julianday(?) AND json_extract(r.json,'$.lot') IS NOT NULL "
+            + "GROUP BY 1,2,3 ORDER BY 1,4 DESC", project, since.toString());
+        if (rows.isEmpty()) return "";
+        StringBuilder b = new StringBuilder("\n\nPe fel de lucru și model (medii pe tur):");
+        for (var r : rows)
+            b.append("\n  ").append(String.valueOf(r.get("lot")).toLowerCase(Locale.ROOT)).append(" · ").append(r.get("model")).append(' ')
+                .append(r.get("effort") == null ? "" : r.get("effort")).append(": ").append(r.get("n")).append(" tururi, input nou ")
+                .append(whole(r.get("input"))).append(", cache citit ").append(whole(r.get("read"))).append(", output ")
+                .append(whole(r.get("output"))).append(", ").append(number(divide((Double) r.get("ms"), 60_000))).append(" min; mulțumit ")
+                .append(whole(r.get("good"))).append(", nemulțumit ").append(whole(r.get("bad"))).append("; teste trecute ")
+                .append(whole(r.get("pass"))).append(", picate ").append(whole(r.get("fail")));
+        return b.toString();
+    }
+
+    /** A sum over rows without a value is NULL: here that is none. */
+    private static String whole(Object v) {
+        return v == null ? "0" : String.valueOf(Math.round(((Number) v).doubleValue()));
     }
 
     private static Double divide(Double v, double by) {

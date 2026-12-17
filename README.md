@@ -197,12 +197,23 @@ How it works:
   through `ChatBridge`, so it uses the same `AIBRAIN_DB`, schema and project keys, while `memory.jar` stays
   unchanged.
 - Model router (off by default), per project: `/router shadow` only records which model and effort it would
-  pick; `/router adaptive` also applies it, to a CLI session that *starts* at low risk (a read-only question,
-  or a `/task … risc=low` with a `/check` set). The session keeps that model; high risk, or work asked of a
-  read-only route, goes back to your own model; a failed check moves one step up on the next turn (at most
-  two). A routed run has only the DevTrack MCP server, no plugin servers (Codex: no plugins) and no
-  subagents. Leaving the router's model starts a new Claude session (a resumed one would keep it).
-  `dual-cli --route "text"` previews a choice offline. Virtual Lab is disabled.
+  pick; `/router adaptive` applies it. You write only what you want done. For each message it works out the
+  next piece of work (lot): a clear question by rules, anything else ("continuă") with one short call to a
+  small model of the same provider (gpt-6-luna or haiku, low; about 4 s), which sees your last requests, the
+  end of the last answer and the DevTrack titles they name. If that fails, your own model runs.
+  - Ordinary work (low or medium risk) goes *down* to a cheaper model than the one you configured, when the
+    project has tests: `/check`, else found from its files (Gradle, Maven, Cargo, npm, Python); they run after
+    each such turn that changed files. Audits of medium risk, unclear failures, design and risky work stay on
+    your model. Risk belongs to the lot, not to the session.
+  - A failed check, or a message such as "nu merge", moves the next turn one step up (at most two).
+  - It never goes *above* your model by itself: it proposes it in the answer's heading, and "continuă cu
+    astra" uses it for that message.
+  - A running Codex session changes model only for work, not for a question or a commit (the prompt cache
+    would be rebuilt). A Claude session that started on your model keeps it; leaving the router's model
+    starts a new one.
+  - Routed turns keep your MCP servers and subagents (except a Virtual Lab server: disabled).
+  - `/kpi` compares the models on the same kind of work: tokens, minutes, checks, and whether your next
+    message was pleased ("super!") or not. `dual-cli --route "text"` shows the word rules offline.
 - The **Router** button (web and desktop) switches the mode and shows a preview, the task and the indicators;
   the same as `/router …`, `/task`, `/kpi`.
 - `/task TASK-12 buget=200k`: once the task's measured tokens (new input, cache writes, output; not cache

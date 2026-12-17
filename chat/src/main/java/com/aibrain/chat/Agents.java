@@ -99,10 +99,12 @@ final class Agents {
         return STOPPED.remove(p);
     }
 
+    static final String STOPPED_BY_USER = "oprit de utilizator";
+
     /** Stop every running agent turn; each ends as a failed answer saying it was stopped. */
     static void cancelAll() {
         for (Process p : LIVE.keySet()) {
-            STOPPED.put(p, "oprit de utilizator");
+            STOPPED.put(p, STOPPED_BY_USER);
             kill(p);
         }
     }
@@ -115,7 +117,7 @@ final class Agents {
         for (java.util.Map.Entry<Process, Owner> e : LIVE.entrySet()) {
             Owner o = e.getValue();
             if (!o.matches(thread, agent)) continue;
-            STOPPED.put(e.getKey(), "oprit de utilizator");
+            STOPPED.put(e.getKey(), STOPPED_BY_USER);
             kill(e.getKey());
         }
     }
@@ -207,6 +209,48 @@ final class Agents {
 
     /** Tools a chat turn of Claude may not use: each outlives the answer. */
     static final String CLAUDE_DISALLOWED = "ScheduleWakeup,CronCreate";
+
+    private static Path home() {
+        return Path.of(System.getenv().getOrDefault("HOME", System.getProperty("user.home")));
+    }
+
+    private static final java.util.regex.Pattern CODEX_MODEL = java.util.regex.Pattern.compile("(?m)^model\\s*=\\s*\"([^\"]+)\""),
+        CODEX_EFFORT = java.util.regex.Pattern.compile("(?m)^model_reasoning_effort\\s*=\\s*\"([^\"]+)\""),
+        CODEX_SERVER = java.util.regex.Pattern.compile("(?m)^\\[mcp_servers\\.\"?([^\\].\"]+)\"?\\]");
+
+    private static String codexConfig() throws Exception {
+        String home = System.getenv("CODEX_HOME");
+        Path config = (home == null || home.isBlank() ? home().resolve(".codex") : Path.of(home)).resolve("config.toml");
+        return Files.isRegularFile(config) ? Files.readString(config) : "";
+    }
+
+    /** The model the user set for this CLI; the provider's usual one (opus, sol) when none is set. */
+    static Router.Step configured(String agent) throws Exception {
+        if (agent.equals("claude")) {
+            Path settings = home().resolve(".claude/settings.json");
+            String model = Files.isRegularFile(settings) ? JSON.readTree(settings.toFile()).path("model").asText("") : "";
+            return new Router.Step(model.isBlank() ? "opus" : model, "medium", false, false);
+        }
+        String config = codexConfig();
+        int table = config.indexOf("\n[");
+        String top = table < 0 ? config : config.substring(0, table);
+        var model = CODEX_MODEL.matcher(top);
+        var effort = CODEX_EFFORT.matcher(top);
+        return new Router.Step(model.find() ? model.group(1) : "gpt-6.2-sol", effort.find() ? effort.group(1) : "medium", false, false);
+    }
+
+    /** The configured MCP servers of this CLI, by name. */
+    static List<String> servers(String agent) throws Exception {
+        List<String> out = new ArrayList<>();
+        if (agent.equals("claude")) {
+            Path config = home().resolve(".claude.json");
+            if (Files.isRegularFile(config)) JSON.readTree(config.toFile()).path("mcpServers").fieldNames().forEachRemaining(out::add);
+        } else {
+            var m = CODEX_SERVER.matcher(codexConfig());
+            while (m.find()) out.add(m.group(1));
+        }
+        return out;
+    }
 
     static final class Claude implements Agent {
         private final List<String> extra;

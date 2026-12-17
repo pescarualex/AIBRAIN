@@ -1,5 +1,8 @@
 package com.aibrain.chat;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -13,6 +16,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class ThreadChecks {
 
     private static final String CHECK_KEY = "check";
+    /** Stored by /check off: the project's own tests are not run either. */
+    private static final String OFF = "off";
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private static final AtomicInteger MANUAL = new AtomicInteger();
     private static final ExecutorService POOL = Executors.newCachedThreadPool(r -> {
@@ -40,9 +46,40 @@ final class ThreadChecks {
         this.files = files;
     }
 
-    /** The project's check command, or null. */
+    /** The check the user set, or null. */
     String command() throws Exception {
-        return store.setting(project, CHECK_KEY);
+        String set = store.setting(project, CHECK_KEY);
+        return OFF.equals(set) ? null : set;
+    }
+
+    /** The check for work the router moved to a cheaper model: the user's, else the project's own tests; null = none. */
+    static String command(ChatStore store, String project, Path dir) throws Exception {
+        String set = store.setting(project, CHECK_KEY);
+        return set == null ? detect(dir) : OFF.equals(set) ? null : set;
+    }
+
+    /** The usual way to run this kind of project's tests, from its files; null when it is not clear. */
+    static String detect(Path dir) {
+        try {
+            if (Files.isRegularFile(dir.resolve("gradlew"))) return "./gradlew test";
+            if (Files.isRegularFile(dir.resolve("mvnw"))) return "./mvnw -q test";
+            if (Files.isRegularFile(dir.resolve("pom.xml"))) return "mvn -q test";
+            if (Files.isRegularFile(dir.resolve("Cargo.toml"))) return "cargo test";
+            Path npm = dir.resolve("package.json");
+            if (Files.isRegularFile(npm)) {
+                String test = JSON.readTree(npm.toFile()).path("scripts").path("test").asText("");
+                if (!test.isBlank() && !test.contains("no test specified")) return "npm test";
+            }
+            Path tests = dir.resolve("tests");
+            if (Files.isDirectory(tests))
+                try (var files = Files.newDirectoryStream(tests, "test_*.py")) {
+                    for (Path f : files)
+                        return Files.readString(f).contains("unittest") ? "python3 -m unittest discover -q -s tests" : "python3 -m pytest -q tests";
+                }
+        } catch (Exception e) {
+            System.err.println("aibrain-chat: testele proiectului nu au fost găsite: " + e.getMessage());
+        }
+        return null;
     }
 
     /**
@@ -63,9 +100,10 @@ final class ThreadChecks {
         if (arg.isEmpty()) {
             String c = command();
             text = c == null ? "Nicio verificare după tururi. Setează una cu /check <comandă>, de exemplu /check ./gradlew test."
+                    + (command(store, project, workdir) == null ? "" : " După tururile pe modelul routerului rulează " + command(store, project, workdir) + ".")
                 : "Verificarea după tururi: " + c + ". Rulează în folderul firului după fiecare tur care schimbă fișiere; /check off o oprește.";
         } else if (arg.equals("off")) {
-            store.saveSetting(project, CHECK_KEY, null);
+            store.saveSetting(project, CHECK_KEY, OFF);
             text = "Verificarea după tururi e oprită.";
         } else {
             store.saveSetting(project, CHECK_KEY, arg);
@@ -76,10 +114,10 @@ final class ThreadChecks {
         return new ChatEngine.Entry(seq, ChatStore.SYSTEM, ChatEngine.SETTING, null, true, text, null);
     }
 
-    /** The check after answer #reply, registered as running; null when the project has none. */
-    Runnable after(int reply) {
+    /** The check after answer #reply, registered as running; null when there is none. {@code routed}: on the router's model. */
+    Runnable after(int reply, boolean routed) {
         try {
-            String cmd = command();
+            String cmd = routed ? command(store, project, workdir) : command();
             return cmd == null ? null : check(cmd, reply);
         } catch (Exception e) {
             System.err.println("aibrain-chat: verificarea nu a pornit: " + e.getMessage());

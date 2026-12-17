@@ -728,7 +728,7 @@ final class ChatPane extends BorderPane {
             else runCommand("/router preview " + typed, null);
         });
         menu.getItems().addAll(item("Manual (mereu modelul tău)", "/router off"), item("Shadow (doar înregistrează)", "/router shadow"),
-            item("Adaptiv (sesiuni noi cu risc scăzut)", "/router adaptive"), item("Stare", "/router status"),
+            item("Adaptiv (lucrul obișnuit pe un model mai ieftin)", "/router adaptive"), item("Stare", "/router status"),
             new SeparatorMenuItem(), preview, item("Task și buget", "/task"), item("KPI", "/kpi"));
         return menu;
     }

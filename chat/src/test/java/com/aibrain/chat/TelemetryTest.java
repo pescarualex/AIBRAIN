@@ -223,7 +223,7 @@ class TelemetryTest extends ChatEngineTestBase {
     }
 
     @Test
-    void aSessionKeepsItsRouteAndItsRisk() throws Exception {
+    void aMessageIsReadWithItsContextAndTheTask() throws Exception {
         Path db = Path.of(env("HOME"), ".devtrack", "tracker.sqlite3");
         Files.createDirectories(db.getParent());
         Files.deleteIfExists(db);
@@ -238,31 +238,20 @@ class TelemetryTest extends ChatEngineTestBase {
             st.execute("INSERT INTO requirement_tasks VALUES(1,6)");
         }
         ChatEngine e = open(project("sessions"));
-        run(e, "/router shadow");
-        run(e, "/task TASK-5");
-        send(e, "@claude începe");
-        assertEquals("sonnet", model(lastRoute(e)));
-        assertEquals("inițializare", lastRoute(e).path("transition").asText());
-        send(e, "@claude ce face README?");          // alone it would be the cheap route
-        assertEquals("sonnet", model(lastRoute(e)));
-        assertTrue(lastRoute(e).path("transition").isNull());
-
-        send(e, "@claude schimbă și parola");
-        assertEquals("opus", model(lastRoute(e)));
-        assertTrue(lastRoute(e).path("transition").asText().contains("prompt cache"));
-        send(e, "@claude da");
-        assertEquals("HIGH", lastRoute(e).path("risk").asText());
-        e.newSessions();
-        send(e, "@claude continuă");
-        assertEquals("opus", model(lastRoute(e)));
-
-        // The requirement's text raises the risk of the next task from its start.
+        run(e, "/router adaptive");
         run(e, "/task TASK-6");
-        send(e, "@claude da");
-        assertEquals("opus", model(lastRoute(e)));
-        for (JsonNode call : calls())
-            for (JsonNode arg : call.path("argv")) assertFalse(arg.asText().matches("--model|--effort"), arg.asText());
-        assertNotNull(metrics(e, "claude").get(0).get("route_us"));
+        knob("MOCK_LOT", "{\"kind\":\"CRITICAL\",\"risk\":\"HIGH\",\"why\":\"export cu parolă\"}");
+        send(e, "@codex repară BUG-999 și lista");
+        send(e, "@codex continuă");
+        assertEquals("CRITICAL", lastRoute(e).path("lot").asText());
+        assertEquals("export cu parolă", lastRoute(e).path("why").asText());
+        String read = calls("router").get(1).path("stdin").asText();
+        assertTrue(read.contains("<earlier>\n- repară BUG-999 și lista\n</earlier>"), read);
+        assertTrue(read.contains("TASK-6 Export\n") && read.contains("REQ-001 Export cu autentificare"), read);
+        assertTrue(read.contains("codex răspunde la: repară BUG-999") && read.contains("<message>\ncontinuă\n</message>"), read);
+        // The call itself has no tools of the user's and leaves no session behind.
+        assertTrue(calls("router").get(1).path("argv").toString().contains("--ephemeral"));
+        assertNotNull(metrics(e, "codex").get(0).get("route_us"));
     }
 
     @Test

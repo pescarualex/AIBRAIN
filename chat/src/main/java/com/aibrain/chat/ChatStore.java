@@ -21,7 +21,7 @@ import java.util.List;
  */
 final class ChatStore implements AutoCloseable {
 
-    static final int SCHEMA_VERSION = 11;
+    static final int SCHEMA_VERSION = 12;
 
     /** Author of thread markers such as "new session"; shown in the thread, never sent as history. */
     static final String SYSTEM = "system";
@@ -140,6 +140,7 @@ final class ChatStore implements AutoCloseable {
             for (String s : SCHEMA) st.execute(s);
             threadTopics(c);
             threadWorktrees(c);
+            turnFeedback(c);
             st.execute("CREATE INDEX IF NOT EXISTS idx_chat_messages_thread ON chat_messages(thread_id, seq)");
             // meta is a core table; record the chat schema version without touching other keys.
             st.execute("INSERT INTO meta(key,value) VALUES('chat_schema_version','" + SCHEMA_VERSION + "') "
@@ -173,6 +174,19 @@ final class ChatStore implements AutoCloseable {
                 st.execute("ROLLBACK");
                 throw e;
             }
+        }
+    }
+
+    /** v12: what the user's next message said of a turn: good, bad or NULL (nothing). */
+    private static void turnFeedback(Connection c) throws SQLException {
+        try (Statement st = c.createStatement()) {
+            try (ResultSet r = st.executeQuery("PRAGMA table_info(chat_turn_metrics)")) {
+                while (r.next()) if ("feedback".equals(r.getString("name"))) return;
+            }
+            st.execute("ALTER TABLE chat_turn_metrics ADD COLUMN feedback TEXT");
+        } catch (SQLException e) {
+            // another process added it in between
+            if (!String.valueOf(e.getMessage()).contains("duplicate column")) throw e;
         }
     }
 

@@ -78,6 +78,19 @@ if agent == "codex" and "mcp" in args:
     print(json.dumps([{"name": n, "enabled": True} for n in names]))
     sys.exit(0)
 
+if prompt.startswith("You sort one chat message for a model router."):
+    # The router reading a message: logged apart, so the turns' calls stay as they are.
+    # MOCK_LOT: its answer; without it the call fails and the router keeps the user's model.
+    agent = "router"
+    time.sleep(float(os.environ.get("MOCK_DELAY_ROUTER", "0")))
+    log(result="lot")
+    lot = os.environ.get("MOCK_LOT")
+    if not lot:
+        sys.exit(1)
+    emit({"type": "result", "result": lot} if sys.argv[1] == "claude"
+         else {"type": "item.completed", "item": {"type": "agent_message", "text": lot}})
+    sys.exit(0)
+
 if agent == "claude":
     sid = None
     resume = "--resume" in args

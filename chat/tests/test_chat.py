@@ -487,7 +487,7 @@ class ChatTest(unittest.TestCase):
         n = len(self.checks())
         self.chat("@claude gata", MOCK_EDIT_CLAUDE="src/A.txt")
         self.assertEqual(len(self.checks()), n)
-        self.assertEqual(self.sql("SELECT count(*) FROM chat_settings"), [(0,)])
+        self.assertEqual(self.sql("SELECT value FROM chat_settings WHERE key='check'"), [("off",)])
 
     def test_command_by_hand_runs_in_the_threads_folder(self):
         """!cmd runs now, in the thread's folder (a topic thread's worktree); its output goes in the thread."""
@@ -683,10 +683,10 @@ class ChatTest(unittest.TestCase):
             r = subprocess.run(["java", "-jar", str(CHAT_JAR), "--migrate"], env=self.env,
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("chat schema v11 ok", r.stdout)
+            self.assertIn("chat schema v12 ok", r.stdout)
         tables = {r[0] for r in self.sql("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertTrue({"chat_threads", "chat_messages", "chat_agent_state", "chat_agent_usage", "chat_steps", "chat_changes", "chat_running", "chat_routes", "chat_turn_metrics", "chat_task_events", "sessions", "messages"} <= tables)
-        self.assertEqual(self.sql("SELECT value FROM meta WHERE key='chat_schema_version'"), [("11",)])
+        self.assertEqual(self.sql("SELECT value FROM meta WHERE key='chat_schema_version'"), [("12",)])
 
 
 if __name__ == "__main__":

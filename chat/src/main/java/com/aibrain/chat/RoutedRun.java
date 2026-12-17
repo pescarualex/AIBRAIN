@@ -9,12 +9,10 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * What a run the router chose may reach: the chat's adaptive turns take the flags from here. The run
- * loop with its gates ({@link #run}) is not used by the chat.
- *
- * <p>Tool sources are allowed by name, not denied: a run sees the approved MCP servers only, no
- * plugins and no subagents, so a server we do not know yet (the Virtual Lab's) is not there. What a
- * shell command can reach is not limited by this; that needs the CLI's or the system's sandbox.
+ * A run loop with gates for the router (plan §12), not used by the chat: its routed turns keep the
+ * user's tools (see {@link RouterShadow}). Here tool sources are allowed by name, not denied: the
+ * approved MCP servers only, no plugins and no subagents. What a shell command can reach is not
+ * limited by this; that needs the CLI's or the system's sandbox.
  */
 final class RoutedRun {
 

@@ -143,6 +143,44 @@ class RouterTest {
         assertEquals(Kind.ARCHITECTURE, Router.classify("Ce facem cu exportul?", true).kind());
     }
 
+    @Test
+    void theRouterOnlyGoesBelowTheUsersOwnModel() {
+        Step sol = new Step("gpt-6.2-sol", "medium", false, false), terra = new Step("gpt-6.1-terra", "medium", false, false);
+        for (Kind k : Kind.values())
+            for (Risk r : Risk.values()) {
+                Router.Lot lot = new Router.Lot(k, r, null, null, true);
+                Router.Session s = Router.session(null, null, lot, true, false, Router.codex()).session();
+                Step step = Router.applicable(s, Router.codex(), sol, true);
+                if (step != null) {
+                    assertTrue(Router.rank(step) < Router.rank(sol), k + " " + r);
+                    assertTrue(r == Risk.LOW || r == Risk.MEDIUM, k + " " + r);
+                }
+                // On Terra already, or on a model we do not know: nothing is cheaper for work.
+                if (k == Kind.STANDARD) assertNull(Router.applicable(s, Router.codex(), terra, true));
+                assertNull(Router.applicable(s, Router.codex(), new Step("alt-model", "medium", false, false), true));
+            }
+    }
+
+    @Test
+    void aModelCountsOnlyWhenItIsNamedForTheWork() {
+        assertEquals("gpt-6.2-astra", Router.named("continuă cu Astra", Router.codex()).model());
+        assertEquals("gpt-6.2-sol", Router.named("treci la modelul sol", Router.codex()).model());
+        assertEquals("opus", Router.named("folosește opus", Router.claude()).model());
+        for (String no : new String[]{"continuă cu luna martie", "pe sol e umed", "nu cu astra", "ce e Astra?", "continuă"})
+            assertNull(Router.named(no, Router.codex()), no);
+        assertNull(Router.named("cu astra", Router.claude()), "alt furnizor");
+    }
+
+    @Test
+    void theVerdictComesFromHowTheUserWrites() {
+        for (String good : new String[]{"super! continua", "ok, perfect. Continua", "nice job! mai sapa", "super treaba!"})
+            assertEquals(true, Router.verdict(good), good);
+        for (String bad : new String[]{"nu merge internetul", "a picat si de data asta actions", "super, dar tot nu apare",
+                "ceva nu e in regula"})
+            assertEquals(false, Router.verdict(bad), bad);
+        for (String none : new String[]{"continua", "fa commit", "ce mai ramane?"}) assertNull(Router.verdict(none), none);
+    }
+
     // ---- KPIs ----
 
     static RouterKpi.Entry entry(String task, String provider, boolean accepted, Double usage, Double human,
