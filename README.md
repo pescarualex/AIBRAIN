@@ -196,7 +196,8 @@ How it works:
   The chat module compiles the core sources (as the desktop does with `shared/`) and reaches them
   through `ChatBridge`, so it uses the same `AIBRAIN_DB`, schema and project keys, while `memory.jar` stays
   unchanged.
-- Model router (off by default), per project: `/router shadow` only records which model and effort it would
+- Model router, on (`adaptive`) by default in every project; `/router off` (Router → Manual) turns it off in one and
+  stays so. `/router shadow` only records which model and effort it would
   pick; `/router adaptive` applies it. You write only what you want done. For each message it works out the
   next piece of work (lot): a clear question by rules, anything else ("continuă") with one short call to a
   small model of the same provider (gpt-6-luna or haiku, low; about 4 s), which sees your last requests, the
@@ -225,7 +226,8 @@ How it works:
   - Routed turns keep your MCP servers and subagents (except a Virtual Lab server: disabled).
   - `/kpi` compares the models on the same kind of work: tokens, minutes, checks, and whether your next
     message was pleased ("super!") or not. `dual-cli --route "text"` shows the word rules offline.
-- The **Consum** panel (web and desktop) has a Router card under the usage cards: cost per turn, renewed sessions,
+- The **Consum** panel (web and desktop) has a Router card under the usage cards: whether the router is on or off in
+  the project, cost per turn, renewed sessions,
   and the cheaper model against yours (cost per lot, checks, your reactions) for the last 30 days. Costs are API
   list prices computed from the measured tokens.
   Under it, the thread's journal: the newest lines of what is open, how you want things done, decided and finished.
@@ -240,7 +242,8 @@ How it works:
   know, and `/kpi [days]` reports per provider. What was not measured reads "indisponibil", never zero;
   the API cost is a list-price estimate, not subscription quota.
 - Optional environment: `AIBRAIN_CHAT_CLAUDE_BIN`, `AIBRAIN_CHAT_CODEX_BIN` (other executables, used by the
-  tests), `AIBRAIN_CHAT_TIMEOUT_SEC` (per-turn limit; none by default), `AIBRAIN_CHAT_RELEVANT=off`.
+  tests), `AIBRAIN_CHAT_TIMEOUT_SEC` (per-turn limit; none by default), `AIBRAIN_CHAT_RELEVANT=off`,
+  `AIBRAIN_CHAT_ROUTER` (the router mode of projects where none was chosen; the tests turn it off).
 
 Tests (after `mvn package` in `chat/`):
 

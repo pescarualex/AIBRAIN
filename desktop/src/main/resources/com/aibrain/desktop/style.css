@@ -279,6 +279,8 @@
 .usage-label { -fx-text-fill: #9AA1B1; -fx-font-size: 13px; }
 .usage-text  { -fx-text-fill: #E8EAF0; -fx-font-size: 14px; }
 .usage-dim   { -fx-text-fill: #8F96A6; -fx-font-size: 13px; }
+.router-on  { -fx-text-fill: #7FD1A0; -fx-font-size: 14px; -fx-font-weight: bold; }
+.router-off { -fx-text-fill: #E0A84E; -fx-font-size: 14px; -fx-font-weight: bold; }
 .usage-bar { -fx-pref-height: 8px; -fx-min-height: 8px; }
 .usage-bar > .track { -fx-background-color: #232733; -fx-background-radius: 4; -fx-background-insets: 0; }
 .usage-bar > .bar { -fx-background-radius: 4; -fx-background-insets: 0; -fx-padding: 4; }

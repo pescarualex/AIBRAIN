@@ -271,7 +271,7 @@ class RenewTest extends ChatEngineTestBase {
             assertEquals(1, sections.size());
             var v = sections.get(0).rows().stream().map(RouterCard.Row::value).toList();
             assertEquals("≈ $0,55 · 45% context recitit", v.get(0));
-            assertEquals("niciuna încă", v.get(1));
+            assertEquals("routerul e oprit", v.get(1));
             assertEquals("≈ $0,30 pe lot\nteste: 1 trecut, 0 picate\nreacțiile tale: 1 bună, 0 rele", v.get(2));
             assertEquals("≈ $0,80 pe lot\nteste: 0 trecute, 1 picat\nreacțiile tale: 0 bune, 1 rea", v.get(3));
             assertEquals("−62% · încă puține loturi", v.get(4));

@@ -14,7 +14,63 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ChatEngineRouterTest extends ChatEngineTestBase {
 
     @Test
-    void offByDefaultRecordsNothing() throws Exception {
+    void onByDefaultInEveryProjectUntilTheUserTurnsItOff() throws Exception {
+        String was = RouterShadow.byDefault;
+        RouterShadow.byDefault = "adaptive";   // the suite runs with it off
+        try {
+            Path p = project("router-default");
+            ChatEngine e = open(p);
+            assertEquals("adaptive", e.routerMode());
+            assertEquals("Pornit implicit", e.routerState().title());
+            assertTrue(e.routerState().on());
+            assertTrue(e.command("/router").text().contains("adaptive (implicit)"));
+            send(e, "@codex Ce face README?");
+            assertEquals(1, e.shadowRoutes().size());
+            try (ChatStore s = new ChatStore(com.aibrain.memory.ChatBridge.open())) {   // the journal, without turning anything on
+                for (int i = 0; i < 100 && Journal.behind(s, e.threadId(), Integer.MAX_VALUE) > 0; i++) Thread.sleep(50);
+                assertEquals(0, Journal.behind(s, e.threadId(), Integer.MAX_VALUE));
+            }
+
+            e.command("/router off");
+            assertEquals("off", open(p).routerMode(), "rămâne oprit și după redeschidere");
+            assertEquals("Oprit de tine în acest proiect", e.routerState().title());
+            assertFalse(e.routerState().on());
+            send(e, "@codex încă un mesaj");
+            assertEquals(1, e.shadowRoutes().size());
+            assertEquals("adaptive", open(project("router-other")).routerMode(), "doar în proiectul acela");
+
+            e.command("/router adaptive");
+            assertEquals("Pornit (ales de tine)", e.routerState().title());
+            e.command("/router shadow");
+            assertFalse(e.routerState().on());
+        } finally {
+            RouterShadow.byDefault = was;
+        }
+    }
+
+    /** The journal writes from a connection of its own while messages are stored. */
+    @Test
+    void twoConnectionsCanWriteAtTheSameTime() throws Exception {
+        long thread = open(project("two-writers")).threadId();
+        var failed = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        List<Thread> all = new java.util.ArrayList<>();
+        for (int n = 0; n < 4; n++) {
+            Thread t = new Thread(() -> {
+                try (ChatStore s = new ChatStore(com.aibrain.memory.ChatBridge.open())) {
+                    for (int i = 0; i < 100; i++) s.append(thread, "system", "", null, "ok", "x", null);
+                } catch (Throwable e) {
+                    failed.set(e);
+                }
+            });
+            all.add(t);
+            t.start();
+        }
+        for (Thread t : all) t.join();
+        assertEquals(null, failed.get());
+    }
+
+    @Test
+    void offRecordsNothing() throws Exception {
         ChatEngine e = open(project("router-off"));
         assertEquals("off", e.routerMode());
         send(e, "@both Ce face README?");

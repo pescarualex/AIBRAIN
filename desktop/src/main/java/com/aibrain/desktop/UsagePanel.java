@@ -38,24 +38,32 @@ final class UsagePanel extends ScrollPane {
         VBox box = new VBox(14, title, cards);
         box.getStyleClass().add("usage-box");
         setContent(box);
-        show(java.util.Arrays.asList(null, null), List.of(), List.of(), List.of());
+        show(java.util.Arrays.asList(null, null), List.of(), List.of(), List.of(), null);
     }
 
-    /** usage and status in agent order: claude, codex; an entry may be null. */
+    /** usage and status in agent order: claude, codex; an entry may be null, as is {@code state} before a project opens. */
     void show(List<AgentUsage> usage, List<AgentStatus> status, List<RouterCard.Section> router,
-              List<RouterCard.Section> journal) {
+              List<RouterCard.Section> journal, RouterCard.State state) {
         cards.getChildren().setAll(
             card("claude", usage.get(0), find(status, "claude")),
-            card("codex", usage.get(1), find(status, "codex")), section("Router · " + RouterCard.DAYS + " de zile", router, "Niciun tur măsurat încă în acest proiect."));
-        if (!journal.isEmpty()) cards.getChildren().add(section("Jurnalul firului", journal, ""));
+            card("codex", usage.get(1), find(status, "codex")), section("Router · " + RouterCard.DAYS + " de zile", router, "Niciun tur măsurat încă în acest proiect.", state));
+        if (!journal.isEmpty()) cards.getChildren().add(section("Jurnalul firului", journal, "", null));
     }
 
     /** Under the agents' cards: the router's figures for the project, and the thread's journal. */
-    private static VBox section(String heading, List<RouterCard.Section> sections, String empty) {
+    private static VBox section(String heading, List<RouterCard.Section> sections, String empty, RouterCard.State state) {
         Label title = new Label(heading);
         title.getStyleClass().addAll("usage-name", "name-router");
         VBox card = new VBox(10, title);
         card.getStyleClass().add("usage-card");
+        if (state != null) {
+            Label is = new Label(state.title()), means = new Label(state.detail());
+            is.getStyleClass().add(state.on() ? "router-on" : "router-off");
+            means.getStyleClass().add("usage-dim");
+            is.setWrapText(true);
+            means.setWrapText(true);
+            card.getChildren().add(new VBox(2, is, means));
+        }
         if (sections.isEmpty()) {
             Label none = new Label(empty);
             none.getStyleClass().add("usage-dim");

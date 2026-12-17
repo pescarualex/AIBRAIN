@@ -535,6 +535,11 @@ public final class ChatEngine implements AutoCloseable {
         return RouterCard.of(store, project, java.time.Instant.now());
     }
 
+    /** Whether the router works in this project, for the top of its card. */
+    public RouterCard.State routerState() throws Exception {
+        return RouterCard.state(store, project);
+    }
+
     /** The thread's journal (what is open, decided and done), for the panel; empty until the router keeps one. */
     public List<RouterCard.Section> journalCard() throws Exception {
         return Journal.card(store, thread);
@@ -762,7 +767,7 @@ public final class ChatEngine implements AutoCloseable {
 
     // ---- the model router and telemetry ----
 
-    /** "off" (the default), "shadow" or "adaptive" for this project. */
+    /** "adaptive" (the default), "shadow" or "off" for this project. */
     public String routerMode() throws Exception {
         return RouterShadow.mode(store, project);
     }

@@ -37,9 +37,20 @@ final class RouterShadow {
     /** One ordinary lot of work in this many runs on the user's model, to compare the cheaper one with. */
     static final int CONTROL = 4;
 
+    /** The mode of a project where the user chose none. AIBRAIN_CHAT_ROUTER changes it (the test suites turn it off). */
+    static volatile String byDefault = known(System.getenv("AIBRAIN_CHAT_ROUTER"), "adaptive");
+
+    private static String known(String mode, String otherwise) {
+        return mode != null && mode.matches("off|shadow|adaptive") ? mode : otherwise;
+    }
+
     static String mode(ChatStore store, String project) throws Exception {
-        String m = store.setting(project, "router");
-        return "shadow".equals(m) || "adaptive".equals(m) ? m : "off";
+        return known(store.setting(project, "router"), byDefault);
+    }
+
+    /** Whether the user chose the project's mode; else it has the default one. */
+    static boolean chosen(ChatStore store, String project) throws Exception {
+        return known(store.setting(project, "router"), null) != null;
     }
 
     static void setMode(ChatStore store, String project, String mode) throws Exception {
@@ -49,7 +60,7 @@ final class RouterShadow {
         if (!mode.equals(mode(store, project)))
             store.run("DELETE FROM chat_route_sessions WHERE thread_id IN (SELECT id FROM chat_threads WHERE project=?) "
                 + "AND coalesce(json_extract(json,'$.adaptive'),0)=0", project);
-        store.saveSetting(project, "router", mode.equals("off") ? null : mode);
+        store.saveSetting(project, "router", mode);
     }
 
     /** Claude keeps a session's model when resumed (Codex takes the configured one): only a new session leaves it. */

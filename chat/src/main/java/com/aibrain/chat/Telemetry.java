@@ -243,7 +243,7 @@ final class Telemetry {
                 }
                 if (!mode.equals("status")) RouterShadow.setMode(store, project, mode);
                 return "Router (" + project + "): " + RouterShadow.mode(store, project)
-                    + ". shadow: doar înregistrează ce ar alege. adaptive: lucrul obișnuit coboară singur pe un model mai ieftin,"
+                    + (RouterShadow.chosen(store, project) ? "" : " (implicit)") + ". off: mereu modelul tău. shadow: doar înregistrează ce ar alege. adaptive: lucrul obișnuit coboară singur pe un model mai ieftin,"
                     + " verificat cu testele proiectului (" + (ThreadChecks.command(store, project, dir) == null ? "negăsite: rămâne pe modelul tău"
                     : ThreadChecks.command(store, project, dir)) + "); ce e greu sau riscant rămâne pe modelul tău."
                     + " Un model mai scump pornește doar dacă îl numești, de exemplu „continuă cu astra”.";

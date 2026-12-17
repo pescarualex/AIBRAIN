@@ -708,6 +708,7 @@ final class ChatPane extends BorderPane {
                 Entry line = e.command(command);
                 Platform.runLater(() -> {
                     if (line != null) show(line, true);
+                    if (engine == e) refreshStatus();   // the router's card says whether it is on
                 });
             } catch (Exception ex) {
                 Platform.runLater(() -> {
@@ -888,15 +889,16 @@ final class ChatPane extends BorderPane {
         refreshBranch();
         ChatEngine e = engine;
         if (e == null) return;
-        background(() -> new Snapshot(e.status(), e.usage(), e.routerCard(), e.journalCard()), s -> {
+        background(() -> new Snapshot(e.status(), e.usage(), e.routerCard(), e.journalCard(), e.routerState()), s -> {
             status.setText("");
-            usagePanel.show(s.usage(), s.status(), s.router(), s.journal());
+            usagePanel.show(s.usage(), s.status(), s.router(), s.journal(), s.state());
         });
     }
 
     private record Snapshot(List<ChatEngine.AgentStatus> status, List<ChatEngine.AgentUsage> usage,
                             List<com.aibrain.chat.RouterCard.Section> router,
-                            List<com.aibrain.chat.RouterCard.Section> journal) {}
+                            List<com.aibrain.chat.RouterCard.Section> journal,
+                            com.aibrain.chat.RouterCard.State state) {}
 
     /**
      * While agents work (from this tab or the phone), Stop shows next to the send button; sending

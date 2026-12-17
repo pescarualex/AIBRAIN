@@ -393,15 +393,15 @@ final class ChatStore implements AutoCloseable {
                 if (attempt < 5 && String.valueOf(e.getMessage()).contains("UNIQUE")) continue;
                 throw e;
             }
+            int seq;
             try (PreparedStatement p = c.prepareStatement(
-                    "SELECT seq FROM chat_messages WHERE id=last_insert_rowid()")) {
-                try (ResultSet r = p.executeQuery()) {
-                    r.next();
-                    int seq = r.getInt(1);
-                    touch(thread);
-                    return seq;
-                }
+                    "SELECT seq FROM chat_messages WHERE id=last_insert_rowid()"); ResultSet r = p.executeQuery()) {
+                r.next();
+                seq = r.getInt(1);
             }
+            // Only now: a write while that read is open fails at once, without waiting, when another connection is writing.
+            touch(thread);
+            return seq;
         }
     }
 

@@ -118,6 +118,7 @@
                         <MOCK_LOG>${junit.dir}/calls.jsonl</MOCK_LOG>
                         <MOCK_STATE>${junit.dir}/state</MOCK_STATE>
                         <AIBRAIN_CHAT_RELEVANT>off</AIBRAIN_CHAT_RELEVANT>
+                        <AIBRAIN_CHAT_ROUTER>off</AIBRAIN_CHAT_ROUTER>
                         <AIBRAIN_CHAT_COLOR>never</AIBRAIN_CHAT_COLOR>
                         <AIBRAIN_TURN_MAX_FILE>4096</AIBRAIN_TURN_MAX_FILE>
                         <GIT_AUTHOR_NAME>t</GIT_AUTHOR_NAME>
@@ -163,6 +164,7 @@
                         <MOCK_LOG>${junit.dir}/calls.jsonl</MOCK_LOG>
                         <MOCK_STATE>${junit.dir}/state</MOCK_STATE>
                         <AIBRAIN_CHAT_RELEVANT>off</AIBRAIN_CHAT_RELEVANT>
+                        <AIBRAIN_CHAT_ROUTER>off</AIBRAIN_CHAT_ROUTER>
                         <AIBRAIN_CHAT_COLOR>never</AIBRAIN_CHAT_COLOR>
                         <AIBRAIN_TURN_MAX_FILE>4096</AIBRAIN_TURN_MAX_FILE>
                         <GIT_AUTHOR_NAME>t</GIT_AUTHOR_NAME>

@@ -41,7 +41,7 @@ class ChatTest(unittest.TestCase):
             w = bins / agent
             w.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{MOCK}" {agent} "$@"\n')
             w.chmod(0o755)
-        self.env = dict(os.environ, HOME=str(self.home), AIBRAIN_DB=str(self.db), MOCK_LOG=str(self.log),
+        self.env = dict(os.environ, AIBRAIN_CHAT_ROUTER="off", HOME=str(self.home), AIBRAIN_DB=str(self.db), MOCK_LOG=str(self.log),
                         MOCK_STATE=str(self.tmp / "state"),
                         AIBRAIN_CHAT_CLAUDE_BIN=str(bins / "claude"), AIBRAIN_CHAT_CODEX_BIN=str(bins / "codex"))
         for k in ("MOCK_FAIL_CLAUDE", "MOCK_FAIL_CODEX", "MOCK_DELAY_CLAUDE", "MOCK_DELAY_CODEX",

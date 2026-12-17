@@ -21,6 +21,21 @@ public final class RouterCard {
     /** An agent's figures; none when it has no measured turn in the window. */
     public record Section(String name, List<Row> rows) {}
 
+    /** Whether the router works in the project, in words, and what that means for the user. */
+    public record State(boolean on, String title, String detail) {}
+
+    static State state(ChatStore store, String project) throws Exception {
+        boolean chosen = RouterShadow.chosen(store, project);
+        return switch (RouterShadow.mode(store, project)) {
+            case "adaptive" -> new State(true, chosen ? "Pornit (ales de tine)" : "Pornit implicit",
+                "Alege singur modelul, ține jurnalul firului și începe sesiuni noi când e cazul. Îl oprești din Router → Manual.");
+            case "shadow" -> new State(false, "Oprit: doar înregistrează (Shadow)",
+                "Agenții merg pe modelul tău. Fără jurnal și fără sesiuni noi automate. Îl pornești din Router → Adaptiv.");
+            default -> new State(false, chosen ? "Oprit de tine în acest proiect" : "Oprit",
+                "Agenții merg pe modelul tău. Fără jurnal și fără sesiuni noi automate. Îl pornești din Router → Adaptiv.");
+        };
+    }
+
     public static final int DAYS = 30;
     /** Under this many lots on each side the difference says little. */
     private static final int ENOUGH = 5;
@@ -74,6 +89,7 @@ public final class RouterCard {
             + "FROM chat_turn_metrics m LEFT JOIN chat_routes r USING(thread_id,seq,agent) WHERE m.project=? "
             + "AND m.outcome='ok' AND julianday(m.started_at)>=julianday(?) ORDER BY m.id",
             project, now.minus(Duration.ofDays(DAYS)).toString());
+        boolean on = RouterShadow.mode(store, project).equals("adaptive");
         List<Section> out = new ArrayList<>();
         for (String agent : ChatStore.AGENTS) {
             var mine = turns.stream().filter(t -> agent.equals(t.get("agent"))).toList();
@@ -108,11 +124,11 @@ public final class RouterCard {
             if (priced > 0)
                 rows.add(new Row("Cost mediu pe tur", money(total / priced) + " · " + Math.round(total == 0 ? 0 : read / total * 100) + "% context recitit",
                     "La prețul de listă al API-ului, din tokenii măsurați în " + priced + " tururi; cu abonament nu se plătește separat."));
-            rows.add(new Row("Sesiuni noi automat", renewed == 0 ? "niciuna încă"
+            rows.add(new Row("Sesiuni noi automat", renewed == 0 ? on ? "niciuna încă" : "routerul e oprit"
                 : renewed + " · cea veche avea în medie " + UsageText.tokens(Math.round(left / renewed)),
-                "Când sesiunea trece de " + UsageText.tokens(RouterShadow.renewAt) + " tokeni și începe alt lot de lucru, agentul continuă într-una nouă, cu o predare scrisă."));
+                "Când sesiunea trece de " + UsageText.tokens(RouterShadow.renewAt) + " tokeni și începe alt lot de lucru, agentul continuă într-una nouă, care pornește din jurnalul firului."));
             if (cheap.lots + control.lots == 0) {
-                rows.add(new Row("Model mai ieftin", "niciun lot încă", "Lucrul obișnuit coboară singur când routerul e pe adaptive și proiectul are teste."));
+                rows.add(new Row("Model mai ieftin", on ? "niciun lot încă" : "routerul e oprit", "Lucrul obișnuit coboară singur când routerul e pe adaptive și proiectul are teste."));
             } else {
                 rows.add(new Row("Model mai ieftin: " + lots(cheap.lots), cheap.lots == 0 ? "—" : cheap.text(),
                     "Loturile de lucru duse de router pe un model mai ieftin decât al tău."));
