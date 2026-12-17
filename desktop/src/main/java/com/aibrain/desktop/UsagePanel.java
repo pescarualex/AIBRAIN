@@ -3,6 +3,7 @@ package com.aibrain.desktop;
 import com.aibrain.chat.ChatEngine.AgentStatus;
 import com.aibrain.chat.ChatEngine.AgentUsage;
 import com.aibrain.chat.ChatEngine.Window;
+import com.aibrain.chat.RouterCard;
 import com.aibrain.chat.UsageText;
 import javafx.geometry.Pos;
 import javafx.scene.control.Label;
@@ -37,14 +38,47 @@ final class UsagePanel extends ScrollPane {
         VBox box = new VBox(14, title, cards);
         box.getStyleClass().add("usage-box");
         setContent(box);
-        show(java.util.Arrays.asList(null, null), List.of());
+        show(java.util.Arrays.asList(null, null), List.of(), List.of());
     }
 
     /** usage and status in agent order: claude, codex; an entry may be null. */
-    void show(List<AgentUsage> usage, List<AgentStatus> status) {
+    void show(List<AgentUsage> usage, List<AgentStatus> status, List<RouterCard.Section> router) {
         cards.getChildren().setAll(
             card("claude", usage.get(0), find(status, "claude")),
-            card("codex", usage.get(1), find(status, "codex")));
+            card("codex", usage.get(1), find(status, "codex")), router(router));
+    }
+
+    /** The router's figures for the project, under the agents' cards. */
+    private static VBox router(List<RouterCard.Section> sections) {
+        Label title = new Label("Router · " + RouterCard.DAYS + " de zile");
+        title.getStyleClass().addAll("usage-name", "name-router");
+        VBox card = new VBox(10, title);
+        card.getStyleClass().add("usage-card");
+        if (sections.isEmpty()) {
+            Label none = new Label("Niciun tur măsurat încă în acest proiect.");
+            none.getStyleClass().add("usage-dim");
+            none.setWrapText(true);
+            card.getChildren().add(none);
+        }
+        for (RouterCard.Section s : sections) {
+            Label name = new Label(s.name());
+            name.getStyleClass().addAll("usage-agent", "name-" + s.name().toLowerCase(java.util.Locale.ROOT));
+            card.getChildren().add(name);
+            for (RouterCard.Row r : s.rows()) {
+                Label l = new Label(r.label()), v = new Label(r.value());
+                l.getStyleClass().add("usage-label");
+                v.getStyleClass().add("usage-text");
+                l.setWrapText(true);
+                v.setWrapText(true);
+                Tooltip tip = new Tooltip(r.tip());
+                tip.setWrapText(true);
+                tip.setMaxWidth(340);
+                l.setTooltip(tip);
+                v.setTooltip(tip);
+                card.getChildren().add(new VBox(2, l, v));
+            }
+        }
+        return card;
     }
 
     private static AgentStatus find(List<AgentStatus> list, String agent) {

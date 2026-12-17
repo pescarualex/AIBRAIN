@@ -21,8 +21,22 @@ final class RouterShadow {
     private static final ObjectMapper JSON = new ObjectMapper()
         .configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);   // rows of older versions
 
-    /** A recipient's turn: the microseconds routing took, the CLI flags (none = the user's model). */
-    record Routed(long micros, List<String> flags, String label, boolean escalated) {}
+    /**
+     * A recipient's turn: the microseconds routing took, the CLI flags (none = the user's model).
+     * {@code renew}: the tokens its session has grown to when this turn starts a new one (0: it does not),
+     * {@code before}: the flags that session ran with. {@code adaptive}: false when only leaving the router.
+     */
+    record Routed(long micros, List<String> flags, String label, boolean escalated, long renew, List<String> before,
+                  boolean adaptive) {}
+
+    /**
+     * A session above this many tokens ends with its lot of work. Every call reads the whole session
+     * again: measured on 9 847 Codex calls (2026-12-14..17) that was 74% of the cost, at a median of 217k.
+     */
+    static volatile long renewAt = 100_000;   // changed only by tests
+
+    /** One ordinary lot of work in this many runs on the user's model, to compare the cheaper one with. */
+    static final int CONTROL = 4;
 
     static String mode(ChatStore store, String project) throws Exception {
         String m = store.setting(project, "router");
@@ -58,16 +72,17 @@ final class RouterShadow {
                     if (!was) continue;
                     boolean left = leave(store, thread, agent);
                     store.run("DELETE FROM chat_route_sessions WHERE thread_id=? AND agent=?", thread, agent);
-                    if (left) out.put(agent, new Routed((System.nanoTime() - began) / 1000, List.of(), LEFT, false));
+                    if (left) out.put(agent, new Routed((System.nanoTime() - began) / 1000, List.of(), LEFT, false, 0, List.of(), false));
                     continue;
                 }
                 boolean adaptive = mode.equals("adaptive");
                 Choice c = choose(store, project, thread, cwd, seq, agent, message, plan, adaptive, prev);
-                boolean left = c.step() == null && was && leave(store, thread, agent);
+                boolean left = c.step() == null && was && c.renew() == 0 && leave(store, thread, agent);
                 boolean escalated = c.step() != null && was && c.session().step() > prev.ran();
-                save(store, thread, seq, agent, new Router.Turn(c.session().running(c.step() != null), c.transition()), c.lot());
+                save(store, thread, seq, agent, new Router.Turn(c.session().running(c.step() != null), c.transition()), c);
                 String label = c.step() != null ? "router: " + c.step().model() + " " + c.step().effort()
                     : left ? LEFT : adaptive ? "router: modelul tău" : null;
+                if ("control".equals(c.group())) label += ", pentru comparație";
                 if (label != null && c.lot().why() != null) label += " · " + c.lot().why();
                 if (adaptive && c.harder() != null)
                     label += " · pare grea: pentru " + c.harder().model() + " scrie „continuă cu " + name(c.harder()) + "”";
@@ -76,7 +91,8 @@ final class RouterShadow {
                     flags.addAll(model(agent, c.step()));
                     flags.addAll(withoutVirtualLab(agent));
                 }
-                out.put(agent, new Routed((System.nanoTime() - began) / 1000, flags, label, escalated));
+                out.put(agent, new Routed((System.nanoTime() - began) / 1000, flags, label, escalated, c.renew(),
+                    was && agent.equals("codex") ? model(agent, prev.decision().chain().get(prev.ran())) : List.of(), adaptive));
             }
         } catch (LotReader.Stopped s) {
             throw s;
@@ -86,25 +102,54 @@ final class RouterShadow {
         return out;
     }
 
-    /** {@code step}: what the turn runs on, null = the user's model; {@code harder}: a dearer one to propose. */
-    private record Choice(Router.Lot lot, Router.Session session, String transition, Router.Step step, Router.Step harder) {}
+    /** {@code step}: what the turn runs on, null = the user's model; {@code harder}: a dearer one to propose;
+     *  {@code renew}: see {@link Routed}; {@code group}: "cheap" or "control" for work that counts in the comparison. */
+    private record Choice(Router.Lot lot, Router.Session session, String transition, Router.Step step, Router.Step harder,
+                          long renew, String group) {}
 
     private static Choice choose(ChatStore store, String project, long thread, Path cwd, int seq, String agent, String message,
                                  boolean plan, boolean adaptive, Router.Session prev) throws Exception {
         var context = store.rows("SELECT * FROM chat_task_context WHERE thread_id=?", thread);
         Map<String, Object> task = context.isEmpty() ? Map.of() : context.get(0);
-        boolean fresh = store.state(thread, agent).sessionId() == null, was = prev != null && prev.adaptive();
-        // A resumed Claude session keeps its model, so one that started on the user's is never moved.
-        boolean movable = agent.equals("codex") || fresh || was;
+        String cli = store.state(thread, agent).sessionId();
+        boolean was = prev != null && prev.adaptive();
+        long size = size(store, thread, agent, cli);
+        boolean large = size > renewAt;
+        // A resumed Claude session keeps its model, so one that started on the user's is never moved;
+        // a large Codex session would pay for reading all of it again on the other model.
+        boolean movable = cli == null || was || agent.equals("codex") && !large;
         // Routed work that failed goes one step up, whatever the message asks: nothing to read.
         boolean unhappy = Boolean.FALSE.equals(Router.verdict(message)), decided = was && (unhappy || prev.step() > prev.ran());
-        Router.Lot lot = LotReader.read(store, thread, seq, agent, message, plan, task, adaptive && movable && !decided);
+        Router.Lot lot = LotReader.read(store, thread, seq, agent, message, plan, task, adaptive && (movable || large) && !decided);
+        boolean renew = adaptive && large && !decided && !unhappy && lot.read() && !lot.unfinished() && Router.work(lot.kind());
+        boolean fresh = cli == null || renew;
         Router.Catalog catalog = Router.catalog(agent);
         Router.Turn turn = Router.session(prev, (String) task.get("task_key"), lot, fresh, unhappy, catalog);
         Router.Step own = Agents.configured(agent);
-        Router.Step step = adaptive && movable
+        Router.Step step = adaptive && (movable || renew || lot.asked() != null)
             ? Router.applicable(turn.session(), catalog, own, ThreadChecks.command(store, project, cwd) != null) : null;
-        return new Choice(lot, turn.session(), turn.transition(), step, step == null ? Router.harder(turn.session(), lot, own) : null);
+        String group = null;
+        if (step != null && lot.asked() == null && Router.work(lot.kind())) {
+            // Only where the model is being chosen anyway: a comparison must not cost a change of model.
+            boolean control = !decided && (fresh || !was) && controlIsDue(store, project, agent);
+            group = control ? "control" : "cheap";
+            if (control) step = null;
+        }
+        return new Choice(lot, turn.session(), turn.transition(), step, step == null ? Router.harder(turn.session(), lot, own) : null,
+            renew ? size : 0, group);
+    }
+
+    /** The tokens in the agent's current CLI session after its last turn; 0 when not known. */
+    private static long size(ChatStore store, long thread, String agent, String session) throws Exception {
+        ChatEngine.AgentUsage u = session == null ? null : store.usage(thread, agent);
+        return u == null || u.last() == null || !session.equals(u.sessionId()) ? 0 : u.last().contextUsed();
+    }
+
+    private static boolean controlIsDue(ChatStore store, String project, String agent) throws Exception {
+        var n = store.rows("SELECT coalesce(sum(json_extract(r.json,'$.group')='cheap'),0) AS cheap, "
+            + "coalesce(sum(json_extract(r.json,'$.group')='control'),0) AS control FROM chat_routes r "
+            + "JOIN chat_threads t ON t.id=r.thread_id WHERE t.project=? AND r.agent=?", project, agent).get(0);
+        return ((Number) n.get("control")).longValue() < ((Number) n.get("cheap")).longValue() / (CONTROL - 1);
     }
 
     /** "astra" for gpt-6.2-astra: what the user writes to choose it. */
@@ -130,7 +175,8 @@ final class RouterShadow {
                 .append(c.step() != null ? c.step().model() + " " + c.step().effort() : "modelul tău")
                 .append(" (").append(c.lot().why() == null ? "" : c.lot().why() + "; ")
                 .append("tip ").append(c.lot().kind().name().toLowerCase(Locale.ROOT))
-                .append(", risc ").append(c.lot().risk().name().toLowerCase(Locale.ROOT)).append(')');
+                .append(", risc ").append(c.lot().risk().name().toLowerCase(Locale.ROOT)).append(')')
+                .append(c.renew() > 0 ? ", în sesiune nouă (acum are " + UsageText.tokens(c.renew()) + " tokeni)" : "");
         }
         if (ThreadChecks.command(store, project, cwd) == null)
             out.append("\n  Proiectul nu are teste cunoscute: lucrul care schimbă fișiere rămâne pe modelul tău (/check COMANDĂ le setează).");
@@ -167,20 +213,22 @@ final class RouterShadow {
     }
 
     /** The session's route, and the line of this message: the decision plus the step in use and why it changed. */
-    private static void save(ChatStore store, long thread, int seq, String agent, Router.Turn turn, Router.Lot lot)
+    private static void save(ChatStore store, long thread, int seq, String agent, Router.Turn turn, Choice c)
             throws Exception {
         Router.Session s = turn.session();
         store.run("INSERT OR REPLACE INTO chat_route_sessions(thread_id,agent,json,updated_at) VALUES(?,?,?,?)",
             thread, agent, JSON.writeValueAsString(s), ChatStore.now());
         ObjectNode line = JSON.valueToTree(s.decision());
-        if (lot == null) {
+        if (c == null) {
             // A failed check: the message's own line stays, with the lot it was read as.
             var had = store.rows("SELECT json FROM chat_routes WHERE thread_id=? AND seq=? AND agent=?", thread, seq, agent);
             if (!had.isEmpty()) line.setAll((ObjectNode) JSON.readTree((String) had.get(0).get("json")).deepCopy());
         } else {
-            line.put("lot", lot.kind().name());
-            line.put("lotRisk", lot.risk().name());
-            line.put("why", lot.why());
+            line.put("lot", c.lot().kind().name());
+            line.put("lotRisk", c.lot().risk().name());
+            line.put("why", c.lot().why());
+            line.put("group", c.group());
+            if (c.renew() > 0) line.put("renewed", c.renew());
         }
         line.put("step", s.step());
         line.put("task", s.task());

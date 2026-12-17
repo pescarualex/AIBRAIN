@@ -185,8 +185,14 @@ final class Router {
     /**
      * The piece of work a message asks for (see {@link LotReader}). {@code asked}: the model the user
      * named for it, or null. {@code read}: a model read it with its context; the word rules otherwise.
+     * {@code unfinished}: it goes on inside the last piece of work, so it needs that session (also when not known).
      */
-    record Lot(Kind kind, Risk risk, String why, Step asked, boolean read) {}
+    record Lot(Kind kind, Risk risk, String why, Step asked, boolean read, boolean unfinished) {}
+
+    /** Work, as against a question or housekeeping: what is worth a new session or a comparison. */
+    static boolean work(Kind kind) {
+        return !readOnly(kind) && kind != Kind.GIT;
+    }
 
     /** An agent's current route: the lot's decision, the step in use, and whether the last turn ran on it. */
     record Session(String task, Decision decision, int step, int escalations, boolean adaptive, int ran) {
@@ -270,7 +276,7 @@ final class Router {
                     : new Turn(own(catalog.provider(), task, lot, "rezultat nemulțumitor"), "rezultat nemulțumitor: modelul tău");
             }
         }
-        boolean light = readOnly(lot.kind()) || lot.kind() == Kind.GIT;
+        boolean light = !work(lot.kind());
         if (!fresh && lot.risk() != Risk.HIGH) {
             if (light && !routed) return new Turn(own(catalog.provider(), task, lot, "rămâne pe modelul sesiunii"), null);
             if (routed && (light && (readOnly(lot.kind()) || !readOnly(prev.decision().kind()))

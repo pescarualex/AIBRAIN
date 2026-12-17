@@ -16,6 +16,11 @@ final class TurnRun {
         if (steps.size() < ChatEngine.MAX_STEPS) steps.add(s); else dropped++;
     }
 
+    /** Put {@code s} in place of the first step, or as the first. */
+    synchronized void first(ChatEngine.Step s) {
+        if (steps.isEmpty()) steps.add(s); else steps.set(0, s);
+    }
+
     synchronized List<ChatEngine.Step> snapshot() {
         List<ChatEngine.Step> out = new ArrayList<>(steps);
         if (dropped > 0) out.add(new ChatEngine.Step("note", "încă " + dropped + " pași, neafișați"));

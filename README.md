@@ -208,12 +208,21 @@ How it works:
   - A failed check, or a message such as "nu merge", moves the next turn one step up (at most two).
   - It never goes *above* your model by itself: it proposes it in the answer's heading, and "continuă cu
     astra" uses it for that message.
+  - Sessions renew themselves, for both agents: every call reads the whole session again (74% of the cost of 9,847
+    measured Codex calls). When a session is over 100k tokens and the message starts another piece of work, the old
+    session writes a handover note (what is done, what comes next, your decisions) and the work goes on in a new
+    one. A green line above the answer says so, and the note opens under it. A question, a commit, a correction or
+    work that stopped midway stays in its session. If the note fails, the last messages are sent, as after `/new`.
+  - One ordinary lot in four stays on your model, so the cheaper one has something to be compared with.
   - A running Codex session changes model only for work, not for a question or a commit (the prompt cache
     would be rebuilt). A Claude session that started on your model keeps it; leaving the router's model
     starts a new one.
   - Routed turns keep your MCP servers and subagents (except a Virtual Lab server: disabled).
   - `/kpi` compares the models on the same kind of work: tokens, minutes, checks, and whether your next
     message was pleased ("super!") or not. `dual-cli --route "text"` shows the word rules offline.
+- The **Consum** panel (web and desktop) has a Router card under the usage cards: cost per turn, renewed sessions,
+  and the cheaper model against yours (cost per lot, checks, your reactions) for the last 30 days. Costs are API
+  list prices computed from the measured tokens.
 - The **Router** button (web and desktop) switches the mode and shows a preview, the task and the indicators;
   the same as `/router …`, `/task`, `/kpi`.
 - `/task TASK-12 buget=200k`: once the task's measured tokens (new input, cache writes, output; not cache

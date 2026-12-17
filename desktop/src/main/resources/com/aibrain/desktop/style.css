@@ -273,6 +273,8 @@
 .usage-name { -fx-font-size: 16px; -fx-font-weight: bold; }
 .name-claude { -fx-text-fill: #F08A93; }
 .name-codex  { -fx-text-fill: #8DB2F7; }
+.name-router { -fx-text-fill: #E8EAF0; }
+.usage-agent { -fx-font-size: 14px; -fx-font-weight: bold; -fx-padding: 6 0 0 0; }
 .usage-label { -fx-text-fill: #9AA1B1; -fx-font-size: 13px; }
 .usage-text  { -fx-text-fill: #E8EAF0; -fx-font-size: 14px; }
 .usage-dim   { -fx-text-fill: #8F96A6; -fx-font-size: 13px; }

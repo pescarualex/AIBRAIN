@@ -148,7 +148,7 @@ class RouterTest {
         Step sol = new Step("gpt-6.2-sol", "medium", false, false), terra = new Step("gpt-6.1-terra", "medium", false, false);
         for (Kind k : Kind.values())
             for (Risk r : Risk.values()) {
-                Router.Lot lot = new Router.Lot(k, r, null, null, true);
+                Router.Lot lot = new Router.Lot(k, r, null, null, true, false);
                 Router.Session s = Router.session(null, null, lot, true, false, Router.codex()).session();
                 Step step = Router.applicable(s, Router.codex(), sol, true);
                 if (step != null) {

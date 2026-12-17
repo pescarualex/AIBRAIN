@@ -48,6 +48,8 @@ def reply_text():
     if os.environ.get(f"MOCK_EMPTY_{agent.upper()}") == "1":
         return ""
     msg = new_message()
+    if prompt.startswith("AIBRAIN is about to continue this work in a new session"):
+        return os.environ.get("MOCK_HANDOVER", "")
     text = f"{agent} răspunde la: {msg}"
     if "propune" in msg:
         text += "\nSOLUȚIA-ALFA: folosește un cache LRU cu 128 de intrări."
@@ -56,6 +58,10 @@ def reply_text():
 
 delay = float(os.environ.get(f"MOCK_DELAY_{agent.upper()}", "0"))
 fail = os.environ.get(f"MOCK_FAIL_{agent.upper()}") == "1"
+if prompt.startswith("AIBRAIN is about to continue this work in a new session"):
+    # MOCK_FAIL_HANDOVER / MOCK_DELAY_HANDOVER: the old session writing its note, apart from the turn.
+    fail = os.environ.get("MOCK_FAIL_HANDOVER") == "1"
+    delay = float(os.environ.get("MOCK_DELAY_HANDOVER", "0"))
 
 
 def edit():

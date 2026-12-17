@@ -1052,6 +1052,7 @@ public final class ChatServer {
             r.put("html", ThreadHtml.pending(l.agent(), l.seq(), l.steps()));
         }
         o.set("usage", usage(p.engine));
+        o.set("kpis", M.valueToTree(p.engine.routerCard()));
         json(x, 200, o);
     }
 

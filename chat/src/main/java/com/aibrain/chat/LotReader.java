@@ -53,9 +53,13 @@ final class LotReader {
          MEDIUM = touches several modules, or mistakes are hard to notice
          HIGH = can lose data, break security or affect systems outside the project
         A word such as "securitate" in a name does not make the work critical: judge what will be done.
+        unfinished: would a colleague who only reads a one-page handover be missing something?
+         true = the last turn stopped inside one piece of work (a half-made change, a failing test, a question or a choice put
+          to the user) and the message goes on with exactly that, answers it or corrects it
+         false = the last piece is finished and the next one is another bug, task, batch or topic, even if the user says "continuă"
         why: the next piece of work in at most 6 Romanian words.
 
-        Answer with one JSON object only: {"kind":"...","risk":"...","why":"..."}
+        Answer with one JSON object only: {"kind":"...","risk":"...","unfinished":true|false,"why":"..."}
         """;
 
     /**
@@ -65,22 +69,23 @@ final class LotReader {
     static Router.Lot read(ChatStore store, long thread, int seq, String agent, String message, boolean plan,
                            Map<String, Object> task, boolean ask) throws Stopped {
         Router.Step named = Router.named(message, Router.catalog(agent));
-        if (named != null) return new Router.Lot(Router.Kind.STANDARD, Router.Risk.MEDIUM, "cerut de tine", named, false);
+        if (named != null) return new Router.Lot(Router.Kind.STANDARD, Router.Risk.MEDIUM, "cerut de tine", named, false, true);
         Router.Task rules = Router.classify(message, plan);
         String declared = (String) task.get("risk");
         if ("HIGH".equals(declared) || Router.destructive(message))
-            return new Router.Lot(Router.Kind.CRITICAL, Router.Risk.HIGH, "risc mare", null, false);
+            return new Router.Lot(Router.Kind.CRITICAL, Router.Risk.HIGH, "risc mare", null, false, true);
         if (plan || !ask || Router.readOnly(rules.kind()) && message.strip().endsWith("?"))
-            return new Router.Lot(rules.kind(), declared(rules.risk(), declared), null, null, false);
+            return new Router.Lot(rules.kind(), declared(rules.risk(), declared), null, null, false, true);
         try {
             JsonNode n = answer(call(agent, thread, PROMPT + "\n" + context(store, thread, seq, message, task)));
             return new Router.Lot(Router.Kind.valueOf(n.path("kind").asText()),
-                declared(Router.Risk.valueOf(n.path("risk").asText()), declared), clean(n.path("why").asText("")), null, true);
+                declared(Router.Risk.valueOf(n.path("risk").asText()), declared), clean(n.path("why").asText("")), null, true,
+                n.path("unfinished").asBoolean(true));
         } catch (Stopped s) {
             throw s;
         } catch (Exception e) {
             System.err.println("aibrain-chat: routerul nu a putut citi mesajul: " + e.getMessage());
-            return new Router.Lot(Router.Kind.STANDARD, Router.Risk.UNKNOWN, null, null, false);
+            return new Router.Lot(Router.Kind.STANDARD, Router.Risk.UNKNOWN, null, null, false, true);
         }
     }
 

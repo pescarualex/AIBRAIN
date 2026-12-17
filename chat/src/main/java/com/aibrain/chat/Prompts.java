@@ -35,13 +35,27 @@ final class Prompts {
     static Built build(ChatStore store, long thread, String agent, String project, String root,
                        int userSeq, String userText, List<String> recipients,
                        boolean fresh, int deliveredSeq) throws Exception {
-        return build(store, thread, agent, project, root, null, null, userSeq, userText, recipients, fresh, deliveredSeq);
+        return build(store, thread, agent, project, root, null, null, userSeq, userText, recipients, fresh, deliveredSeq, null);
     }
 
-    /** {@code workdir}, {@code branch}: the topic thread's own worktree (null: the project itself). */
+    /** What the session that ends is asked for (see {@link ChatEngine}): all the next one gets besides the thread. */
+    static final String HANDOVER = """
+        AIBRAIN is about to continue this work in a new session, because this one has grown large. Write the handover note for it.
+        Do not use tools, do not change files, do not go on with the work: only write the note, in Romanian, at most 600 words.
+        The new session sees the last few chat messages and the project's files, and nothing else of what you know. Include:
+        - the goal and where the work stands: what is finished and verified, what is not
+        - what comes next, in order
+        - what the user decided, asked for or refused, also earlier in this session
+        - facts that were expensive to find: causes, traps, commands that work, the files and lines that matter
+        - uncommitted changes, running processes, test data left behind
+        Give exact paths, names and ids. Leave out what the files or git history show by themselves. Say when you are not sure.
+        """;
+
+    /** {@code workdir}, {@code branch}: the topic thread's own worktree (null: the project itself).
+     *  {@code handover}: the note of the session this one replaces, "" when it wrote none, null when none was replaced by AIBRAIN. */
     static Built build(ChatStore store, long thread, String agent, String project, String root, String workdir, String branch,
                        int userSeq, String userText, List<String> recipients,
-                       boolean fresh, int deliveredSeq) throws Exception {
+                       boolean fresh, int deliveredSeq, String handover) throws Exception {
         List<Message> history = new ArrayList<>();
         int omitted = 0;
         String olderBlock = "";
@@ -76,7 +90,13 @@ final class Prompts {
         b.append("Participants: user (the project architect, who chooses which agent answers each message), ")
          .append(agent).append(" (you) and ").append(other)
          .append(". Both agents can analyze and write code. Only your final answer is posted to the thread.\n");
-        if (reset)
+        if (reset && handover != null)
+            b.append("AIBRAIN started a new session for you, because the earlier one had grown large; the thread and the work go on.")
+             .append(handover.isEmpty() ? " The last exchanges and the project memory below tell you what has been worked on;"
+                 : " Below are the note it left you and the last exchanges;")
+             .append(" check in the files what you rely on.\n")
+             .append(handover.isEmpty() ? "" : "<handover>\n" + handover + "\n</handover>\n");
+        else if (reset)
             b.append("The user started a new session for you (/new) after #").append(deliveredSeq)
              .append(". The last exchanges and the project memory below tell you what has been worked on;")
              .append(" open files or inspect sources when you need more detail.\n");
@@ -110,9 +130,21 @@ final class Prompts {
         + "before answering, and do not ask the user for code that is in the project.\n";
 
     static Built routed(Built b) {
+        return hint(b, ROUTED_HINT);
+    }
+
+    /** Each call of a turn reads the whole session again: a fifth of the Codex calls only waited, often for one second. */
+    static final String THRIFT_HINT = "Every tool call costs a reading of this whole session. Wait for a long command with one "
+        + "long wait (minutes), not many short ones; send long output to a file and read only its end or the lines that matter.\n";
+
+    static Built thrifty(Built b) {
+        return hint(b, THRIFT_HINT);
+    }
+
+    private static Built hint(Built b, String hint) {
         // The block's own closing tag, not one quoted in the history.
         int end = b.text().indexOf("</aibrain-chat>\n\nNew message #");
-        return new Built(b.text().substring(0, end) + ROUTED_HINT + b.text().substring(end), b.fresh(), b.historyCount(), b.omitted());
+        return new Built(b.text().substring(0, end) + hint + b.text().substring(end), b.fresh(), b.historyCount(), b.omitted());
     }
 
     /** A revert marker: the agents must know their changes were undone. */

@@ -96,7 +96,7 @@ public final class ThreadHtml {
                              : "<div class=\"error\">Eroare: " + escape(e.text()) + "</div>";
         return "<div class=\"msg reply " + agent + "\" id=\"m" + e.seq() + "\">" + avatar(agent)
             + "<div class=\"body\"><div class=\"head\"><span class=\"name\">" + name(agent) + "</span><span class=\"meta\">"
-            + escape(meta) + "</span></div>" + done(e.steps()) + body + actions(e, agent) + "</div></div>";
+            + escape(meta) + "</span></div>" + session(e.steps()) + done(work(e.steps())) + body + actions(e, agent) + "</div></div>";
     }
 
     /**
@@ -312,6 +312,21 @@ public final class ThreadHtml {
         return b.append("</ol>").toString();
     }
 
+    /** The line that says the agent went on in a new session by itself; the note left to it opens under it. */
+    static String session(List<Step> steps) {
+        if (steps == null || steps.isEmpty() || !steps.get(0).kind().equals(ChatEngine.SESSION)) return "";
+        String text = steps.get(0).text();
+        int nl = text.indexOf('\n');
+        return "<div class=\"renewed\"><div class=\"line\"><span>↻ " + escape(nl < 0 ? text : text.substring(0, nl)) + "</span></div>"
+            + (nl < 0 ? "" : "<details><summary>Ce i-a predat sesiunea veche</summary><div class=\"md\">"
+                + markdown(text.substring(nl + 1)) + "</div></details>") + "</div>";
+    }
+
+    /** The steps without that line. */
+    private static List<Step> work(List<Step> steps) {
+        return steps == null ? List.of() : steps.stream().filter(s -> !s.kind().equals(ChatEngine.SESSION)).toList();
+    }
+
     /** The steps of a finished answer, folded: "12 pași" opens them. */
     static String done(List<Step> steps) {
         if (steps == null || steps.isEmpty()) return "";
@@ -341,8 +356,8 @@ public final class ThreadHtml {
         return "<div class=\"msg reply " + agent + " pending\" id=\"p-" + agent + "-" + seq + "\" data-n=\"" + steps.size() + "\">"
             + avatar(agent) + "<div class=\"body\"><div class=\"head\"><span class=\"name\">" + name(agent) + "</span>"
             + "<span class=\"dots\"><i></i><i></i><i></i></span><span class=\"meta\">lucrează la #" + seq
-            + " · <span class=\"elapsed\">0:00</span></span></div>"
-            + (steps.isEmpty() ? "" : steps(steps, Math.max(0, steps.size() - LIVE_STEPS))) + "</div></div>";
+            + " · <span class=\"elapsed\">0:00</span></span></div>" + session(steps)
+            + (work(steps).isEmpty() ? "" : steps(work(steps), Math.max(0, work(steps).size() - LIVE_STEPS))) + "</div></div>";
     }
 
     /** web/thread.js: how both pages place entries and working placeholders. */
@@ -443,6 +458,12 @@ public final class ThreadHtml {
         .steps li.think .t, .steps li.note .t, .steps li.plan .t { font:italic 13.5px/1.55 "Adwaita Sans","Noto Sans",sans-serif; }
         .steps li.more { color:#6F7687; font-style:italic; }
         .steps-done { margin:0 0 8px; }
+        .renewed { margin:4px 0 10px; font-size:13px; }
+        .renewed .line { display:flex; align-items:center; gap:12px; color:#7FC8A9; font-weight:600; }
+        .renewed .line::before, .renewed .line::after { content:""; flex:1; height:1px; background:#7FC8A9; opacity:.4; }
+        .renewed .line > span { min-width:0; overflow-wrap:anywhere; text-align:center; }
+        .renewed summary { color:var(--dim); cursor:pointer; user-select:none; width:max-content; margin-top:4px; }
+        .renewed .md { margin-top:6px; padding:8px 12px; border:1px solid var(--line); border-radius:10px; font-size:13.5px; }
         .steps-done summary { color:var(--dim); font-size:13px; cursor:pointer; user-select:none; width:max-content; }
         .steps-done summary:hover { color:var(--fg); }
         .steps-done[open] .steps { max-height:340px; overflow:auto; margin:6px 0 10px; padding:8px 12px;

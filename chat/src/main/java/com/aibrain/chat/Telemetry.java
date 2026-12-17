@@ -177,6 +177,16 @@ final class Telemetry {
         return a == null || b == null ? null : a - b;
     }
 
+    /** A row of its own for the note a session left: its tokens count, it is not a turn. */
+    static void handover(ChatStore store, long row) {
+        if (row == 0) return;
+        try {
+            store.run("UPDATE chat_turn_metrics SET outcome='handover' WHERE id=?", row);
+        } catch (Exception e) {
+            warn(e);
+        }
+    }
+
     static void replied(ChatStore store, long row, int reply) {
         if (row == 0) return;
         try {
@@ -465,8 +475,8 @@ final class Telemetry {
             for (var t : inWindow)
                 if (t.get("task_key") != null && cohort.contains((String) t.get("task_key"))) tasks.add((String) t.get("task_key"));
             long unassigned = inWindow.stream().filter(t -> t.get("task_key") == null).count();
-            long errors = inWindow.stream().filter(t -> !"ok".equals(t.get("outcome"))).count();
-            out.append(inWindow.size()).append(" tururi (").append(errors).append(" eșuate sau întrerupte, ")
+            long errors = inWindow.stream().filter(t -> !"ok".equals(t.get("outcome")) && !"handover".equals(t.get("outcome"))).count();
+            out.append(inWindow.stream().filter(t -> !"handover".equals(t.get("outcome"))).count()).append(" tururi (").append(errors).append(" eșuate sau întrerupte, ")
                 .append(unassigned).append(" fără task)");
 
             Function<String, RouterKpi.Kpi> kpi = column -> RouterKpi.compute(agent, tasks.stream().map(k -> {
