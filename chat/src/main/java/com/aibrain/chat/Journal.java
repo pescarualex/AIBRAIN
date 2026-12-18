@@ -42,7 +42,9 @@ final class Journal {
 
         First the lines to close: go through every line of <live>, the open ones above all, and close those that <new> settles,
         replaces or makes untrue. An open line is closed when its work was done, dropped or taken over by a newer line, also when
-        the answer only says so in passing. Close a rule or a decision only when the user changes it.
+        the answer only says so in passing. Close a rule or a decision only when the user changes it, and then add its new
+        version in the same answer: one closed without it stays. Creating tasks for a plan, or doing its first steps, does not
+        change the plan.
 
         Then the lines to add, for how things stand after the last message of <new>: what an answer there has already done is
         done, not open. Read every user message for a rule or a decision before the rest: they are the easiest to miss and the
@@ -58,12 +60,21 @@ final class Journal {
          done = a piece of work finished, with its result in a few words; one line per piece, not per step
         Never write what git or the tracker will tell by themselves: that changes are uncommitted or not pushed, that an item is in
         "Needs Retest", that a test case is a Draft waiting for the usual acceptance, counts of items.
-        Do not repeat what <live> already says; a line that only changes is closed and added again. Do not write what is only
+        Do not repeat what <live> already says, nor add the same thing twice; a line that only changes is closed and added again. Do not write what is only
         talk, praise or "continuă". Prefer few lines: usually 1 to 5 for a turn, none when nothing matters.
         Each line stands alone: Romanian, at most 45 words, exact names, ids, numbers and paths as they were written.
         Say that something is not verified only when the answer says so. Never invent.
 
-        Answer with one JSON object only: {"close":[3,4],"add":[{"seq":12,"kind":"open","text":"..."}]}
+        Last, the plan: does the work follow a plan of numbered steps, stages or phases, proposed in an answer and accepted
+        by the user? The user will say "treci la etapa 3", and the next agent must know what that is. "plan" is the one
+        line for the steps not done yet, with what each covers and the message of the plan, for example
+        "Plan în 4 etape (#412): rămân etapa 3, simplificarea Test Automation, și etapa 4, execuția prin agenți".
+        Compare with the plan line in <live>: write the new line when there is a plan and <live> has none or it changed
+        (a step done, a step added); "" when the plan is finished or dropped; null when the line in <live> is still right
+        or there is no plan.
+
+        Answer with one JSON object only, always with the three keys:
+        {"close":[3,4],"add":[{"seq":12,"kind":"open","text":"..."}],"plan":null}
         seq is the number of the message the line comes from.
         """;
 
@@ -143,9 +154,9 @@ final class Journal {
                 + "AND kind<>'done' ORDER BY id DESC LIMIT " + LIVE, thread));
             Collections.reverse(live);
             StringBuilder b = new StringBuilder(PROMPT).append("\n<live>\n");
-            Set<Long> ids = new HashSet<>();
+            Map<Long, String> ids = new HashMap<>();
             for (var l : live) {
-                ids.add(((Number) l.get("id")).longValue());
+                ids.put(((Number) l.get("id")).longValue(), (String) l.get("kind"));
                 b.append(l.get("id")).append(' ').append(l.get("kind")).append(' ').append(l.get("text")).append('\n');
             }
             b.append("</live>\n<new>\n").append(fresh).append("</new>\n");
@@ -155,11 +166,26 @@ final class Journal {
             store.atomically(() -> {
                 if (at(store, thread) != from) return null;  // another window wrote them
                 String now = Instant.now().toString();
-                for (JsonNode id : n.path("close"))
-                    if (ids.contains(id.asLong())) store.run("UPDATE chat_journal SET closed=? WHERE id=?", last, id.asLong());
+                // The user's rules and decisions go only when a new version of them comes in their place.
+                Set<String> added = new HashSet<>();
+                for (JsonNode a : n.path("add")) added.add(a.path("kind").asText());
+                for (JsonNode id : n.path("close")) {
+                    String kind = ids.get(id.asLong());
+                    if (kind != null && (!Set.of("rule", "decision").contains(kind) || added.contains(kind)))
+                        store.run("UPDATE chat_journal SET closed=? WHERE id=?", last, id.asLong());
+                }
+                // The plan has one line: a new version takes the place of the last, "" ends it.
+                JsonNode plan = n.path("plan");
+                if (plan.isTextual()) {
+                    store.run("UPDATE chat_journal SET closed=? WHERE thread_id=? AND kind='plan' AND closed IS NULL", last, thread);
+                    String text = plan.asText().replaceAll("\\s+", " ").strip();
+                    if (!text.isEmpty())
+                        store.run("INSERT INTO chat_journal(thread_id,seq,kind,text,created_at) VALUES(?,?,?,?,?)", thread, last, "plan",
+                            text.length() <= LINE ? text : text.substring(0, LINE - 1) + "…", now);
+                }
                 for (JsonNode a : n.path("add")) {
                     String kind = a.path("kind").asText(), text = a.path("text").asText("").replaceAll("\\s+", " ").strip();
-                    if (!SECTIONS.containsKey(kind) || text.isEmpty()) continue;
+                    if (!SECTIONS.containsKey(kind) || kind.equals("plan") || text.isEmpty()) continue;
                     int seq = a.path("seq").asInt(last);
                     store.run("INSERT INTO chat_journal(thread_id,seq,kind,text,created_at) VALUES(?,?,?,?,?)", thread,
                         seq > from && seq <= last ? seq : last, kind, text.length() <= LINE ? text : text.substring(0, LINE - 1) + "…", now);
@@ -224,6 +250,7 @@ final class Journal {
 
     private static final Map<String, Section> SECTIONS = new java.util.LinkedHashMap<>();
     static {
+        SECTIONS.put("plan", new Section("The plan the work follows", "Planul în lucru", 800));
         SECTIONS.put("open", new Section("Open: left to do, not verified or waiting", "Rămas deschis", 4000));
         SECTIONS.put("rule", new Section("How the user wants the work done", "Cum vrei să se lucreze", 3000));
         SECTIONS.put("decision", new Section("What the user decided", "Ce ai decis", 3000));
@@ -310,7 +337,7 @@ final class Journal {
     /** The journal for the user's panel, in the shape of the router's card: the newest lines of each part. */
     static List<RouterCard.Section> card(ChatStore store, long thread) throws Exception {
         List<RouterCard.Section> out = new ArrayList<>();
-        for (String kind : List.of("open", "rule", "decision", "done")) {
+        for (String kind : List.of("plan", "open", "rule", "decision", "done")) {
             List<RouterCard.Row> rows = new ArrayList<>();
             for (Line l : lines(store, thread, kind)) {
                 if (rows.size() == SHOWN) break;

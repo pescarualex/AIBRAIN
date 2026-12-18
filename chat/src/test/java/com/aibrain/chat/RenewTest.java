@@ -19,6 +19,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Sessions the router renews by itself, from the journal AIBRAIN keeps of the thread, for both agents; and the figures of the card. */
@@ -29,6 +30,12 @@ class RenewTest extends ChatEngineTestBase {
 
     private static String line(int seq, String kind, String text) {
         return "{\"seq\":" + seq + ",\"kind\":\"" + kind + "\",\"text\":\"" + text + "\"}";
+    }
+
+    private static List<Map<String, Object>> rows(long thread, String kind) throws Exception {
+        try (ChatStore s = new ChatStore(ChatBridge.open())) {
+            return s.rows("SELECT * FROM chat_journal WHERE thread_id=? AND kind=? ORDER BY id", thread, kind);
+        }
     }
 
     private static List<String> journal(long thread) throws Exception {
@@ -132,9 +139,43 @@ class RenewTest extends ChatEngineTestBase {
         send(e, "@codex fă exportul");
         written(t);
         assertEquals(List.of("#2 open Exportul. (închis #5)", "#5 done Exportul e gata."), journal(t));
-        var asked = calls("journal");
-        String second = asked.get(asked.size() - 1).path("stdin").asText();
+        var second0 = calls("journal");
+        String second = second0.get(second0.size() - 1).path("stdin").asText();
         assertTrue(second.contains(id + " open Exportul.") && second.contains("#4 user:\nfă exportul") && !second.contains("#2 user"), second);
+        // A decision is closed only with its new version.
+        knob("MOCK_JOURNAL", "{\"close\":[],\"add\":[" + line(6, "decision", "Patru etape.") + "]}");
+        send(e, "@codex planul");
+        written(t);
+        long plan = ((Number) rows(t, "decision").get(0).get("id")).longValue();
+        knob("MOCK_JOURNAL", "{\"close\":[" + plan + "],\"add\":[" + line(8, "fact", "Taskurile sunt create.") + "]}");
+        send(e, "@codex creează taskurile");
+        written(t);
+        assertNull(rows(t, "decision").get(0).get("closed"), "fără o decizie nouă rămâne");
+        knob("MOCK_JOURNAL", "{\"close\":[" + plan + "],\"add\":[" + line(10, "decision", "Trei etape.") + "]}");
+        send(e, "@codex doar trei etape");
+        written(t);
+        assertEquals(List.of("Patru etape. (închis #11)", "Trei etape."),
+            rows(t, "decision").stream().map(r -> r.get("text") + (r.get("closed") == null ? "" : " (închis #" + r.get("closed") + ")")).toList());
+        // The plan has one line at a time.
+        knob("MOCK_JOURNAL", "{\"close\":[],\"add\":[],\"plan\":\"Plan în 3 etape (#12): rămân 2 și 3.\"}");
+        send(e, "@codex etapa 1");
+        written(t);
+        knob("MOCK_JOURNAL", "{\"close\":[],\"add\":[],\"plan\":null}");
+        send(e, "@codex o întrebare");
+        written(t);
+        knob("MOCK_JOURNAL", "{\"close\":[],\"add\":[],\"plan\":\"Plan în 3 etape (#12): rămâne 3.\"}");
+        send(e, "@codex etapa 2");
+        written(t);
+        assertEquals(List.of("Plan în 3 etape (#12): rămân 2 și 3. (închis #17)", "Plan în 3 etape (#12): rămâne 3."),
+            rows(t, "plan").stream().map(r -> r.get("text") + (r.get("closed") == null ? "" : " (închis #" + r.get("closed") + ")")).toList());
+        try (ChatStore s = new ChatStore(ChatBridge.open())) {
+            assertTrue(Journal.text(s, t, false).startsWith("**Planul în lucru**\n\n- Plan în 3 etape (#12): rămâne 3."), Journal.text(s, t, false));
+        }
+        knob("MOCK_JOURNAL", "{\"close\":[],\"add\":[],\"plan\":\"\"}");
+        send(e, "@codex etapa 3");
+        written(t);
+        assertTrue(rows(t, "plan").stream().allMatch(r -> r.get("closed") != null), "terminat");
+        var asked = calls("journal");
         e.command("/router off");
         send(e, "@codex gata");
         Thread.sleep(300);

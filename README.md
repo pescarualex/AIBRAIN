@@ -217,7 +217,8 @@ How it works:
     and so does everything while the journal is behind.
   - AIBRAIN keeps that journal itself; the agents write nothing. After each turn a small model of the same provider
     (Haiku or Luna) reads only what is new and adds lines: open, how you want the work done, decided, found out, done.
-    Old lines are never rewritten, only closed. A new session also gets your own requests word for word, `git status`
+    Old lines are never rewritten, only closed; a rule or decision of yours is closed only when a new version replaces
+    it, and a plan in steps keeps one line with the steps left ("rămâne etapa 4: …"). A new session also gets your own requests word for word, `git status`
     and the DevTrack status of open items as they are then, and can look up any message by number. On 26 questions
     about two real threads it answered 22, the note agents used to write 11; on 20 others 15 against 6 or 7.
   - One ordinary lot in four stays on your model, so the cheaper one has something to be compared with.
