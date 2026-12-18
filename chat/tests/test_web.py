@@ -942,7 +942,7 @@ class WebTest(unittest.TestCase):
         status, body = self.post_json("/api/send", {"root": root, "text": "!echo de mână"})
         self.assertEqual((status, body), (200, {"seq": 0}))
         entries = self.wait_idle(root, line[0]["seq"])
-        self.assertIn("Comanda echo de mână: ✅ cod 0", entries[-1]["html"])
+        self.assertIn("Comanda echo de mână: <b class=\"verdict\">✅ cod 0</b>", entries[-1]["html"])
         self.assertIn("<details class=\"check-out\" open>", entries[-1]["html"])
         status, body = self.post_json("/api/send", {"root": root, "text": "!"})
         self.assertEqual(status, 400)

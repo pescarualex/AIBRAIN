@@ -110,7 +110,7 @@ public final class ThreadHtml {
         String rest = nl < 0 ? "" : text.substring(nl + 1);
         boolean failed = head.contains("❌");
         StringBuilder b = new StringBuilder("<div class=\"check-line " + (failed ? "fail" : "pass") + "\" id=\"m" + e.seq() + "\">"
-            + "<div class=\"marker\"><span>#" + e.seq() + " · " + escape(head) + "</span></div>");
+            + "<div class=\"marker\"><span>#" + e.seq() + " · " + verdict(head) + "</span></div>");
         if (!rest.isBlank())
             b.append("<details class=\"check-out\"").append(head.startsWith("Comanda ") ? " open" : "")
              .append("><summary>Ultimele linii</summary><pre>").append(escape(rest)).append("</pre></details>");
@@ -126,6 +126,17 @@ public final class ThreadHtml {
             b.append("</div>");
         }
         return b.append("</div>").toString();
+    }
+
+    /** The head of a check's line, its verdict ("✅ trece", "❌ pică (cod 1)") set apart so that it reads at a glance. */
+    static String verdict(String head) {
+        int at = head.indexOf("✅");
+        if (at < 0) at = head.indexOf("❌");
+        if (at < 0) return escape(head);
+        int end = head.indexOf(" · ", at);
+        if (end < 0) end = head.length();
+        return escape(head.substring(0, at)) + "<b class=\"verdict\">" + escape(head.substring(at, end)) + "</b>"
+            + escape(head.substring(end));
     }
 
     /** A message waiting in the queue, as a faded bubble with a button that takes it out. */
@@ -375,7 +386,7 @@ public final class ThreadHtml {
     /** The thread's style sheet (dark theme, bubbles, avatars, code boxes). */
     public static final String CSS = """
         :root { --bg:#0F1115; --fg:#E8EAF0; --dim:#8F96A6; --line:#222632; --line2:#2A2F3B; --code:#12151C;
-                --claude:#F08A93; --codex:#8DB2F7; --both:#E0A84E; --user:#1E2330; --accent:#E0A84E; --err:#FF7A7A; }
+                --claude:#F08A93; --codex:#8DB2F7; --both:#E0A84E; --user:#1E2330; --accent:#E0A84E; --err:#FF7A7A; --ok:#7FD1A0; }
         html,body { margin:0; background:var(--bg); color:var(--fg);
                     font:17px/1.6 "Adwaita Sans","Noto Sans","Inter","Segoe UI",sans-serif; overflow-x:hidden; }
         #log { max-width:900px; margin:0 auto; padding:24px 28px 32px; }
@@ -432,7 +443,12 @@ public final class ThreadHtml {
         .check-line .marker { margin-bottom:8px; }
         .check-line .marker > span, .marker.pending > span { min-width:0; overflow-wrap:anywhere; }
         .marker > span { min-width:0; overflow-wrap:anywhere; white-space:pre-line; text-align:left; }
-        .check-line.fail .marker { color:var(--err); }
+        .check-line.pass .marker { color:var(--ok); } .check-line.fail .marker { color:var(--err); }
+        .check-line.pass .marker::before, .check-line.pass .marker::after { background:#2E5A40; }
+        .check-line.fail .marker::before, .check-line.fail .marker::after { background:#6A2E33; }
+        .check-line .verdict { font-weight:700; padding:1px 8px; border-radius:6px; white-space:nowrap; }
+        .check-line.pass .verdict { background:#173524; color:#9BE3B5; }
+        .check-line.fail .verdict { background:#3E1A1E; color:#FF9A9A; }
         .check-out { margin:0 auto; max-width:900px; font-size:13px; color:#9AA1B1; }
         .check-out summary { cursor:pointer; text-align:center; }
         .check-out pre { white-space:pre-wrap; overflow-wrap:anywhere; background:#12151C; border:1px solid var(--line);
