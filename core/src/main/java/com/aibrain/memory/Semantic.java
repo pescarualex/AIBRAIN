@@ -52,7 +52,7 @@ final class Semantic {
         System.out.printf("semantic sync complete: %d segments indexed (model %s)%n", total, model);
     }
 
-    private static int indexBatch(String model, int limit) throws Exception {
+    static int indexBatch(String model, int limit) throws Exception {
         int indexed = 0;
         try (Connection c = Db.open()) {
             List<Segment> all = segments(c);

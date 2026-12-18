@@ -103,6 +103,8 @@ final class Db {
         if (p.getParent() != null) Files.createDirectories(p.getParent());
         Connection c = DriverManager.getConnection("jdbc:sqlite:" + p);
         try (Statement st = c.createStatement()) {
+            // The chat writes to the same file: wait for its write to end instead of failing at once.
+            st.execute("PRAGMA busy_timeout=10000");
             for (String stmt : SCHEMA) st.execute(stmt);
             // migration: add segments.start_seq to databases created before it existed
             try {

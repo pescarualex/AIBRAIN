@@ -8,7 +8,12 @@ package com.aibrain.memory;
 public final class Main {
 
     public static void main(String[] args) throws Exception {
-        String cmd = args.length > 0 ? args[0] : "ingest";
+        if (args.length == 0) {
+            System.err.println("Usage: java -jar memory.jar <subcommand> [args]  (ingest, pending, spine, set-segments, "
+                + "semantic-sync, search, recall, stats, ...)");
+            System.exit(2);
+        }
+        String cmd = args[0];
         switch (cmd) {
             case "ingest"       -> Ingest.run(args);
             case "ingest-codex" -> Ingest.runCodex();

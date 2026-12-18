@@ -108,6 +108,10 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.5.4</version>
                 <configuration>
+                    <!-- Java's user.home does not follow HOME: the memory's import reads it. -->
+                    <systemPropertyVariables>
+                        <user.home>${junit.dir}/home</user.home>
+                    </systemPropertyVariables>
                     <environmentVariables>
                         <HOME>${junit.dir}/home</HOME>
                         <AIBRAIN_DB>${junit.dir}/memory.db</AIBRAIN_DB>
@@ -119,6 +123,7 @@
                         <MOCK_STATE>${junit.dir}/state</MOCK_STATE>
                         <AIBRAIN_CHAT_RELEVANT>off</AIBRAIN_CHAT_RELEVANT>
                         <AIBRAIN_CHAT_ROUTER>off</AIBRAIN_CHAT_ROUTER>
+                        <AIBRAIN_INDEX_SEMANTIC>off</AIBRAIN_INDEX_SEMANTIC>
                         <AIBRAIN_CHAT_COLOR>never</AIBRAIN_CHAT_COLOR>
                         <AIBRAIN_TURN_MAX_FILE>4096</AIBRAIN_TURN_MAX_FILE>
                         <GIT_AUTHOR_NAME>t</GIT_AUTHOR_NAME>
@@ -154,6 +159,10 @@
                     <timeoutConstant>8000</timeoutConstant>
                     <outputFormats><outputFormat>HTML</outputFormat><outputFormat>XML</outputFormat></outputFormats>
                     <timestampedReports>false</timestampedReports>
+                    <!-- Java's user.home does not follow HOME: the memory's import reads it. -->
+                    <systemPropertyVariables>
+                        <user.home>${junit.dir}/home</user.home>
+                    </systemPropertyVariables>
                     <environmentVariables>
                         <HOME>${junit.dir}/home</HOME>
                         <AIBRAIN_DB>${junit.dir}/memory.db</AIBRAIN_DB>
@@ -165,6 +174,7 @@
                         <MOCK_STATE>${junit.dir}/state</MOCK_STATE>
                         <AIBRAIN_CHAT_RELEVANT>off</AIBRAIN_CHAT_RELEVANT>
                         <AIBRAIN_CHAT_ROUTER>off</AIBRAIN_CHAT_ROUTER>
+                        <AIBRAIN_INDEX_SEMANTIC>off</AIBRAIN_INDEX_SEMANTIC>
                         <AIBRAIN_CHAT_COLOR>never</AIBRAIN_CHAT_COLOR>
                         <AIBRAIN_TURN_MAX_FILE>4096</AIBRAIN_TURN_MAX_FILE>
                         <GIT_AUTHOR_NAME>t</GIT_AUTHOR_NAME>

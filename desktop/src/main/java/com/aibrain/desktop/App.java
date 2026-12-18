@@ -39,6 +39,7 @@ public class App extends Application {
     private String session; private int rangeStart,rangeEnd,lastSeq,firstSeq; private long selectionVersion=0,queryVersion=0;
 
     @Override public void start(Stage stage) {
+        com.aibrain.chat.MemoryIndexer.schedule();   // the memory kept up to date, once an hour
         Label brand=new Label("AIBRAIN");brand.getStyleClass().add("wordmark");stats.getStyleClass().add("stats");
         search.setPromptText("Search memory…"); project.setPromptText("Project filter");project.setPrefWidth(150);since.setPromptText("Since: YYYY-MM-DD");since.setPrefWidth(205);
         source.getItems().addAll("All sources","Claude Code","Claude AI","Codex","AIBRAIN Chat");source.getSelectionModel().selectFirst();

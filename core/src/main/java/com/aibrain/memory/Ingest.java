@@ -42,6 +42,16 @@ final class Ingest {
         }
     }
 
+    /** All three sources; each session is committed on its own, so the chat never waits long for the file. */
+    static int[] all() throws Exception {
+        try (Connection c = Db.open()) {
+            c.setAutoCommit(false);
+            int[] a = ingestClaudeCode(c), b = ingestCodex(c, CODEX_SESSIONS), d = ingestChat(c);
+            c.commit();
+            return new int[]{a[0] + b[0] + d[0], a[1] + b[1] + d[1]};
+        }
+    }
+
     static void runCodex() throws Exception {
         try (Connection c = Db.open()) {
             c.setAutoCommit(false);
@@ -114,6 +124,7 @@ final class Ingest {
             if (mtime != Files.getLastModifiedTime(file).toMillis() || Files.size(file) != Long.parseLong(signature.substring(signature.indexOf(':') + 1))) continue;
             replaceSession(c, sid, "codex", Recall.projectKey(cwd), title, started, ended,
                 file.toString(), signature, msgs);
+            if (!c.getAutoCommit()) c.commit();
             sessions++;
             messages += msgs.size();
         }
@@ -187,6 +198,7 @@ final class Ingest {
                 if (alreadyCurrent(c, sid, sig, -1)) continue;
                 replaceSession(c, sid, CHAT_SOURCE, t.project(), title == null ? "(AIBRAIN chat)" : title,
                     msgs.get(0).ts(), msgs.get(msgs.size() - 1).ts(), "chat:" + t.root(), sig, msgs);
+                if (!c.getAutoCommit()) c.commit();
                 sessions++;
                 messages += msgs.size();
             }
@@ -247,6 +259,7 @@ final class Ingest {
             String title = firstUser != null ? firstUser : "(Claude Code session)";
             replaceSession(c, sid, "claude_code", project, title, started, ended,
                            f.toString(), sig, msgs);
+            if (!c.getAutoCommit()) c.commit();
             newS++;
             newM += msgs.size();
         }

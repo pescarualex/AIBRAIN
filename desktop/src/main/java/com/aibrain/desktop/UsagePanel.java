@@ -26,6 +26,9 @@ import java.util.List;
 final class UsagePanel extends ScrollPane {
 
     private final VBox cards = new VBox(14);
+    /** The memory's card, first: kept apart, it is redrawn on its own timer. */
+    private final VBox memory = new VBox();
+    private Runnable indexNow = () -> {};
 
     UsagePanel() {
         getStyleClass().add("usage-panel");
@@ -36,7 +39,7 @@ final class UsagePanel extends ScrollPane {
         cards.getStyleClass().add("usage-cards");
         Label title = new Label("Consum");
         title.getStyleClass().add("usage-title");
-        VBox box = new VBox(14, title, cards);
+        VBox box = new VBox(14, title, memory, cards);
         box.getStyleClass().add("usage-box");
         setContent(box);
         // JavaFX moves ~40 px per wheel notch, slow for a long column: as far as in the thread beside it.
@@ -47,6 +50,26 @@ final class UsagePanel extends ScrollPane {
             e.consume();
         });
         show(java.util.Arrays.asList(null, null), List.of(), List.of(), List.of(), null);
+    }
+
+    void onIndexNow(Runnable r) {
+        indexNow = r;
+    }
+
+    /** The memory's card: its state, figures and the button that indexes now. */
+    void memory(com.aibrain.chat.MemoryIndexer.Card m) {
+        VBox card = section("Memorie AIBRAIN", List.of(new RouterCard.Section("", m.rows())), "", m.state());
+        card.getChildren().removeIf(n -> n instanceof Label l && l.getText().isEmpty());   // the unnamed section
+        javafx.scene.control.Button now = new javafx.scene.control.Button(m.running() ? "Indexează…" : "Indexează acum");
+        now.setDisable(m.running());
+        now.getStyleClass().add("memory-index");
+        now.setOnAction(e -> {
+            now.setDisable(true);
+            now.setText("Indexează…");
+            indexNow.run();
+        });
+        card.getChildren().add(now);
+        memory.getChildren().setAll(card);
     }
 
     /** usage and status in agent order: claude, codex; an entry may be null, as is {@code state} before a project opens. */

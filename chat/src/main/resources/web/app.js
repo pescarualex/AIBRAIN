@@ -148,7 +148,7 @@ function apply(r) {
   setRunning(r.running);
   AIBRAIN.syncQueued(log, r.queued || [], prepare);
   if (!(r.queued || []).length) clearQueuedHint();
-  renderUsage(r.usage, r.kpis || [], r.journal || [], r.router);
+  renderUsage(r.usage, r.kpis || [], r.journal || [], r.router, r.memory);
   if (stick) toBottom();
   if (!log.children.length) log.innerHTML = '<div class="empty">Niciun mesaj încă. Începe cu @claude, @codex sau @both.</div>';
   else { const empty = log.querySelector('.empty'); if (empty && log.children.length > 1) empty.remove(); }
@@ -341,9 +341,19 @@ function kpiCard(title, sections, none, state) {
       + '</div><div class="val">' + esc(r.value) + '</div></div>').join('') + '</div>').join('') : '<div class="dim">' + none + '</div>') + '</div>';
 }
 
-function renderUsage(cards, kpis, journal, state) {
+// The memory's card, first: its state, figures and the button that indexes now.
+function memoryCard(m) {
+  if (!m) return '';
+  return '<div class="card kpi memory"><b class="name">Memorie AIBRAIN</b>'
+    + '<div class="state ' + (m.state.on ? 'on' : 'off') + '">' + esc(m.state.title) + '</div><div class="dim">' + esc(m.state.detail) + '</div>'
+    + '<div class="rows">' + m.rows.map((r) => '<div title="' + esc(r.tip).replace(/"/g, '&quot;') + '"><div class="lbl">' + esc(r.label)
+      + '</div><div class="val">' + esc(r.value) + '</div></div>').join('') + '</div>'
+    + '<button class="act" id="indexNow"' + (m.running ? ' disabled' : '') + '>' + (m.running ? 'Indexează…' : 'Indexează acum') + '</button></div>';
+}
+
+function renderUsage(cards, kpis, journal, state, memory) {
   const box = $('usage');
-  box.innerHTML = cards.map((c) => {
+  box.innerHTML = memoryCard(memory) + cards.map((c) => {
     let h = '<div class="card ' + c.agent + '"><div class="top"><div class="av ' + c.agent + '">'
       + (c.agent === 'claude' ? 'C' : 'X') + '</div><div><b class="name">' + esc(c.name) + '</b><div class="dim">'
       + esc(c.model || '') + '</div></div></div><div class="dim">' + esc(c.session) + '</div>';
@@ -362,6 +372,13 @@ function renderUsage(cards, kpis, journal, state) {
   }).join('') + kpiCard('Router · 30 de zile', kpis, 'Niciun tur măsurat încă în acest proiect.', state)
     + (journal.length ? kpiCard('Jurnalul firului', journal) : '');
 }
+
+$('usage').addEventListener('click', async (e) => {
+  const b = e.target.closest('#indexNow');
+  if (!b) return;
+  b.disabled = true; b.textContent = 'Indexează…';
+  try { await api('/api/index', {}); } catch (err) { b.disabled = false; b.textContent = 'Indexează acum'; }
+});
 
 $('usageBtn').addEventListener('click', () => {
   const open = $('usage').classList.toggle('open');

@@ -90,6 +90,22 @@ if prompt.startswith("You sort one chat message for a model router."):
          else {"type": "item.completed", "item": {"type": "agent_message", "text": lot}})
     sys.exit(0)
 
+if prompt.startswith("You split one conversation into topics"):
+    # The memory's indexer: logged apart. MOCK_TOPICS: its answer ("fail" = the call fails); without it, a topic
+    # per user message of the window, so a test sees where each window starts and ends.
+    agent = "topics"
+    time.sleep(float(os.environ.get("MOCK_DELAY_TOPICS", "0")))
+    log(result="topics")
+    said = os.environ.get("MOCK_TOPICS")
+    if said == "fail":
+        sys.exit(1)
+    if not said:
+        import re
+        seqs = re.findall(r"^\[(\d+)\] ", prompt, re.M)
+        said = json.dumps([{"topic": f"T{n}", "summary": f"S{n}", "start_seq": int(n)} for n in seqs])
+    emit({"type": "item.completed", "item": {"type": "agent_message", "text": said}})
+    sys.exit(0)
+
 if prompt.startswith("You keep the journal of a work thread"):
     # The thread's journal, kept in the background: logged apart too. MOCK_JOURNAL: its answer; "fail" = the call fails.
     agent = "journal"

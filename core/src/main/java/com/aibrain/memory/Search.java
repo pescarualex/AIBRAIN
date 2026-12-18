@@ -147,6 +147,17 @@ final class Search {
         }
         String sid = args[1];
         JsonNode data = new ObjectMapper().readTree(new String(System.in.readAllBytes()));
+        try (Connection c = Db.open()) {
+            write(c, sid, args.length > 2 ? Long.parseLong(args[2]) : null, data);
+        }
+        System.out.println("segments: " + data.size() + " written for " + sid);
+    }
+
+    /**
+     * Replace a session's topics. {@code revision}: the one {@code pending} gave (null: the session must have
+     * none, as for a session never queued); a stale one is refused, since the session changed meanwhile.
+     */
+    static void write(Connection c, String sid, Long revision, JsonNode data) throws SQLException {
         if (data == null || !data.isArray() || data.isEmpty()) throw new IllegalArgumentException("Expected a nonempty JSON list of {topic, summary}");
         int last = -1;
         for (JsonNode seg : data) {
@@ -159,8 +170,8 @@ final class Search {
                 last = start.asInt();
             }
         }
-        try (Connection c = Db.open()) {
-            c.setAutoCommit(false);
+        c.setAutoCommit(false);
+        try {
             try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM sessions WHERE id=?")) {
                 ps.setString(1, sid);
                 try (ResultSet rs = ps.executeQuery()) { if (!rs.next()) throw new SQLException("Session not found"); }
@@ -169,7 +180,7 @@ final class Search {
                 ps.setString(1, sid);
                 try (ResultSet rs = ps.executeQuery()) {
                     long current = rs.next() ? rs.getLong(1) : 0;
-                    if ((args.length <= 2 && current != 0) || (args.length > 2 && Long.parseLong(args[2]) != current))
+                    if ((revision == null && current != 0) || (revision != null && revision != current))
                         throw new SQLException("Missing or stale revision; read pending and retry");
                 }
             }
@@ -198,7 +209,11 @@ final class Search {
                 ps.executeUpdate();
             }
             c.commit();
-            System.out.println("segments: " + data.size() + " written for " + sid);
+        } catch (SQLException e) {
+            c.rollback();
+            throw e;
+        } finally {
+            c.setAutoCommit(true);
         }
     }
 

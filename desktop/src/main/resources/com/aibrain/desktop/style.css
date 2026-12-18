@@ -357,3 +357,34 @@
 .chat-bar .menu-item > .label { -fx-text-fill: #E8EAF0; -fx-font-size: 14px; }
 .chat-bar .menu-item:focused { -fx-background-color: #242A38; }
 .chat-bar .menu-item:focused > .label { -fx-text-fill: #FFFFFF; }
+
+/* The project picker: a button and its list with a search field. */
+.chat-bar .project-picker { -fx-alignment: center-left; }
+.project-popup {
+    -fx-background-color: #151820;
+    -fx-border-color: #2E3442;
+    -fx-border-radius: 12;
+    -fx-background-radius: 12;
+    -fx-padding: 10;
+    -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.55), 22, 0.2, 0, 6);
+}
+.project-search {
+    -fx-background-color: #0F1115;
+    -fx-border-color: #2A2F3B;
+    -fx-border-radius: 8;
+    -fx-background-radius: 8;
+    -fx-text-fill: #E8EAF0;
+    -fx-prompt-text-fill: #6B7280;
+    -fx-font-size: 15px;
+    -fx-padding: 8 10;
+}
+.project-list, .project-list .list-cell { -fx-background-color: #151820; -fx-padding: 0; }
+.project-list .list-cell { -fx-padding: 0 12; -fx-background-radius: 8; -fx-cursor: hand; }
+.project-list .list-cell:filled:hover { -fx-background-color: #1F2430; }
+.project-list .list-cell:filled:selected { -fx-background-color: #263049; }
+.project-name { -fx-text-fill: #E8EAF0; -fx-font-size: 15px; }
+.project-open .project-name { -fx-text-fill: #7FD1A0; -fx-font-weight: bold; }
+.project-meta { -fx-text-fill: #8F96A6; -fx-font-size: 13px; }
+
+/* The memory's card button. */
+.memory-index { -fx-font-size: 13px; -fx-padding: 5 12; }

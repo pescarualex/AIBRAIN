@@ -69,7 +69,12 @@ final class ChatPane extends BorderPane {
     private final ExecutorService turns = Executors.newCachedThreadPool(daemon("aibrain-chat-turn"));
     private final WebView web = new WebView();
     private final WebEngine page = web.getEngine();
-    private final ComboBox<ThreadInfo> projects = new ComboBox<>();
+    private final ProjectPicker projects = new ProjectPicker();
+    /** What was typed and not sent, per thread: it waits there when another project is shown. */
+    private final java.util.Map<Long, String> drafts = new java.util.HashMap<>();
+    /** The memory's card is read apart, so a slow database read never holds up the chat's. */
+    private final ExecutorService memoryReads = Executors.newSingleThreadExecutor(daemon("aibrain-memory-card"));
+    private final Timeline memoryTimer = new Timeline(new KeyFrame(Duration.seconds(4), e -> refreshMemory()));
     private final Button openProject = new Button("Deschide proiect…");
     private final Button newThread = new Button("Fir nou");
     private final Button newSession = new Button("Sesiune nouă");
@@ -129,15 +134,16 @@ final class ChatPane extends BorderPane {
         this.phone = phone;
         getStyleClass().add("chat-pane");
 
-        projects.setPromptText("Alege un proiect");
         projects.setPrefWidth(300);
         projects.setMinWidth(160);
-        projects.setButtonCell(projectCell());
-        projects.setCellFactory(lv -> projectCell());
-        projects.setOnAction(e -> {
-            ThreadInfo t = projects.getValue();
-            if (t != null && (engine == null || engine.threadId() != t.id())) open(Path.of(t.root()), t.topic());
+        projects.onPick(t -> {
+            if (engine == null || engine.threadId() != t.id()) openThread(t.root(), t.topic());
         });
+        usagePanel.onIndexNow(() -> memoryReads.submit(() -> {
+            String said = com.aibrain.chat.MemoryIndexer.start();
+            Platform.runLater(() -> status.setText(said));
+            refreshMemory();
+        }));
         openProject.setOnAction(e -> chooseProject());
         newThread.setOnAction(e -> newThread());
         newThread.setDisable(true);
@@ -279,6 +285,17 @@ final class ChatPane extends BorderPane {
         loadProjects(true);
         live.setCycleCount(Animation.INDEFINITE);
         live.play();
+        memoryTimer.setCycleCount(Animation.INDEFINITE);
+        memoryTimer.play();
+        refreshMemory();
+    }
+
+    /** The memory's card, every few seconds: a run started anywhere shows its progress. */
+    private void refreshMemory() {
+        memoryReads.submit(() -> {
+            var card = com.aibrain.chat.MemoryIndexer.card();
+            Platform.runLater(() -> usagePanel.memory(card));
+        });
     }
 
     // ---- phone (web chat) ----
@@ -386,15 +403,6 @@ final class ChatPane extends BorderPane {
         };
     }
 
-    private static ListCell<ThreadInfo> projectCell() {
-        return new ListCell<>() {
-            @Override protected void updateItem(ThreadInfo t, boolean empty) {
-                super.updateItem(t, empty);
-                setText(empty || t == null ? null : t.label() + "  ·  " + t.messages() + " mesaje");
-                setTooltip(empty || t == null ? null : new Tooltip(t.root()));
-            }
-        };
-    }
 
 
     private static SVGPath stopIcon() {
@@ -584,14 +592,15 @@ final class ChatPane extends BorderPane {
 
     private void loadProjects(boolean openFirst) {
         background(ChatEngine::threads, list -> {
-            ThreadInfo current = projects.getValue();
+            ThreadInfo current = projects.value();
             // The open thread wins (a new topic is not yet the picker's value).
             long want = engine != null ? engine.threadId() : current != null ? current.id() : -1;
-            projects.getItems().setAll(list);
+            projects.items(list);
             if (want >= 0) {
-                for (ThreadInfo t : list) if (t.id() == want) projects.setValue(t);
+                for (ThreadInfo t : list) if (t.id() == want) projects.show(t);
             } else if (openFirst && !list.isEmpty()) {
-                projects.setValue(list.get(0));   // the most recently used thread
+                projects.show(list.get(0));   // the most recently used thread
+                openThread(list.get(0).root(), list.get(0).topic());
             } else if (list.isEmpty()) {
                 script("clearLog(" + ChatHtml.js("<div class=\"empty\">Deschide un proiect pentru a începe un fir.</div>") + ")");
             }
@@ -631,6 +640,12 @@ final class ChatPane extends BorderPane {
         setEnabled(false);
         status.setText("Se deschide…");
         ChatEngine previous = engine;
+        if (previous != null) {
+            // What was typed here waits for this thread; the next one shows its own.
+            if (input.getText().isBlank()) drafts.remove(previous.threadId());
+            else drafts.put(previous.threadId(), input.getText());
+        }
+        input.clear();
         engine = null;
         working = false;
         background(() -> {
@@ -670,6 +685,11 @@ final class ChatPane extends BorderPane {
             setEnabled(true);
             refreshStatus();
             loadProjects(false);
+            String draft = drafts.remove(o.engine().threadId());
+            if (draft != null && input.getText().isBlank()) {
+                input.setText(draft);
+                input.positionCaret(draft.length());
+            }
             input.requestFocus();
             String[] next = openNext;
             openNext = null;
@@ -712,7 +732,7 @@ final class ChatPane extends BorderPane {
                 });
             } catch (Exception ex) {
                 Platform.runLater(() -> {
-                    if (restore != null && input.getText().isBlank()) input.setText(restore);
+                    if (restore != null) giveBack(e, restore);
                     warn(ex.getMessage());
                 });
             }
@@ -738,6 +758,15 @@ final class ChatPane extends BorderPane {
         MenuItem item = new MenuItem(label);
         item.setOnAction(e -> runCommand(command, null));
         return item;
+    }
+
+    /** A message that could not go: back in its thread's box, or kept for it if another thread is shown. */
+    private void giveBack(ChatEngine e, String text) {
+        if (engine == e) {
+            if (input.getText().isBlank()) input.setText(text);
+        } else {
+            drafts.putIfAbsent(e.threadId(), text);
+        }
     }
 
     private void submit() {
@@ -794,9 +823,8 @@ final class ChatPane extends BorderPane {
             } catch (ChatEngine.BusyException ex) {
                 // Taken by a turn from the phone a moment ago: nothing was stored, give the text back.
                 Platform.runLater(() -> {
-                    if (engine != e) return;
-                    if (input.getText().isBlank()) input.setText(raw);
-                    warn(ex.getMessage());
+                    giveBack(e, raw);
+                    if (engine == e) warn(ex.getMessage());
                 });
             } catch (Exception ex) {
                 Platform.runLater(() -> {
@@ -917,7 +945,6 @@ final class ChatPane extends BorderPane {
         send.setDisable(!on);
         newSession.setDisable(!on || busy);
         // Another project (or thread) can be opened while agents work: they go on in the background.
-        projects.setDisable(opening);
         openProject.setDisable(opening);
         newThread.setDisable(opening || engine == null);
     }

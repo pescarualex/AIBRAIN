@@ -676,6 +676,12 @@ public final class ChatServer {
                     case "GET /api/older" -> older(x);
                     case "POST /api/send" -> send(x);
                     case "POST /api/new" -> newSessions(x);
+                    case "POST /api/index" -> {
+                        did("indexare", null, null);
+                        ObjectNode o = M.createObjectNode();
+                        o.put("message", MemoryIndexer.start());
+                        json(x, 200, o);
+                    }
                     case "POST /api/stop" -> stop(x);
                     case "POST /api/unqueue" -> unqueue(x);
                     case "POST /api/rewind" -> rewind(x);
@@ -1055,6 +1061,7 @@ public final class ChatServer {
         o.set("kpis", M.valueToTree(p.engine.routerCard()));
         o.set("router", M.valueToTree(p.engine.routerState()));
         o.set("journal", M.valueToTree(p.engine.journalCard()));
+        o.set("memory", M.valueToTree(MemoryIndexer.card()));
         json(x, 200, o);
     }
 
@@ -1388,6 +1395,7 @@ public final class ChatServer {
         for (ChatEngine.Live l : live) parts.add(l.agent() + ":" + l.seq() + ":" + l.steps().size());
         Collections.sort(parts);
         for (ChatEngine.Queued q : queued) parts.add("q" + q.id() + (q.starting() ? "s" : ""));
+        parts.add("m" + MemoryIndexer.changes());   // the memory card's progress, when this process indexes
         return String.join(",", parts);
     }
 

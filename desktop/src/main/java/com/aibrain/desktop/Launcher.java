@@ -24,6 +24,7 @@ public final class Launcher {
             // Not PhoneAccess.port(): that class is JavaFX's, and the service has no display.
             String p = System.getenv("AIBRAIN_WEB_PORT");
             int port = p == null || !p.strip().matches("\\d{1,5}") ? com.aibrain.chat.ChatServer.DEFAULT_PORT : Integer.parseInt(p.strip());
+            com.aibrain.chat.MemoryIndexer.schedule();   // the memory kept up to date, once an hour
             com.aibrain.chat.ChatServer.serveAuto(port, out);
             return;
         }

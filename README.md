@@ -76,8 +76,20 @@ is unavailable, the desktop reports the error and ordinary search remains availa
 The desktop opens the database read-only. Source references for structured memories and
 links are checked before being shown as verified.
 
+**The memory indexes itself.** The app and the phone's service (`MemoryIndexer`) import the new
+sessions of Claude Code, Codex and the chat once an hour while no agent works, have the small model
+(`gpt-6-luna`, on Codex's quota) split them into topics, and make their vectors with local Ollama
+when at least 8 GB are free (`AIBRAIN_INDEX_MIN_FREE_GB`). Topics are redone only from where a session
+changed; a long one goes to the model in windows of about 6k tokens. Tool calls and results in the
+transcripts are left out of what the model reads. The **Memorie AIBRAIN** card, first in the Consum
+panel (desktop and phone), shows the state and figures and has **Indexează acum**. A lock on
+`~/.aibrain/index.lock` lets one process run it at a time; `AIBRAIN_AUTO_INDEX=off` turns the hourly
+run off. The database waits up to 10 s for another writer instead of failing, and the import commits
+each session on its own, so the chat never waits long for the file.
+
 The **Chat** tab is the same project chat as `dual-cli` (same threads, same `ChatEngine`), in a
-window: pick a recent project or open another one and start each message with `@claude`,
+window: pick a recent project (the picker has a search field: type, then the arrows and Enter, or one
+click) or open another one; what is typed and not sent stays with its thread when another is shown and start each message with `@claude`,
 `@codex` or `@both`, as in the terminal. Tab completes a started name, switches the recipient of a
 written message, or adds `@claude` to a message without one; a tag under the box shows who will
 get it. The box shows 3 lines and grows with the text up to 6. Enter sends and Shift+Enter adds a
