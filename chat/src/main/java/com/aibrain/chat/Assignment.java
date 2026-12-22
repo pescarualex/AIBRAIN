@@ -69,6 +69,9 @@ final class Assignment {
     TurnOutcome.Ending ending;
     TurnOutcome.Checks checks = TurnOutcome.Checks.NONE;
     String remaining, needs;
+    /** Beside {@link #needs}: the part it can do meanwhile; {@code asks}: its words name an approval that is missing. */
+    String can;
+    boolean asks;
     boolean limitClaimed;
     /** The last answer left something running: what it did is not known yet. */
     boolean background;
@@ -259,6 +262,8 @@ final class Assignment {
         checks = o.checks() == TurnOutcome.Checks.NONE && checks == TurnOutcome.Checks.PENDING ? checks : o.checks();   // a check still due is not forgotten
         remaining = o.remaining();
         needs = o.needs();
+        can = o.can();
+        asks = o.asks();
         limitClaimed = o.limitClaimed();
         background = o.background();
         status = switch (o.state()) {

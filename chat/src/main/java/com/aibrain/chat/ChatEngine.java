@@ -818,6 +818,7 @@ public final class ChatEngine implements AutoCloseable {
     private static String task(Assignment a) {
         return "Go on with the work under way until it is complete: " + a.objective + "\n"
             + (a.remaining == null ? "" : "Left, as you said: " + a.remaining + "\n")
+            + (a.needs == null ? "" : "Not approved: " + a.needs + ". Do only this: " + a.can + "\n")
             + (a.checks == TurnOutcome.Checks.PASS || a.checks == TurnOutcome.Checks.NONE ? "" : "Verification still required (" + a.checks + ").\n")
             + (a.limitClaimed ? "You named an execution limit; AIBRAIN saw your turn end normally and has no limit that stopped it.\n" : "")
             + "Look first at the state of the files. Do only what the user has authorized. Do not repeat a push, a deploy, an installation, a virtual machine run or"

@@ -11,8 +11,15 @@ import java.util.regex.Pattern;
  * How a turn ended (the CLI's side) apart from where that leaves the work (the user's side): a process that ended
  * well does not say the work is done. The work's state comes from what the agent declares in its last line, checked
  * against its own words, the turn's ending and the project's check. Without evidence it is UNKNOWN, never a guess.
+ * {@code can}: what the agent says it can do now without what it {@code needs}; {@code asks}: its words name an approval
+ * that is missing, whatever it declared.
  */
-record TurnOutcome(Ending ending, State state, String remaining, String needs, Checks checks, boolean limitClaimed, boolean background) {
+record TurnOutcome(Ending ending, State state, String remaining, String needs, Checks checks, boolean limitClaimed, boolean background,
+                   String can, boolean asks) {
+
+    TurnOutcome(Ending ending, State state, String remaining, String needs, Checks checks, boolean limitClaimed, boolean background) {
+        this(ending, state, remaining, needs, checks, limitClaimed, background, null, false);
+    }
 
     enum Ending { FINAL_ANSWER, EMPTY, CANCELLED, TIMEOUT, PROVIDER_LIMIT, NETWORK, ERROR }
 
@@ -31,7 +38,8 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         status is about ALL the work the user asked for, not this turn: COMPLETED (an investigation or an answer can be complete \
         without code), PARTIAL (work is left that you can do yourself), BLOCKED (something outside stops you), AWAITING_APPROVAL \
         (a permission, grant or decision of the user is missing). remaining: what is left, short. needs: the smallest thing the \
-        user must do, only for the last two. checks: pass, fail, pending or none, as they really ran. Do not stop with PARTIAL \
+        user must do; what needs a permission is never yours to do, whatever else is left. can: only when something is needed and part \
+        of the rest does not depend on it: that part, with status PARTIAL. checks: pass, fail, pending or none, as they really ran. Do not stop with PARTIAL \
         while you can go on, and name a time or execution limit only if a tool reported it.
         """;
 
@@ -64,7 +72,14 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         + "|nu (?:este|e|sunt) (?:inca )?(?:gata|complet\\w*|terminat\\w*|finalizat\\w*|incheiat\\w*)\\b(?! de productie)"
         + "|nu am (?:terminat|finalizat|incheiat|reusit sa (?:termin|finalizez|inchei))|am finalizat doar|am terminat doar|doar partial"
         + "|(?:is|are) not (?:yet )?(?:complete|finished|done)|(?:have|has) not (?:been )?(?:finished|completed)|did(?: not|n't) finish|only partially)\\b"),
-        APPROVAL = Pattern.compile("\\b(?:astept|asteapta|necesita|cere|am nevoie de|lipseste|fara|awaiting|waiting for|needs?|requires?|missing)\\b.{0,60}\\b(?:aprobar\\w*|aprobi|acordul|permisiun\\w*|grant\\w*|autorizar\\w*|approval|permission|authori[sz]ation)\\b"),
+        APPROVAL = Pattern.compile("\\b(?:astept\\w*|necesita|cere|cer|am cerut|am nevoie de|e nevoie de|lipseste|fara|await\\w*|wait(?:ing)? for|needs?|requires?|requesting|requested|request|missing|pending|(?:cannot|can't|unable)\\b.{0,60}\\bwithout)\\b.{0,60}\\b(?:"
+            + "aprobar\\w*|aprobi|acordul|permisiun\\w*|grant\\w*|autorizar\\w*|approval|permissions?|authori[sz]ation|elevation|sudo)\\b"
+            + "|\\b(?:approval|permission|authori[sz]ation|aprobarea|permisiunea|acordul|autorizarea)\\b.{0,20}\\b(?:required|needed|missing|pending|necesar\\w*|lipseste)\\b"),
+        /** What is left is the approval itself. */
+        APPROVAL_FIRST = Pattern.compile("^(?:explicit |your |user |the )?(?:approval|permission|authori[sz]ation|aprobarea|acordul|permisiunea|autorizarea)\\b"),
+        NO_APPROVAL = Pattern.compile("\\b(?:nu (?:mai )?(?:(?:e|este|am) nevoie de|necesita|cere)|(?:does|do) ?(?:not|n't) (?:need|require)|not (?:needed|required)|no(?: further| more)?|fara nicio) (?:\\w+ ){0,2}(?:aprobar\\w*|acord\\w*|permisiun\\w*|autorizar\\w*|approvals?|permissions?|authori[sz]ation)\\b"),
+        /** In what the agent {@code needs}: the user's word, not a thing (a key, a machine). */
+        CONSENT = Pattern.compile("\\b(?:aprob|acord|permisi|grant|autoriz|confirm|deci[dzs]|approv|permission|authori[sz]|consent|elevat|sudo|alege|choos|choice)"),
         LIMIT = Pattern.compile("\\blimit\\w*\\s+(?:maxim\\w*\\s+)?(?:de|ale?|a)?\\s*(?:executi\\w*|sesiun\\w*|timp\\w*|context\\w*|turul\\w*|turei|tur\\b|token\\w*|unelt\\w*|rulare)|\\b(?:execution|session|context|time|turn|token|tool)(?:[- ]\\w+)? (?:limit|budget)\\b|\\b(?:am ramas|ramas) fara (?:timp|context|tokeni)|\\bran out of (?:time|context|tokens)"),
         BACKGROUND = Pattern.compile("\\b(?:ruleaza|ruland|merge) (?:inca |acum )?in (?:fundal|background)|\\b(?:still|is|keeps) running(?: in the background)?\\b|\\binca (?:ruleaza|e in curs)\\b");
 
@@ -114,7 +129,26 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
             default -> Checks.NONE;
         };
         if (state == State.COMPLETED && checks == Checks.FAIL) state = State.PARTIAL;
-        return new TurnOutcome(ending, state, remaining, needs, checks, limit, background);
+        String can = said == null ? null : line(said, "can");
+        boolean asks = asks(plain) || remaining != null && (asks(Router.plain(remaining)) || APPROVAL_FIRST.matcher(Router.plain(remaining)).find());
+        if (can != null && !independent(Router.plain(can), needs == null ? "" : Router.plain(needs))) can = null;
+        // What it needs from the user decides, not that it says it could go on; only a part named apart may.
+        if (state == State.PARTIAL && needs != null && can == null) state = CONSENT.matcher(Router.plain(needs)).find() ? State.AWAITING_APPROVAL : State.BLOCKED;
+        return new TurnOutcome(ending, state, remaining, needs, checks, limit, background, can, asks && can == null);
+    }
+
+    private static boolean asks(String plain) {
+        return APPROVAL.matcher(NO_APPROVAL.matcher(plain).replaceAll(" ")).find();
+    }
+
+    /** What the agent {@code can} do is not what it {@code needs} an approval for: no word of substance in common. */
+    private static boolean independent(String can, String needs) {
+        if (CONSENT.matcher(can).find()) return false;
+        for (String w : needs.split("\\W+")) {
+            if (w.length() < 5 || w.matches("pentru|inainte|before|after|explicit|project|proiect\\w*") || CONSENT.matcher(w).find()) continue;
+            if (Pattern.compile("\\b" + w.substring(0, 5)).matcher(can).find()) return false;
+        }
+        return true;
     }
 
     private static JsonNode declared(String text) {

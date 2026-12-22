@@ -45,6 +45,8 @@ final class Recovery {
         if (limits.times() <= 0) return new Next(Move.STOP, null);
         if (destructive) return new Next(Move.STOP, "Nu continui singur: turul a rulat o comandă care nu se poate anula." + left + " Scrie „continuă” după ce verifici.");
         if (a.background) return new Next(Move.STOP, "Nu continui singur: agentul spune că o comandă încă rulează, iar rezultatul ei nu e cunoscut." + left + " Scrie „continuă” după ce se termină.");
+        if (a.asks) return new Next(Move.STOP, "Nu continui singur: agentul pomenește un acord care lipsește." + left + " Scrie-i ce aprobi, sau „continuă”.");
+        if (a.needs != null && a.stalled > 0) return new Next(Move.STOP, "Mai e doar ce are nevoie de tine: " + a.needs + "." + left);
         if (a.continuations >= limits.times())
             return new Next(Move.STOP, "Am continuat singur de " + a.continuations + " ori și lucrarea tot nu e gata." + left + " Scrie „continuă” ca să meargă mai departe.");
         if (a.tokens >= limits.tokens())
