@@ -176,6 +176,11 @@ class EvidenceTest extends ChatEngineTestBase {
             : "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"" + text + "\"}]}}\n";
     }
 
+    /** What AIBRAIN gave the agent: the text of {@link #prompt}. */
+    private static String sent(String agent, int seq) {
+        return "x</aibrain-chat>\n\nNew message #" + seq + " from user to " + agent + ":\ncontinuă";
+    }
+
     private static final String STARTED = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"t\"}}\n";
 
     private static String record(String agent, String model, String effort) {
@@ -190,12 +195,16 @@ class EvidenceTest extends ChatEngineTestBase {
 
     /** The verdict on turn #7 of a session that held {@code before} when it started and {@code after} more at its end. */
     private String verdict(String agent, String before, String after) throws Exception {
+        return verdict(agent, before, after, sent(agent, 7));
+    }
+
+    private String verdict(String agent, String before, String after, String sent) throws Exception {
         Path f = file(agent);
         Files.writeString(f, before);
         long from = Execution.size(agent, id);
         Files.writeString(f, after, StandardOpenOption.APPEND);
         return Execution.check(new Router.Step(agent.equals("claude") ? "sonnet" : asked(agent), "high", false, false), true, null, null,
-            Execution.ran(agent, id, from, 7)).verdict();
+            Execution.ran(agent, id, from, sent)).verdict();
     }
 
     @ParameterizedTest
@@ -266,7 +275,7 @@ class EvidenceTest extends ChatEngineTestBase {
         String good = record(agent, asked(agent), "high"), quoting = prompt(agent, 8).replace("continuă", "New message #7 from user to " + agent);
         assertEquals("UNVERIFIED", verdict(agent, "", whole(agent, 7, "") + (agent.equals("codex") ? started(8) + good + quoting : quoting + good)));
         String history = prompt(agent, 7).replace("x</aibrain-chat>", "New message #3 from user</aibrain-chat>");
-        assertEquals("MATCH", verdict(agent, "", agent.equals("codex") ? started(7) + good + history : history + good), "istoricul din mesaj nu îi schimbă numărul");
+        assertEquals("MATCH", verdict(agent, "", agent.equals("codex") ? started(7) + good + history : history + good, sent(agent, 7).replace("x</aibrain-chat>", "New message #3 from user</aibrain-chat>")), "istoricul din mesaj nu îi schimbă numărul");
     }
 
     @Test
@@ -303,12 +312,12 @@ class EvidenceTest extends ChatEngineTestBase {
     @Test
     void aFileThatIsNotThereOrGotShorterProvesNothing() throws Exception {
         for (String agent : List.of("claude", "codex")) {
-            assertTrue(Execution.ran(agent, UUID.randomUUID().toString(), 0, 7).isEmpty());
-            assertTrue(Execution.ran(agent, null, 0, 7).isEmpty());
+            assertTrue(Execution.ran(agent, UUID.randomUUID().toString(), 0, sent(agent, 7)).isEmpty());
+            assertTrue(Execution.ran(agent, null, 0, sent(agent, 7)).isEmpty());
             Files.writeString(file(agent), prompt(agent, 7) + record(agent, asked(agent), "high"));
-            assertFalse(Execution.ran(agent, id, 0, 7).isEmpty());
-            assertTrue(Execution.ran(agent, id, 100_000, 7).isEmpty(), "altă scriere a fișierului");
-            assertTrue(Execution.ran(agent, id, 0, 77).isEmpty(), "mesajul altei ture");
+            assertFalse(Execution.ran(agent, id, 0, sent(agent, 7)).isEmpty());
+            assertTrue(Execution.ran(agent, id, 100_000, sent(agent, 7)).isEmpty(), "altă scriere a fișierului");
+            assertTrue(Execution.ran(agent, id, 0, sent(agent, 77)).isEmpty(), "mesajul altei ture");
             assertEquals(0, Execution.size(agent, null));
         }
     }
@@ -329,7 +338,7 @@ class EvidenceTest extends ChatEngineTestBase {
 
     private static String ran(String agent, String session, long from) {
         StringBuilder b = new StringBuilder();
-        for (Execution.Seen s : Execution.ran(agent, session, from, 7)) b.append(s.model()).append(' ').append(s.effort()).append(';');
+        for (Execution.Seen s : Execution.ran(agent, session, from, "New message #7 from user" + (agent.equals("claude") ? " to claude" : ""))) b.append(s.model()).append(' ').append(s.effort()).append(';');
         return b.toString();
     }
 
@@ -351,7 +360,7 @@ class EvidenceTest extends ChatEngineTestBase {
         file("claude", "s-late", answer("claude-sonnet-5-6", "low"), result, answer("claude-sonnet-5-6", "low"));
         assertEquals("", ran("claude", "s-late", 0), "rezultatul unei unelte nu e mesajul turei");
         file("claude", "s-other", asked(7), answer("claude-opus-5-6", "high"), "{\"type\":\"user\",\"message\":{\"content\":\"o notă\"}}", answer("claude-opus-5-6", "low"));
-        assertEquals("claude-opus-5-6 high;claude-opus-5-6 low;", ran("claude", "s-other", 0), "ce urmează în aceeași tură rămâne al ei");
+        assertEquals("claude-opus-5-6 high;", ran("claude", "s-other", 0), "un alt mesaj, fără identitate: ce urmează nu se știe al cui e");
         assertEquals("", ran("claude", "s-other", 1_000_000), "un fișier mai scurt decât era nu dovedește nimic");
         assertEquals("", ran("claude", "../s-other", 0));
         assertEquals("", ran("claude", "nu-e", 0));
@@ -360,7 +369,7 @@ class EvidenceTest extends ChatEngineTestBase {
 
     @Test
     void ofCodexsRecordsOnlyItsOwnTasksCount() throws Exception {
-        String start = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}", prompt = "{\"type\":\"response_item\",\"payload\":{\"role\":\"user\",\"text\":\"New message #%d from user\"}}";
+        String start = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}", prompt = "{\"type\":\"response_item\",\"payload\":{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"New message #%d from user\"}]}}";
         String on = "{\"type\":\"turn_context\",\"payload\":{\"model\":\"%s\",\"effort\":\"%s\"}}";
         file("codex", "c-own", start, on.formatted("gpt-6.1-terra", "low"), prompt.formatted(6), start, on.formatted("gpt-6.2-sol", "high"), prompt.formatted(7), on.formatted("gpt-6.2-sol", "high"), on.formatted("gpt-6.2-sol", "medium"));
         assertEquals("gpt-6.2-sol high;gpt-6.2-sol medium;", ran("codex", "c-own", 0));

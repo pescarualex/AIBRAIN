@@ -960,9 +960,10 @@ public final class ChatEngine implements AutoCloseable {
         int escalations = router != null && router.escalated() ? 1 : 0;
         boolean retried = false;
         long from = Execution.size(name, session);
+        String sent = built.text();       // what tells this turn from every other in the session's file
         try {
             if (steps.stopped) throw new IllegalStateException(Agents.STOPPED_BY_USER);
-            r = agent.run(session, built.text(), workdir, onSession, onStep, plan);
+            r = agent.run(session, sent, workdir, onSession, onStep, plan);
             if (!r.ok() && r.sessionMissing()) {
                 // The CLI no longer knows the stored session: start a new one with a limited recent history.
                 note = "sesiune nouă (cea veche nu mai există)" + (note == null ? "" : " · " + note);
@@ -970,7 +971,8 @@ public final class ChatEngine implements AutoCloseable {
                 Prompts.Built again = Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, seq, text,
                     recipients, true, 0, journal(router, seq, name));
                 Prompts.Built whole = hinted(again, router);
-                r = agent.run(null, (auto ? Prompts.automatic(whole, seq) : whole).text(), workdir, onSession, onStep, plan);
+                sent = (auto ? Prompts.automatic(whole, seq) : whole).text();
+                r = agent.run(null, sent, workdir, onSession, onStep, plan);
             }
         } catch (Exception | OutOfMemoryError e) {
             r = new Result(false, null, null, String.valueOf(e.getMessage()), false);
@@ -985,7 +987,7 @@ public final class ChatEngine implements AutoCloseable {
             if (!clean.equals(told)) r = new Result(r.ok(), r.sessionId(), clean.isBlank() ? Agents.EMPTY : clean, r.error(), r.sessionMissing(), r.usage(), r.tokens());
         }
         String in = r.sessionId() != null ? r.sessionId() : started[0];
-        Execution.Checked ran = verified(name, router, Execution.ran(name, in, in != null && in.equals(session) ? from : 0, seq));
+        Execution.Checked ran = verified(name, router, Execution.ran(name, in, in != null && in.equals(session) ? from : 0, sent));
         Execution.Seen seen = ran.seen();
         if (Execution.MISMATCH.equals(ran.verdict()))
             note = (note == null ? "" : note + " · ") + "⚠ a rulat pe " + seen.model() + (seen.effort() == null ? "" : " " + seen.effort()) + ", nu pe ce era cerut";
