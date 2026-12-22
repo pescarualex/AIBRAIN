@@ -475,4 +475,84 @@ class ParityTest extends ChatEngineTestBase {
         assertEquals(id, work(e, P.CLAUDE).id);
         assertNull(work(e, P.CODEX).preference());
     }
+
+    // ---- found by changing the code: rules no other test watched ----
+
+    @ParameterizedTest
+    @EnumSource(P.class)
+    void aRenewalInsideTheWorkIsNotAChanceToCompare(P p) throws Exception {
+        ChatEngine e = adaptive("control-renew-" + p.agent);
+        knob("MOCK_JOURNAL", "{\"close\":[],\"add\":[]}");
+        lot("STANDARD", "MEDIUM", "NEW");
+        for (int i = 0; i < 3; i++) send(e, "@" + p.agent + " repară lotul " + i);
+        journaled(e);
+        RouterShadow.renewAt = 1000;
+        send(e, "@" + p.agent + " continuă");
+        assertFalse(resumes(last(p)));
+        assertEquals(p.cheap + " medium", ran(p), "aceeași lucrare, același model, și în sesiunea nouă");
+    }
+
+    @ParameterizedTest
+    @EnumSource(P.class)
+    void aCorrectionRenewsOnlyAVeryLargeSession(P p) throws Exception {
+        ChatEngine e = adaptive("corrected-" + p.agent);
+        knob("MOCK_JOURNAL", "{\"close\":[],\"add\":[]}");
+        lot("STANDARD", "MEDIUM", null);
+        send(e, "@" + p.agent + " repară exportul");
+        journaled(e);
+        long size;
+        try (ChatStore s = new ChatStore(ChatBridge.open())) {
+            size = s.usage(e.threadId(), p.agent).last().contextUsed();
+        }
+        RouterShadow.renewAt = size * 10 / 18;                     // 1.8 times the threshold: huge, but the correction stays with what it corrects
+        send(e, "@" + p.agent + " nu merge butonul");
+        assertTrue(p == P.CLAUDE || resumes(last(p)));             // Claude leaves the router's model in a new session anyway
+        journaled(e);
+        RouterShadow.renewAt = size / 3;
+        send(e, "@" + p.agent + " tot nu merge");
+        assertFalse(resumes(last(p)), "mult peste prag: se reînnoiește și o corecție");
+    }
+
+    private static void journaled(ChatEngine e) throws Exception {
+        try (ChatStore s = new ChatStore(ChatBridge.open())) {
+            for (int i = 0; i < 100 && Journal.behind(s, e.threadId(), Integer.MAX_VALUE) > 0; i++) Thread.sleep(50);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(P.class)
+    void afterAStoppedTurnToo(P p) throws Exception {
+        ChatEngine e = adaptive("stopped-" + p.agent);
+        lot("STANDARD", "MEDIUM", null);
+        send(e, "@" + p.agent + " repară exportul");
+        knob("MOCK_DELAY_" + p.agent.toUpperCase(), "5");
+        Heard h = new Heard();
+        Thread t = sendLater(e, "@" + p.agent + " continuă", h);
+        waitWorking(e, p.agent);
+        Thread.sleep(500);
+        e.stop();
+        join(t);
+        noKnobs();
+        assertEquals("CANCELLED", metrics(e, p).get(1).get("ending"));
+        e.command("/router off");
+        send(e, "@" + p.agent + " gata, fă altceva");
+        // The stopped work is closed: Claude starts a new session on the user's configuration, Codex goes on in its own, told the model.
+        if (p == P.CLAUDE) assertFalse(resumes(last(p)));
+        assertEquals(p == P.CLAUDE ? "" : p.own + " medium", ran(p), last(p).path("argv").toString());
+    }
+
+    @ParameterizedTest
+    @EnumSource(P.class)
+    void aLostSessionStartsAgainOnTheModelAskedFor(P p) throws Exception {
+        ChatEngine e = adaptive("lost-" + p.agent);
+        send(e, "@" + p.agent + " continuă cu " + p.word + " high");
+        String id = e.status().stream().filter(s -> s.agent().equals(p.agent)).findFirst().orElseThrow().sessionId();
+        Path state = Path.of(env("MOCK_STATE")), one = state.resolve(p.agent).resolve(id);
+        Files.delete(Files.exists(one) ? one : state.resolve(id));
+        Heard h = send(e, "@" + p.agent + " continuă");
+        assertTrue(h.reply(p.agent).ok() && h.reply(p.agent).note().contains("sesiune nouă"), h.reply(p.agent).note());
+        assertFalse(resumes(last(p)));
+        assertEquals(p.own + " high", ran(p));
+        assertEquals("MATCH", metrics(e, p).get(1).get("verified"));
+    }
 }

@@ -324,4 +324,37 @@ class ContinuationTest extends ChatEngineTestBase {
         assertEquals(TurnOutcome.State.PARTIAL, work(e, "codex").outcome);
         assertTrue(work(e, "codex").open());
     }
+
+    // ---- found by changing the code: rules no other test watched ----
+
+    @Test
+    void aStopFromAnotherProcessCountsToo() throws Exception {
+        ChatEngine e = adaptive("stop-other");
+        say("codex", left("Am făcut parserul.", "exportul"));
+        Heard h = new Heard() {
+            @Override public void reply(ChatEngine.Entry r) {
+                super.reply(r);
+                // Only the database knows: the terminal and the web chat are two processes.
+                if (r.author().equals("codex")) try (ChatStore s = new ChatStore(ChatBridge.open())) {
+                    Assignment.end(s, e.threadId(), "codex", Assignment.CANCELLED);
+                } catch (Exception x) {
+                    throw new IllegalStateException(x);
+                }
+            }
+        };
+        e.send(ChatEngine.parse("@codex repară tot"), h);
+        assertEquals(1, calls("codex").size());
+        assertFalse(work(e, "codex").open());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"claude", "codex"})
+    void theBudgetOfTheTaskHoldsForWhatGoesOnByItselfToo(String agent) throws Exception {
+        ChatEngine e = adaptive("task-budget-" + agent);
+        e.command("/task TASK-99902 buget=1");
+        say(agent, left("Pasul 1.", "a"), DONE);
+        send(e, "@" + agent + " repară tot");
+        assertEquals(1, calls(agent).size());
+        assertTrue(last(e).text().contains("bugetul task-ului"), last(e).text());
+    }
 }
