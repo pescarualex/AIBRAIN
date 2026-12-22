@@ -239,9 +239,9 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
             + "|\\b(?:wait\\w*|await\\w*|astept\\w*)\\b[^\\n]{0,40}(?:" + RUN + "[^\\n]{0,20}\\b(?:finish|complete|end|termine|incheie)\\b|\\b(?:termine|incheie)\\b[^\\n]{0,20}" + RUN + ")"
             + "|\\b(?:started|launched|triggered|kicked off|pornit|lansat)\\b[^\\n]{0,40}" + RUN + "[^\\n]{0,20}\\b(?:in the background|in fundal|in background)\\b"),
         /** Not now, not running, or somebody else's. */
-        NOT_NOW = Pattern.compile("(?:\\b(?:not|no longer|nothing|none|no \\w+|nu|nu mai|nimic\\w*)|n't)\\b[^\\n]{0,15}\\b(?:running|executing|ruleaza|" + GOING + ")\\b"
+        NOT_NOW = Pattern.compile("(?:\\b(?:not|no longer|nothing|none|no \\w+|nu|nu mai|nimic\\w*)|n't)\\b[^\\n]{0,30}\\b(?:running|executing|ruleaza|" + GOING + ")\\b"
             + "|\\b(?:was|were|era|erau|while|whenever|when|if|whether|until|cat timp|cand|daca|pana|every|daily|review\\w*|revizi\\w*|independent\\w*|audit\\w*)\\b"),
-        SERVES = Pattern.compile("\\b(?:server\\w*|servic\\w*|serviciu\\w*|daemon\\w*|app|application|aplicati\\w*|site\\w*|container\\w*|vm|machine|masina\\w*)\\b"),
+        SERVES = Pattern.compile("\\b(?:server\\w*|worker\\w*|servic\\w*|serviciu\\w*|daemon\\w*|app|application|aplicati\\w*|site\\w*|container\\w*|vm|machine|masina\\w*)\\b"),
         OVER = Pattern.compile("\\b(?:finished|completed|passed|succeeded|ended|failed|terminat|incheiat|trecut|reusit|picat|esuat)\\b"),
         SHOWN = Pattern.compile("(?s)`{3}.*?`{3}|`[^`\\n]*`|\"[^\"\\n]*\"|\\u201e[^\\u201d\\n]*\\u201d|\\u201c[^\\u201d\\n]*\\u201d");
 

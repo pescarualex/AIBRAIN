@@ -411,7 +411,7 @@ class WaitingTest extends ChatEngineTestBase {
         "The implementation is done; independent verification is still outstanding.", "Implementarea e gata, aștept verificarea independentă.", "The independent review is still in progress.", "Waiting for the reviewer.", "CI has yet to be configured by you.",
         "The dev server is running on port 8080.", "Serverul rulează acum pe portul 8080.", "The server is still running.", "The page shows a spinner while the build is running.", "Butonul e blocat cât timp build-ul încă rulează.",
         "The build was still running at noon, then it finished.", "The build is still running. The build finished: 12 tests passed.", "Build-ul încă rulează. Build-ul s-a încheiat cu bine.", "It is still running. It has finished now.",
-        "I added the label \u201eCI is still running\u201d.", "The message says \"the build is still running\".", "All tests are running successfully.", "Testele rulează pe Java 17.", "The cron job is running every hour.", "Gata.",
+        "I added the label \u201eCI is still running\u201d.", "The message says \"the build is still running\".", "All tests are running successfully.", "Testele rulează pe Java 17.", "The cron job is running every hour.", "Nu am acum o rulare în curs.", "Workerul rulează acum, testele se pot relua.", "Gata.",
     })
     void doneStaysDoneWhenNothingOfItsRuns(String said) {
         for (String fields : new String[]{"", ",\"checks\":\"pending\""}) assertEquals(State.COMPLETED, said(said + completed(fields)).state(), said + fields);
