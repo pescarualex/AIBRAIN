@@ -10,7 +10,8 @@ format AIBRAIN's ingest reads, and logs every call to $MOCK_LOG.
 Knobs: MOCK_FAIL_<AGENT>=1 fails the turn, MOCK_DELAY_<AGENT>=seconds delays it,
 MOCK_EMPTY_<AGENT>=1 ends the turn normally with an empty answer, MOCK_SILENT_<AGENT>=1 leaves its
 answer out of the session file (written late, or never), MOCK_TOTALS=1 makes Claude's modelUsage the running
-totals of the session by the model that really ran, as Claude Code reports them (else a fixed one), MOCK_EDIT_<AGENT>=path
+totals of the session by the model that really ran, as Claude Code reports them (else a fixed one), MOCK_LOOK_<AGENT>="command => output"
+makes the turn run one more command, "||" between the turns as for MOCK_SAY_, MOCK_WRITE_<AGENT>="path => content" write a file, MOCK_EDIT_<AGENT>=path
 appends a line to that project file midway, MOCK_STEPS_<AGENT>=N streams N extra tool steps
 (Claude). While it "works" it streams
 tool events as the real CLIs do (Claude: tool_use/thinking blocks; Codex: command, reasoning and
@@ -79,6 +80,36 @@ def edit():
 
 def emit(obj):
     print(json.dumps(obj, ensure_ascii=False), flush=True)
+
+def turn_of(knob):
+    """The knob's part for this turn of the folder, split at " => "; the last one repeats."""
+    v = os.environ.get(f"{knob}_{agent.upper()}")
+    if not v:
+        return None
+    parts, count = v.split("||"), state / (knob + "-" + re.sub(r"\W", "-", cwd)[-80:])
+    n = int(count.read_text()) if count.exists() else 0
+    count.write_text(str(n + 1))
+    p = parts[min(n, len(parts) - 1)].replace("\\n", "\n").split(" => ")
+    return p if len(p) == 2 else None
+
+
+def look():
+    w = turn_of("MOCK_WRITE")
+    if w:
+        (Path(cwd) / w[0]).write_text(w[1], encoding="utf-8")
+    p = turn_of("MOCK_LOOK")
+    if not p:
+        return
+    if agent == "claude":
+        emit({"type": "assistant", "parent_tool_use_id": None, "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "look", "name": "Bash", "input": {"command": p[0]}}]}})
+        emit({"type": "user", "parent_tool_use_id": None, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "look", "content": [{"type": "text", "text": p[1]}]}]}})
+    else:
+        item = {"id": "item_look", "type": "command_execution", "command": f"bash -lc '{p[0]}'"}
+        emit({"type": "item.started", "item": dict(item, status="in_progress")})
+        emit({"type": "item.completed", "item": dict(item, status="completed", exit_code=0, aggregated_output=p[1])})
+
 
 if agent == "codex" and "mcp" in args:
     # `codex [flags] mcp list --json`: the servers left after the -c overrides.
@@ -150,6 +181,7 @@ if agent == "claude":
             {"type": "tool_use", "id": f"x{i}", "name": "Read", "input": {"file_path": f"/extra/{i}.txt"}}]}})
     time.sleep(delay / 2)
     edit()
+    look()
     emit({"type": "assistant", "session_id": sid, "parent_tool_use_id": None, "message": {"role": "assistant", "content": [
         {"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "mvn -q test", "description": "teste"}}]}})
     emit({"type": "assistant", "session_id": sid, "parent_tool_use_id": "t9", "message": {"role": "assistant", "content": [
@@ -243,6 +275,7 @@ else:
                                           "status": "in_progress"}})
     time.sleep(delay / 2)
     edit()
+    look()
     emit({"type": "item.completed", "item": {"id": "item_c", "type": "command_execution", "command": "bash -lc 'rg -n cache src'",
                                             "exit_code": 0, "status": "completed"}})
     emit({"type": "item.completed", "item": {"id": "item_f", "type": "file_change", "status": "completed",

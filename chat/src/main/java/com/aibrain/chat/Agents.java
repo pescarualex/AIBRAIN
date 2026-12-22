@@ -44,6 +44,8 @@ final class Agents {
         final String agent;
         /** The agent's CLI process, once started (a turn runs one at a time). */
         volatile Process process;
+        /** What the turn looked at and got back; null when nobody asks. */
+        volatile Findings found;
 
         Owner(long thread, String agent) {
             this.thread = thread;
@@ -305,11 +307,12 @@ final class Agents {
             onSession.accept(sid);
             // stream-json (not json): only the stream carries rate_limit_event, the plan limits.
             JsonNode[] rate = {null};
+            Findings found = OWNER.get() == null ? null : OWNER.get().found;
             String[] proposed = {null}, answered = {null};
             Proc p = Proc.run(cmd, cwd, prompt, line -> {
                 if (restricted && line.contains("\"init\"")) stopIfOpen(line);
                 boolean limits = line.contains("\"rate_limit_event\"");
-                if (!limits && !line.contains("\"assistant\"")) return;
+                if (!limits && !line.contains("\"assistant\"") && !line.contains("\"tool_result\"")) return;
                 try {
                     JsonNode n = JSON.readTree(line);
                     if (limits && "rate_limit_event".equals(n.path("type").asText())) rate[0] = n.path("rate_limit_info");
@@ -322,6 +325,7 @@ final class Agents {
                                     proposed[0] = c.path("input").path("plan").asText();
                         }
                         for (ChatEngine.Step st : AgentSteps.claude(n, cwd)) onStep.accept(st);
+                        if (found != null) found.claude(n);
                     }
                 } catch (Exception ignore) {
                     // not JSON
@@ -540,6 +544,7 @@ final class Agents {
                           Consumer<ChatEngine.Step> onStep, boolean plan) throws Exception {
             Path last = Files.createTempFile("aibrain-chat-codex", ".txt");
             AgentSteps.Codex steps = new AgentSteps.Codex(cwd);
+            Findings found = OWNER.get() == null ? null : OWNER.get().found;
             try {
                 List<String> cmd = new ArrayList<>(List.of(bin("AIBRAIN_CHAT_CODEX_BIN", "codex"), "exec"));
                 if (sessionId != null) cmd.add("resume");
@@ -559,6 +564,7 @@ final class Agents {
                     if (n == null) return;
                     try {
                         for (ChatEngine.Step st : steps.line(n)) onStep.accept(st);
+                        if (found != null) found.codex(n);
                     } catch (Exception ignore) {
                         // an unexpected item shape: no step for it
                     }

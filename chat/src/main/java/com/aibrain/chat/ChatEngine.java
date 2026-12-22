@@ -923,6 +923,7 @@ public final class ChatEngine implements AutoCloseable {
         TurnGit.Snap before = TurnGit.snapshot(workdir);
         // Saved while it works: a turn cut short by the end of this process is not lost (see recover).
         Agents.Owner owner = new Agents.Owner(thread, name);
+        owner.found = new Findings(workdir);
         TurnProgress progress = TurnProgress.start(store, thread, name, seq, steps, owner);
         String[] started = {null};
         Consumer<String> onSession = sid -> {
@@ -1011,7 +1012,8 @@ public final class ChatEngine implements AutoCloseable {
             Telemetry.judged(store, measured, left, ran);
             if (work == null) return;
             try {
-                work.ended(left, told, files, Telemetry.used(store, measured));
+                java.util.Set<String> found = owner.found.seen();
+                work.ended(left, told, files, Telemetry.used(store, measured), found == null ? null : new Assignment.Evidence(found, turn == null ? null : Assignment.change(turn.diff())));
                 work.saveUnlessStopped(store);
             } catch (Exception e) {
                 System.err.println("aibrain-chat: starea lucrării nu a fost salvată: " + e.getMessage());

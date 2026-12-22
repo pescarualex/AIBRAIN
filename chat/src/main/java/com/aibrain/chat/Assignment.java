@@ -6,7 +6,10 @@ import com.fasterxml.jackson.annotation.PropertyAccessor;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -87,6 +90,9 @@ final class Assignment {
     /** New input, cache writes and output of its turns. */
     long tokens;
     String digest, explain;
+    /** What its turns have looked at, got back and changed, newest last: seen again it is not progress. */
+    List<String> found = new ArrayList<>();
+    static final int FOUND = 500;
 
     boolean open() { return ACTIVE.equals(status); }
 
@@ -254,14 +260,33 @@ final class Assignment {
     // ---- a turn's result ----
 
     /**
-     * What a turn left of the work. {@code files}: how many it changed, null = not known. Progress is a changed file or
-     * another "what is left"; the same answer again is none.
+     * What a turn did, apart from what it says: {@code seen}: the commands, reads and calls with their results ({@link Findings});
+     * {@code change}: its diff as {@link #change} tells it apart, "" for one that only formats, null when it has none to read.
      */
+    record Evidence(Set<String> seen, String change) {}
+
     void ended(TurnOutcome o, String answer, Integer files, Long used) {
+        ended(o, answer, files, used, null);
+    }
+
+    /**
+     * What a turn left of the work. {@code files}: how many it changed, null = not known. Progress is a change not made
+     * before, something newly looked at or got back with another answer, or a check that now passes. How the answer or
+     * "what is left" is worded counts only when the CLI did not say what it did ({@code evidence} null).
+     */
+    void ended(TurnOutcome o, String answer, Integer files, Long used, Evidence evidence) {
         turns++;
         if (used == null) unmeasured++; else tokens += used;
-        String now = answer == null ? "" : Integer.toHexString(Router.plain(TurnOutcome.strip(answer)).replaceAll("[\\s\\d]+", " ").hashCode());
-        boolean moved = !now.equals(digest) && (files != null && files > 0 || o.remaining() != null && !o.remaining().equals(remaining));
+        String now = answer == null ? "" : Integer.toHexString(Router.plain(TurnOutcome.strip(answer)).replaceAll("\\s+", " ").hashCode());
+        boolean said = !now.equals(digest), wrote = files != null && files > 0, moved;
+        if (evidence == null) moved = said && (wrote || o.remaining() != null && !same(remaining, o.remaining()));
+        else {
+            boolean looked = false;
+            for (String s : evidence.seen()) looked |= remember(s);
+            boolean changed = wrote && (evidence.change() == null || !evidence.change().isEmpty() && remember("diff:" + evidence.change()));
+            boolean passed = o.checks() == TurnOutcome.Checks.PASS && checks != TurnOutcome.Checks.PASS && evidence.seen().stream().anyMatch(s -> s.startsWith("run:") || s.startsWith("tool:"));
+            moved = changed || passed || said && looked;
+        }
         stalled = o.state() != TurnOutcome.State.PARTIAL || moved ? 0 : stalled + 1;
         digest = now;
         outcome = o.state();
@@ -280,6 +305,63 @@ final class Assignment {
             case CANCELLED -> CANCELLED;
             default -> ACTIVE;
         };
+    }
+
+    /** True when the work had not seen it before. */
+    private boolean remember(String what) {
+        String h = hash(what);
+        boolean fresh = !found.remove(h);
+        found.add(h);
+        if (found.size() > FOUND) found.remove(0);
+        return fresh;
+    }
+
+    static String hash(String s) {
+        try {
+            byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(h, 0, 6);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** A diff by what it changes, wherever the lines are: "" when only spaces and line ends differ, null without a diff. */
+    static String change(byte[] diff) {
+        if (diff == null) return null;
+        if (diff.length > 5_000_000) return Integer.toHexString(java.util.Arrays.hashCode(diff)) + diff.length;     // too big to read by line
+        StringBuilder all = new StringBuilder(), out = new StringBuilder(), in = new StringBuilder();
+        boolean body = false, only = true;
+        for (String l : (new String(diff, StandardCharsets.UTF_8) + "\ndiff --git").split("\n")) {
+            if (l.startsWith("diff --git")) {
+                // Each file by itself: text moved from one to another is a change.
+                only &= out.compareTo(in) == 0 && (body || all.isEmpty());
+                all.append(out).append('>').append(in).append('\n').append(l).append('\n');
+                out.setLength(0);
+                in.setLength(0);
+                body = false;
+            } else if (l.startsWith("@@")) body = true;
+            else if (!body) {
+                if (!l.startsWith("index ")) all.append(l).append('\n');
+            } else if (l.startsWith("-")) out.append(l.substring(1).replaceAll("\\s", ""));
+            else if (l.startsWith("+")) in.append(l.substring(1).replaceAll("\\s", ""));
+        }
+        return only ? "" : hash(all.toString());
+    }
+
+    private static final Set<String> SMALL = Set.of("and", "si", "the", "for", "pentru", "of", "de", "la", "in", "to", "then", "apoi", "doar", "only", "still", "inca", "mai");
+
+    /** The same things left in another order, form or (mostly) language; fewer of them is not the same. */
+    private static boolean same(String was, String now) {
+        Set<String> a = words(was), b = words(now), both = new LinkedHashSet<>(a), all = new LinkedHashSet<>(a);
+        both.retainAll(b);
+        all.addAll(b);
+        return !(both.equals(b) && b.size() < a.size()) && both.size() * 2 >= all.size();
+    }
+
+    private static Set<String> words(String s) {
+        Set<String> out = new LinkedHashSet<>();
+        for (String w : Router.plain(s == null ? "" : s).split("[^\\p{L}\\p{N}]+")) if (!w.isEmpty() && !SMALL.contains(w)) out.add(w.substring(0, Math.min(4, w.length())));
+        return out;
     }
 
     // ---- as text ----
