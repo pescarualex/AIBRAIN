@@ -226,14 +226,17 @@ How it works:
     effort", "reasoning high" (the effort alone), "doar pentru mesajul ăsta", "pentru toată sesiunea", "revino la
     selecția automată", "revino la modelul meu". It holds for the assignment unless you say otherwise, also with the router
     off, and wins over routing and comparisons. A model named in a quote, a log, code or a comparison is not a request. What the
-    CLI does not have is refused with the reason; the message is not sent on another model.
+    CLI does not have is refused with the reason; the message is not sent on another model. "Sonnet or Opus" chooses neither:
+    what you had chosen stays, and the answer's heading says so. When the router's own state cannot be read, the order still holds.
   - Work goes on by itself when an answer says it is unfinished: at most three times per assignment
     (`/router continuari=N`, `off`) and 1.5m measured tokens (`/router buget=N`). Twice without progress moves it one step
     up, never above your model; a model you asked for is kept and a stronger one only recommended. It stops at your Stop
     or your next message, at a usage limit, when an approval is needed (it says which), after a command that cannot be undone,
-    and when how the turn ended is not known.
+    while something the agent started still runs, when what it declares contradicts itself, and when how the turn ended is not
+    known. Progress is a change, a result or something newly read, not another wording. It never starts beside another turn in
+    the same folder, also of another AIBRAIN process on this computer (`~/.aibrain/workspaces.lock`).
   - `/router status` shows, per agent, the assignment and the model asked for, chosen, launched and seen in the session's
-    own file. A difference is written above the answer; no evidence reads UNVERIFIED.
+    own file by this very turn. A difference is written above the answer; no evidence reads UNVERIFIED.
   - A failed check, or a message such as "nu merge", moves the next turn one step up (at most two).
   - It never goes *above* your model by itself: it proposes it in the answer's heading, and "continuă cu
     astra" uses it for that assignment.
@@ -257,7 +260,8 @@ How it works:
   - A running Codex session changes model only for work, not for a question or a commit (the prompt cache
     would be rebuilt). A Claude session that started on your model keeps it; leaving the router's model
     starts a new one.
-  - Routed turns keep your MCP servers and subagents (except a Virtual Lab server: disabled).
+  - Routed turns keep your MCP servers and subagents (except a Virtual Lab server: disabled, also when the router fails; if
+    the list of servers cannot be read, the turn does not start).
   - `/kpi` shows what an assignment costs, and a completed one with all that was spent on unfinished ones, continuations,
     escalations and model changes; and compares the models on the same kind of work: tokens, minutes, checks, and whether your next
     message was pleased ("super!") or not. `dual-cli --route "text"` shows the word rules offline.
@@ -274,7 +278,7 @@ How it works:
 - Telemetry: every turn stores its tokens (as the CLI reports them), model, duration, retries and check
   result in `chat_turn_metrics`, never prompts. `/task TASK-12` links the thread to a DevTrack task (read
   only), `/accept`, `/reject`, `/reopen`, `/human MIN`, `/wait MIN`, `/defect SEVERITY` record what only you
-  know, and `/kpi [days]` reports per provider. What was not measured reads "indisponibil", never zero;
+  know, and `/kpi [days]` reports per provider. What was not measured reads "indisponibil", never zero, and a plan percentage the CLI did not give reads "necunoscut";
   the API cost is a list-price estimate, not subscription quota.
 - Optional environment: `AIBRAIN_CHAT_CLAUDE_BIN`, `AIBRAIN_CHAT_CODEX_BIN` (other executables, used by the
   tests), `AIBRAIN_CHAT_TIMEOUT_SEC` (per-turn limit; none by default), `AIBRAIN_CHAT_RELEVANT=off`,
