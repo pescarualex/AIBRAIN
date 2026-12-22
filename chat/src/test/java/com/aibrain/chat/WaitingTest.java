@@ -284,4 +284,14 @@ class WaitingTest extends ChatEngineTestBase {
         assertTrue(e.working().isEmpty());
         assertEquals(TurnOutcome.Checks.PENDING, work(e, agent).checks);
     }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "Gata.|\"status\":\"COMPLETED\",\"needs\":\"o privire de la tine\"|COMPLETED", "Lucrarea rămâne incompletă.|\"status\":\"BLOCKED\",\"needs\":\"cheia\"|BLOCKED",
+        "M-am oprit.|\"status\":\"BLOCKED\",\"remaining\":\"exportul\"|BLOCKED", "Aștept.|\"status\":\"AWAITING_APPROVAL\",\"remaining\":\"instalarea\"|AWAITING_APPROVAL",
+        "Aștept.|\"status\":\"AWAITING_APPROVAL\",\"checks\":\"fail\"|AWAITING_APPROVAL", "Gata.|\"status\":\"COMPLETED\",\"checks\":\"fail\"|PARTIAL",
+    })
+    void aStateDeclaredClearlyIsNotReadAsAnother(String answer, String fields, State state) {
+        assertEquals(state, said(answer + "\nAIBRAIN-STATUS: {" + fields + "}").state(), fields);
+    }
 }
