@@ -24,7 +24,7 @@ class QuotaTest extends ChatEngineTestBase {
         e.command("/check true");
         e.command("/router continuari=1");
         knob("MOCK_LOT", "{\"kind\":\"STANDARD\",\"risk\":\"MEDIUM\",\"unfinished\":true,\"why\":\"x\"}");
-        knob("MOCK_SAY_" + agent.toUpperCase(), "Am făcut parserul.\\nAIBRAIN-STATUS: {\"status\":\"PARTIAL\",\"remaining\":\"exportul\"}");
+        knob("MOCK_SAY_" + agent.toUpperCase(), "Am făcut parserul.\\nAIBRAIN-STATUS: {\"status\":\"PARTIAL\",\"remaining\":\"exportul\",\"needs\":\"\"}");
         String rates = agent.equals("codex")
             ? "{\"primary\":{" + field("used_percent", first) + "\"window_minutes\":300,\"resets_at\":1796843043},\"secondary\":{" + field("used_percent", second) + "\"window_minutes\":10080,\"resets_at\":1796910084}}"
             : "{\"status\":\"allowed\",\"unifiedWindows\":{\"five_hour\":{" + field("utilization", share(first)) + "\"resetsAt\":1796843043},\"seven_day\":{" + field("utilization", share(second)) + "\"resetsAt\":1796910084}}}";

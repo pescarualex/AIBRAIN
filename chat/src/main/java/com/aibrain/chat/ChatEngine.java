@@ -828,6 +828,7 @@ public final class ChatEngine implements AutoCloseable {
         return "Go on with the work under way until it is complete: " + a.objective + "\n"
             + (a.remaining == null ? "" : "Left, as you said: " + a.remaining + "\n")
             + (a.needs == null ? "" : "Not approved: " + a.needs + ". Do only this: " + a.can + "\n")
+            + (a.orders.isEmpty() || a.needs != null ? "" : "Outside the project's files the user ordered only this, in these words: «" + String.join("»; «", a.orders) + "». Nothing else there, and no other target.\n")
             + (a.checks == TurnOutcome.Checks.PASS || a.checks == TurnOutcome.Checks.NONE ? "" : "Verification still required (" + a.checks + ").\n")
             + (a.limitClaimed ? "You named an execution limit; AIBRAIN saw your turn end normally and has no limit that stopped it.\n" : "")
             + "Look first at the state of the files. Do only what the user has authorized. Do not repeat a push, a deploy, an installation, a virtual machine run or"
@@ -1006,7 +1007,7 @@ public final class ChatEngine implements AutoCloseable {
         // Cut short in its new session: what it did there is in that one, so the next turn goes on in it.
         String cut = renewed && !r.ok() && done.size() > 1 ? started[0] : null;
         Assignment work = router != null && router.counts() ? router.work() : null;
-        TurnOutcome left = TurnOutcome.of(r.ok(), told, r.error(), plan, files != null && checked(router), work != null && work.kind == Router.Kind.REVIEW);
+        TurnOutcome left = TurnOutcome.of(r.ok(), told, r.error(), plan, files != null && checked(router), work != null && work.kind == Router.Kind.REVIEW, work == null ? List.of() : work.orders);
         if (work != null && left.state() == TurnOutcome.State.PARTIAL) note = (note == null ? "" : note + " · ") + "lucrare neterminată";
         if (work != null && left.limitClaimed()) note = (note == null ? "" : note + " · ") + "limita invocată e neverificată: turul s-a încheiat normal";
         Runnable record = () -> {

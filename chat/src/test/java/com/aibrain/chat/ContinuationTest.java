@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** Work that goes on by itself after an unfinished answer: how often, on what, and what stops it. For both agents. */
 class ContinuationTest extends ChatEngineTestBase {
 
-    private static final String LEFT = "\\nAIBRAIN-STATUS: {\"status\":\"PARTIAL\",\"remaining\":\"%s\"}", DONE = "Gata tot.\\nAIBRAIN-STATUS: {\"status\":\"COMPLETED\",\"checks\":\"pass\"}";
+    private static final String LEFT = "\\nAIBRAIN-STATUS: {\"status\":\"PARTIAL\",\"remaining\":\"%s\",\"needs\":\"\"}", DONE = "Gata tot.\\nAIBRAIN-STATUS: {\"status\":\"COMPLETED\",\"checks\":\"pass\"}";
 
     private static String left(String text, String remaining) {
         return text + String.format(LEFT, remaining);

@@ -26,7 +26,7 @@ class ProgressTest extends ChatEngineTestBase {
     }
 
     private static String left(String text, String remaining) {
-        return text + "\\nAIBRAIN-STATUS: {\"status\":\"PARTIAL\",\"remaining\":\"" + remaining + "\"}";
+        return text + "\\nAIBRAIN-STATUS: {\"status\":\"PARTIAL\",\"remaining\":\"" + remaining + "\",\"needs\":\"\"}";
     }
 
     /** The turns after which the work had not moved, one digit per turn, with the router's own going on switched off. */

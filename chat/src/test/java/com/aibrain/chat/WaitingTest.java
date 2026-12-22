@@ -80,7 +80,7 @@ class WaitingTest extends ChatEngineTestBase {
         "The parser is done.|The export", "Nu necesită nicio aprobare.|Testele", "No approval is needed for the rest.|Unit tests", "It does not require permission.|Unit tests", "Am reparat ecranul de acord.|Exportul",
     })
     void ordinaryWorkGoesOn(String said, String left) {
-        assertEquals(Move.GO_ON, after(said + partial("\"remaining\":\"" + left + "\"")), said + " / " + left);
+        assertEquals(Move.GO_ON, after(said + partial("\"remaining\":\"" + left + "\",\"needs\":\"\"")), said + " / " + left);
     }
 
     @Test
@@ -206,7 +206,7 @@ class WaitingTest extends ChatEngineTestBase {
 
     // ---- BUG-1432: which declaration counts ----
 
-    private static final String LINE = "AIBRAIN-STATUS: {\"status\":\"PARTIAL\",\"remaining\":\"exportul\"}", TICKS = "`".repeat(3);
+    private static final String LINE = "AIBRAIN-STATUS: {\"status\":\"PARTIAL\",\"remaining\":\"exportul\",\"needs\":\"\"}", TICKS = "`".repeat(3);
 
     private static TurnOutcome said(String text) {
         return TurnOutcome.of(true, text, null, false, false);
@@ -300,8 +300,8 @@ class WaitingTest extends ChatEngineTestBase {
 
     @ParameterizedTest
     @ValueSource(strings = {
-        "%s", "**%s**", "- %s", "%s\n\n", "  %s", "AIBRAIN-STATUS:\n{\"status\":\"PARTIAL\",\"remaining\":\"exportul\"}",
-        "AIBRAIN-STATUS: {\n  \"status\": \"PARTIAL\",\n  \"remaining\": \"exportul\"\n}\n",
+        "%s", "**%s**", "- %s", "%s\n\n", "  %s", "AIBRAIN-STATUS:\n{\"status\":\"PARTIAL\",\"remaining\":\"exportul\",\"needs\":\"\"}",
+        "AIBRAIN-STATUS: {\n  \"status\": \"PARTIAL\",\n  \"remaining\": \"exportul\",\n  \"needs\": \"\"\n}\n",
     })
     void whatWasADeclarationStillIs(String form) {
         String text = "Am făcut parserul.\n" + form.replace("%s", LINE);
@@ -365,7 +365,7 @@ class WaitingTest extends ChatEngineTestBase {
         "Am scris coada de așteptare.|testele pentru așteptare", "Am terminat parserul.|rulează testele", "The command failed.|run the tests", "Build passed.|write the wait queue tests",
     })
     void whatHasEndedOrIsOnlyNamedIsNotWaitedFor(String said, String left) {
-        assertEquals(Move.GO_ON, after(said + partial("\"remaining\":\"" + left + "\"")), said + " / " + left);
+        assertEquals(Move.GO_ON, after(said + partial("\"remaining\":\"" + left + "\",\"needs\":\"\"")), said + " / " + left);
     }
 
     @Test

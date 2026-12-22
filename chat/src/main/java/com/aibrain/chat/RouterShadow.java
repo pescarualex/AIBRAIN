@@ -357,6 +357,14 @@ final class RouterShadow {
             }
         }
 
+        // What the user orders outside the project's files stays with this work; also a message beside it can take it back.
+        Assignment told = starts || goesOn ? a : work;
+        if (!auto && told != null) {
+            int had = told.orders.size();
+            Operation.hear(told.orders, message, agent, (starts || goesOn) && !plan);
+            if (!starts && !goesOn && told.orders.size() < had && seq != Integer.MAX_VALUE) told.save(store);
+        }
+
         // 4. The user's choice: this message's, else the work's (or the session's).
         boolean holds = a != null && (starts || goesOn || a.open() || a.scope == ModelRequest.Scope.SESSION);
         Router.Step forced = holds ? a.preference() : null;

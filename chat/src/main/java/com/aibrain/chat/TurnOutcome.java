@@ -15,13 +15,13 @@ import java.util.regex.Pattern;
  * {@code can}: what the agent says it can do now without what it {@code needs}; {@code asks}: its words name an approval
  * that is missing, whatever it declared; {@code unclear}: what it declared contradicts itself, is broken or is not where
  * a declaration stands, so nothing starts on it; {@code running}: what it says it left running; {@code background}: that, or
- * only words about it.
+ * only words about it; {@code held}: why it may not go on although nobody asked for anything, for the user (Romanian).
  */
 record TurnOutcome(Ending ending, State state, String remaining, String needs, Checks checks, boolean limitClaimed, boolean background,
-                   String can, boolean asks, boolean unclear, String running) {
+                   String can, boolean asks, boolean unclear, String running, String held) {
 
     TurnOutcome(Ending ending, State state, String remaining, String needs, Checks checks, boolean limitClaimed, boolean background) {
-        this(ending, state, remaining, needs, checks, limitClaimed, background, null, false, false, null);
+        this(ending, state, remaining, needs, checks, limitClaimed, background, null, false, false, null, null);
     }
 
     enum Ending { FINAL_ANSWER, EMPTY, CANCELLED, TIMEOUT, PROVIDER_LIMIT, NETWORK, ERROR }
@@ -37,9 +37,10 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
     static final String HINT = """
         Last line: end your final answer with one line for AIBRAIN, which removes it before the user sees the answer:
         AIBRAIN-STATUS: {"status":"COMPLETED","remaining":"","needs":"","checks":"pass"}
-        status is about ALL the work the user asked for, not this turn: COMPLETED (an investigation or an answer can be complete \
+        Write every field, "" for nothing: a missing one is read as not known. status is about ALL the work the user asked for, not this turn: COMPLETED (an investigation or an answer can be complete \
         without code), PARTIAL (work is left that you can do yourself), BLOCKED (something outside stops you), AWAITING_APPROVAL \
-        (a permission, grant or decision of the user is missing). remaining: what is left, short. needs: the smallest thing the \
+        (a permission, grant or decision of the user is missing). remaining: what is left, short; an operation outside \
+        the project's files with its exact target, as the user named it. needs: the smallest thing the \
         user must do; what needs a permission is never yours to do, whatever else is left. can: only when something is needed and part \
         of the rest does not depend on it: that part, with status PARTIAL. running: a command, build, CI run or deploy you started that has not ended, \
         by name; leave it out when nothing runs. checks: pass, fail, pending or none, as they really ran. Do not stop with PARTIAL \
@@ -269,6 +270,30 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         return text != null && LIMIT.matcher(Router.plain(text)).find();
     }
 
+    /** Named as work in the project's own files, or as only looking. */
+    static boolean ownWork(String plain) { return OWN_WORK.matcher(plain).find() || Operation.inCode(plain); }
+
+    /** Every part of it is named, and one at least is work in the project's own files. */
+    private static boolean known(String remaining) {
+        if (remaining == null || !ownWork(Router.plain(remaining))) return false;
+        for (String c : CLAUSE.split(Router.plain(remaining))) if (!c.isBlank() && !ownWork(c) && names(c).isEmpty()) return false;
+        return true;
+    }
+
+    private static final Pattern STILL_LEFT = Pattern.compile("\\b(?:remain\\w*|left to|still (?:to|have to|need)|next (?:step|is)|raman\\w*|ramas\\w*|urmeaz\\w*|mai (?:e|este|am|trebuie|raman\\w*))\\b");
+
+    /**
+     * What an automatic turn would do outside the project's files without an order of the user. Said in what is left; in a
+     * question; and, when the declaration does not say what is left, wherever the answer says that something is.
+     */
+    private static List<String> uncovered(String remaining, String prose, List<String> orders) {
+        List<String> out = new ArrayList<>(Operation.uncovered(remaining, orders));
+        boolean told = remaining != null && ownWork(Router.plain(remaining));
+        for (String s : prose.split("(?<=[.;!?\\n])"))
+            if (s.strip().endsWith("?") || !told && STILL_LEFT.matcher(s).find()) out.addAll(Operation.uncovered(REPORTED.matcher(s).replaceAll(" "), orders));
+        return out;
+    }
+
     /**
      * {@code plan}: a plan waits for the user whatever it says. {@code checked}: the project's check runs after this turn.
      */
@@ -278,6 +303,11 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
 
     /** @param review the answer judges other work: "the fix is incomplete" is then its result, not its own state */
     static TurnOutcome of(boolean ok, String text, String error, boolean plan, boolean checked, boolean review) {
+        return of(ok, text, error, plan, checked, review, List.of());
+    }
+
+    /** @param orders what the user's own messages ordered outside the project's files ({@link Operation#hear}) */
+    static TurnOutcome of(boolean ok, String text, String error, boolean plan, boolean checked, boolean review, List<String> orders) {
         Ending ending = ending(ok, text, error);
         if (ending != Ending.FINAL_ANSWER)
             return new TurnOutcome(ending, switch (ending) {
@@ -320,15 +350,27 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         };
         if (state == State.COMPLETED && checks == Checks.FAIL) state = State.PARTIAL;
         String can = said == null ? null : line(said, "can");
-        boolean asks = asks(plain) || remaining != null && (asks(Router.plain(remaining)) || APPROVAL_FIRST.matcher(Router.plain(remaining)).find());
+        // Words only stop: what the agent quotes, or tells of a page, is not said to the user.
+        String prose = Router.plain(SHOWN.matcher(words).replaceAll(" it ")).replaceAll("[*_`]", "");
+        List<String> outside = uncovered(remaining, prose, orders);
+        boolean asks = !outside.isEmpty() || asks(prose) || remaining != null && (asks(Router.plain(remaining)) || APPROVAL_FIRST.matcher(Router.plain(remaining)).find());
+        // Nothing says that it needs no approval, and what is left is not known to be work in the project's own files.
+        boolean unknown = state == State.PARTIAL && said != null && !said.has("needs") && !known(remaining) && checks != Checks.FAIL
+            || state == State.PARTIAL && said != null && !said.has("needs") && !Operation.uncovered(remaining, List.of()).isEmpty();
+        if (can != null && !Operation.uncovered(can, needs == null ? orders : List.of()).isEmpty()) can = null;
+        if (can != null && needs == null && unknown && !ownWork(Router.plain(can))) can = null;
         if (can != null && !(asks || needs != null && consent(Router.plain(needs))
                 ? apart(Router.plain(can), needs == null ? "" : Router.plain(needs), remaining == null ? "" : Router.plain(remaining), plain)
                 : independent(Router.plain(can), needs == null ? "" : Router.plain(needs)))) can = null;
         // It goes on with that part only, told that the rest is not approved.
-        if (asks && can != null && needs == null) needs = "acordul cerut în răspuns";
+        if (can != null && needs == null && !outside.isEmpty()) needs = "comanda ta pentru „" + outside.get(0) + "”";
+        else if (asks && can != null && needs == null) needs = "acordul cerut în răspuns";
+        else if (unknown && can != null && needs == null) needs = "nu a spus ce îi trebuie pentru rest";
         // What it needs from the user decides, not that it says it could go on; only a part named apart may.
         if (state == State.PARTIAL && needs != null && can == null) state = consent(Router.plain(needs)) ? State.AWAITING_APPROVAL : State.BLOCKED;
-        return new TurnOutcome(ending, state, remaining, needs, checks, limit, background, can, asks && can == null, declared.unclear(), running);
+        String held = !outside.isEmpty() ? "ce urmează e în afara fișierelor proiectului și nu e cerut de tine exact așa: „" + outside.get(0) + "”"
+            : unknown ? "agentul nu a spus dacă are nevoie de ceva, iar ce rămâne nu e destul de clar" : null;
+        return new TurnOutcome(ending, state, remaining, needs, checks, limit, background, can, (asks || unknown) && can == null, declared.unclear(), running, held);
     }
 
     private static boolean runs(String plain) {
@@ -341,8 +383,22 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
     }
 
     private static boolean asks(String plain) {
-        String open = GIVEN.matcher(NO_APPROVAL.matcher(plain).replaceAll(" ")).replaceAll(" ");
-        return APPROVAL.matcher(open).find() || REQUEST.matcher(open).find();
+        StringBuilder b = new StringBuilder();
+        // "Do I have your permission?" is not "I have your permission".
+        for (String s : NO_APPROVAL.matcher(plain).replaceAll(" ").split("(?<=[.;!?\\n])")) b.append(s.strip().endsWith("?") ? s : GIVEN.matcher(s).replaceAll(" "));
+        String open = REPORTED.matcher(b).replaceAll(" ");
+        return APPROVAL.matcher(open).find() || REQUEST.matcher(open).find() || directed(open);
+    }
+
+    /** What a text, a page or a screen says is not said to the user. */
+    private static final Pattern REPORTED = Pattern.compile("\\b(?:manual\\w*|docs?|document\\w*|page|pagina|guide|ghid\\w*|readme|help|ajutor\\w*|section|sectiun\\w*|article|articol\\w*|policy|politic\\w*|screen|ecran\\w*|dialog\\w*|tutorial\\w*|example|exempl\\w*|spec\\w*)\\b"
+            + "[^.;!?\\n]*\\b(?:explains?|describes?|says?|states?|shows?|lists?|includes?|mentions?|covers?|tells?|reads?|contains?|explica|descrie|spune|arata|contine|include|mentioneaza|prezinta|zice)\\b[^.;!?\\n]*[.;!?]?"),
+        TO_USER = Pattern.compile("\\?|\\b(?:please|kindly|te rog|va rog|imi|nevoie|(?:give|grant|get) (?:me|us)|(?:da|dati|dai)-?(?: )?(?:mi|ne)|(?:i|we) (?:\\w+ )?(?:need|require|want|would like|lack|await|have no|(?:do not|don't) have))\\b"), CONSENT_WORD = Pattern.compile("\\b" + CONSENTS);
+
+    /** A sentence that names an approval and is said by the agent to the user. */
+    private static boolean directed(String open) {
+        for (String s : open.split("(?<=[.;!?\\n])")) if (CONSENT_WORD.matcher(s).find() && TO_USER.matcher(s).find()) return true;
+        return false;
     }
 
     /**

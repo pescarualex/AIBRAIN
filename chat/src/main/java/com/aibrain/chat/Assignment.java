@@ -78,6 +78,10 @@ final class Assignment {
     /** Beside {@link #needs}: the part it can do meanwhile; {@code asks}: its words name an approval that is missing. */
     String can;
     boolean asks;
+    /** Why it may not go on although it asked for nothing, for the user. */
+    String held;
+    /** What the user's own messages ordered outside the project's files for this work, in their words: see {@link Operation}. */
+    List<String> orders = new ArrayList<>();
     /** What it declared cannot be relied on. */
     boolean unclear;
     boolean limitClaimed;
@@ -306,6 +310,7 @@ final class Assignment {
         needs = o.needs();
         can = o.can();
         asks = o.asks();
+        held = o.held();
         unclear = o.unclear();
         limitClaimed = o.limitClaimed();
         background = o.background();
