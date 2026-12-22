@@ -63,7 +63,10 @@ final class Journal {
         Do not repeat what <live> already says, nor add the same thing twice; a line that only changes is closed and added again. Do not write what is only
         talk, praise or "continuă". Prefer few lines: usually 1 to 5 for a turn, none when nothing matters.
         Each line stands alone: Romanian, at most 45 words, exact names, ids, numbers and paths as they were written.
-        Say that something is not verified only when the answer says so. Never invent.
+        Say that something is not verified only when the answer says so. Never invent. Keep apart what was seen (a command run, a
+        file changed, a test result) from what the agent only says: write that one as "agentul spune că …". A turn that ended
+        normally was not cut by a limit, whatever its answer says: such a limit is never a fact nor a reason for open work;
+        write the work that is left, without it. Work left unfinished is open, not blocked, unless something outside stops it.
 
         Last, the plan: does the work follow a plan of numbered steps, stages or phases, proposed in an answer and accepted
         by the user? The user will say "treci la etapa 3", and the next agent must know what that is. "plan" is the one
@@ -277,10 +280,17 @@ final class Journal {
             int seq = ((Number) r.get("seq")).intValue();
             if (!now.isEmpty() && now.entrySet().stream().allMatch(e -> e.getValue().equals("Resolved")
                 || e.getValue().equals("Needs Retest") && result.getOrDefault(e.getKey(), 0) > seq)) continue;
-            out.add(new Line(seq, (String) r.get("text"), now.entrySet().stream()
+            out.add(new Line(seq, honest(store, thread, seq, (String) r.get("text")), now.entrySet().stream()
                 .map(e -> e.getKey() + " " + e.getValue()).collect(java.util.stream.Collectors.joining(", "))));
         }
         return out;
+    }
+
+    /** A limit named in an answer of a turn that ended well was only said: the line keeps it, with what is known of it. */
+    private static String honest(ChatStore store, long thread, int seq, String line) throws Exception {
+        if (!TurnOutcome.claimsLimit(line) || line.contains("neverificat")) return line;
+        var m = store.rows("SELECT status FROM chat_messages WHERE thread_id=? AND (seq=? OR reply_to=?) AND author IN ('claude','codex')", thread, seq, seq);
+        return m.isEmpty() || m.stream().anyMatch(r -> !"ok".equals(r.get("status"))) ? line : line + " [limita e afirmată de agent, neverificată: turul s-a încheiat normal]";
     }
 
     private static Set<String> keys(String text) {
