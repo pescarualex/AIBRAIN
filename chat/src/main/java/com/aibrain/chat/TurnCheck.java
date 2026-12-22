@@ -48,6 +48,10 @@ final class TurnCheck {
 
     /** Run {@code command} in {@code dir}, its output (stdout and stderr) into {@code out}. */
     static Outcome run(Path dir, String command, Path out) throws IOException, InterruptedException {
+        return run(dir, command, out, timeoutSeconds());
+    }
+
+    static Outcome run(Path dir, String command, Path out, long timeout) throws IOException, InterruptedException {
         ReentrantLock lock = LOCKS.computeIfAbsent(dir.toAbsolutePath().normalize(), k -> new ReentrantLock(true));
         lock.lockInterruptibly();
         try {
@@ -61,7 +65,6 @@ final class TurnCheck {
                 .start();
             Agents.track(p);
             try {
-                long timeout = timeoutSeconds();
                 if (!p.waitFor(timeout, TimeUnit.SECONDS)) Agents.stop(p, "timeout după " + timeout + " s");
                 if (!p.waitFor(10, TimeUnit.SECONDS)) {
                     p.descendants().forEach(ProcessHandle::destroyForcibly);

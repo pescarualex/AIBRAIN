@@ -43,6 +43,10 @@ class AdaptiveTest extends ChatEngineTestBase {
         knob("MOCK_LOT", "{\"kind\":\"" + kind + "\",\"risk\":\"" + risk + "\",\"why\":\"" + why + "\"}");
     }
 
+    private static void lot(String kind, String risk, String why, String relation) throws Exception {
+        knob("MOCK_LOT", "{\"kind\":\"" + kind + "\",\"risk\":\"" + risk + "\",\"why\":\"" + why + "\",\"relation\":\"" + relation + "\"}");
+    }
+
     private ChatEngine adaptive(String name) throws Exception {
         ChatEngine e = open(project(name));
         e.command("/router adaptive");
@@ -88,15 +92,20 @@ class AdaptiveTest extends ChatEngineTestBase {
     }
 
     @Test
-    void theRiskOfOneLotDoesNotStayWithTheNext() throws Exception {
+    void theRiskStaysWithTheWorkAndNotWithTheNextOne() throws Exception {
         ChatEngine e = adaptive("auto-risk");
         e.command("/check true");
         lot("CRITICAL", "HIGH", "schimbă autentificarea");
         send(e, "@codex schimbă autentificarea");
         assertNull(model("codex"));
         lot("STANDARD", "MEDIUM", "reparații");
-        send(e, "@codex super, continuă cu bugurile");
-        assertEquals(TERRA, model("codex"));
+        send(e, "@codex super, continuă");
+        assertNull(model("codex"), "aceeași lucrare: un „continuă” nu îi scade riscul");
+        send(e, "@codex continuă cu bugurile din autentificare");
+        assertNull(model("codex"), "citit mai ușor, dar tot lucrarea aceea");
+        lot("STANDARD", "MEDIUM", "reparații", "NEW");
+        send(e, "@codex acum corectează exportul din raport");
+        assertEquals(TERRA, model("codex"), "altă lucrare: riscul celei vechi nu trece la ea");
     }
 
     @Test
@@ -167,8 +176,10 @@ class AdaptiveTest extends ChatEngineTestBase {
         send(e, "@codex continuă");
         assertEquals(OWN, model("codex"), "treapta următoare e modelul tău");
         assertEquals(asked, calls("router").size(), "nu mai e nimic de citit");
-        lot("STANDARD", "MEDIUM", "alt lot");
         send(e, "@codex super, continuă");
+        assertNull(model("codex"), "treapta urcată rămâne cât lucrarea");
+        lot("STANDARD", "MEDIUM", "alt lot", "NEW");
+        send(e, "@codex repară acum exportul");
         assertEquals(TERRA, model("codex"));
     }
 
@@ -242,8 +253,10 @@ class AdaptiveTest extends ChatEngineTestBase {
         assertTrue(note.startsWith("router: modelul tău · subsistem nou") && note.contains("„continuă cu astra”"), note);
         send(e, "@codex continuă cu astra");
         assertEquals("gpt-6.2-astra", model("codex"));
-        Heard back = send(e, "@codex continuă");
-        assertEquals(OWN, model("codex"), "modelul numit e doar pentru lotul acela");
+        send(e, "@codex continuă");
+        assertEquals("gpt-6.2-astra", model("codex"), "modelul numit ține cât lucrarea");
+        Heard back = send(e, "@codex revino la selecția automată a modelului");
+        assertEquals(OWN, model("codex"));
         assertEquals("medium", after(argv("codex"), "-c").replaceAll(".*\"(.*)\"", "$1"));
         assertTrue(back.reply("codex").note().startsWith("router: înapoi pe modelul tău"), back.reply("codex").note());
         send(e, "@codex continuă");

@@ -91,13 +91,21 @@ final class Telemetry {
 
     /** The turn's row, before the CLI runs, so a turn that never ends still counts as unmeasured. */
     static long start(ChatStore store, String project, long thread, int seq, String agent, String session, Long routeUs) {
+        return start(store, project, thread, seq, agent, session, routeUs, null);
+    }
+
+    /** What the turn was meant to run on: {@code assignment} null = none; {@code launched}: as given to the CLI, "" = the configuration. */
+    record Meant(Long assignment, String requested, String selected, String launched) {}
+
+    static long start(ChatStore store, String project, long thread, int seq, String agent, String session, Long routeUs, Meant meant) {
         try {
             var task = store.rows("SELECT task_key FROM chat_task_context WHERE thread_id=?", thread);
             var others = store.rows("SELECT count(*) AS n FROM chat_running WHERE NOT (thread_id=? AND agent=?)", thread, agent);
             return store.run("INSERT INTO chat_turn_metrics(project,thread_id,seq,agent,task_key,session_id,started_at,"
-                    + "concurrent,route_us) VALUES(?,?,?,?,?,?,?,?,?)", project, thread, seq, agent,
+                    + "concurrent,route_us,assignment,requested,selected,launched) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", project, thread, seq, agent,
                 task.isEmpty() ? null : task.get(0).get("task_key"), session, ChatStore.now(),
-                others.get(0).get("n"), routeUs);
+                others.get(0).get("n"), routeUs, meant == null ? null : meant.assignment(), meant == null ? null : meant.requested(),
+                meant == null ? null : meant.selected(), meant == null ? "" : meant.launched());
         } catch (Exception e) {
             warn(e);
             return 0;
@@ -196,14 +204,48 @@ final class Telemetry {
         }
     }
 
-    /** The project's check after answer #reply: a verified gate. */
-    static void gate(ChatStore store, long thread, int reply, boolean passed) {
+    /** How the CLI ended, where that left the work, and whether it ran on what it was given. */
+    static void judged(ChatStore store, long row, TurnOutcome o, String verified, String effort) {
+        if (row == 0) return;
         try {
-            store.run("UPDATE chat_turn_metrics SET gate=? WHERE thread_id=? AND reply_seq=?", passed ? "pass" : "fail",
+            store.run("UPDATE chat_turn_metrics SET ending=?, work=?, verified=?, effort=coalesce(effort,?) WHERE id=?",
+                o.ending().name(), o.state().name(), verified, effort, row);
+        } catch (Exception e) {
+            warn(e);
+        }
+    }
+
+    /** The turn's new input, cache writes and output; null when they were not measured. */
+    static Long used(ChatStore store, long row) {
+        try {
+            var r = store.rows("SELECT coalesce(input_uncached,0)+coalesce(cache_write,0)+coalesce(output,0) AS n FROM chat_turn_metrics "
+                + "WHERE id=? AND (input_uncached IS NOT NULL OR output IS NOT NULL)", row);
+            return r.isEmpty() ? null : ((Number) r.get(0).get("n")).longValue();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** The project's check after answer #reply: a verified gate; {@code passed} null: it ran out of time, which says nothing of the work. */
+    static void gate(ChatStore store, long thread, int reply, Boolean passed) {
+        try {
+            store.run("UPDATE chat_turn_metrics SET gate=? WHERE thread_id=? AND reply_seq=?", passed == null ? "timeout" : passed ? "pass" : "fail",
                 thread, reply);
-            if (passed) return;
-            for (var row : store.rows("SELECT agent, seq FROM chat_turn_metrics WHERE thread_id=? AND reply_seq=?", thread, reply))
-                RouterShadow.failed(store, thread, ((Number) row.get("seq")).intValue(), (String) row.get("agent"));
+            for (var row : store.rows("SELECT agent, seq, assignment FROM chat_turn_metrics WHERE thread_id=? AND reply_seq=?", thread, reply)) {
+                Assignment a = row.get("assignment") == null ? null : Assignment.load(store, Long.parseLong(String.valueOf(row.get("assignment"))));
+                if (a != null && !Assignment.REPLACED.equals(a.status) && !Assignment.RESET.equals(a.status)) {
+                    a.checks = passed == null ? TurnOutcome.Checks.INCONCLUSIVE : passed ? TurnOutcome.Checks.PASS : TurnOutcome.Checks.FAIL;
+                    Assignment latest = Assignment.current(store, thread, a.agent);
+                    if (Boolean.FALSE.equals(passed) && a.outcome == TurnOutcome.State.COMPLETED && latest != null && latest.id == a.id) {
+                        // Said to be done, but the project's check fails: it is not.
+                        a.outcome = TurnOutcome.State.PARTIAL;
+                        a.status = Assignment.ACTIVE;
+                        a.explain = "verificarea proiectului pică";
+                    }
+                    a.save(store);
+                }
+                if (Boolean.FALSE.equals(passed)) RouterShadow.failed(store, thread, ((Number) row.get("seq")).intValue(), (String) row.get("agent"));
+            }
         } catch (Exception e) {
             warn(e);
         }
@@ -241,12 +283,21 @@ final class Telemetry {
                     if (typed.isBlank()) throw new IllegalArgumentException("/router preview MESAJ");
                     return RouterShadow.preview(store, thread, project, dir, typed);
                 }
-                if (!mode.equals("status")) RouterShadow.setMode(store, project, mode);
-                return "Router (" + project + "): " + RouterShadow.mode(store, project)
+                if (mode.startsWith("continuari=") || mode.startsWith("continuări=")) {
+                    String n = mode.substring(mode.indexOf('=') + 1);
+                    if (!n.matches("off|\\d{1,2}|implicit")) throw new IllegalArgumentException("/router continuari=3 | off | implicit");
+                    store.saveSetting(project, "router_times", n.equals("implicit") ? null : n.equals("off") ? "0" : n);
+                } else if (mode.startsWith("buget=")) {
+                    Long n = tokens(mode.substring(6));
+                    store.saveSetting(project, "router_tokens", n == null ? null : String.valueOf(n));
+                } else if (!mode.equals("status")) RouterShadow.setMode(store, project, mode);
+                Recovery.Limits limits = RouterShadow.limits(store, project);
+                return work(store, thread) + "Router (" + project + "): " + RouterShadow.mode(store, project)
                     + (RouterShadow.chosen(store, project) ? "" : " (implicit)") + ". off: mereu modelul tău. shadow: doar înregistrează ce ar alege. adaptive: lucrul obișnuit coboară singur pe un model mai ieftin,"
                     + " verificat cu testele proiectului (" + (ThreadChecks.command(store, project, dir) == null ? "negăsite: rămâne pe modelul tău"
                     : ThreadChecks.command(store, project, dir)) + "); ce e greu sau riscant rămâne pe modelul tău."
-                    + " Un model mai scump pornește doar dacă îl numești, de exemplu „continuă cu astra”.";
+                    + " Un model mai scump pornește doar dacă îl numești, de exemplu „continuă cu astra high”; ține cât lucrarea, „revino la selecția automată” îl scoate."
+                    + " O lucrare rămasă neterminată continuă singură de cel mult " + limits.times() + " ori (/router continuari=N), în " + limits.tokens() + " tokeni (/router buget=N).";
             }
             case "task" -> {
                 return task(store, project, thread, args);
@@ -328,6 +379,28 @@ final class Telemetry {
             if (n >= 1 && n < 1e12) return (long) n;
         }
         throw new IllegalArgumentException("buget=200k | 1.5m | off");
+    }
+
+    /** Each agent's work in the thread and what its last turn ran on. */
+    private static String work(ChatStore store, long thread) throws Exception {
+        StringBuilder b = new StringBuilder();
+        for (String agent : ChatStore.AGENTS) {
+            Assignment a = Assignment.current(store, thread, agent);
+            var last = store.rows("SELECT requested, selected, launched, model, effort, verified FROM chat_turn_metrics WHERE thread_id=? AND agent=? "
+                + "AND verified IS NOT NULL ORDER BY id DESC LIMIT 1", thread, agent);
+            if (a == null && last.isEmpty()) continue;
+            b.append(ThreadHtml.name(agent)).append(": ").append(a == null ? "nicio lucrare deschisă" : a.line());
+            if (!last.isEmpty()) {
+                var r = last.get(0);
+                b.append(" · ultimul tur: cerut ").append(r.get("requested") == null ? "nimic" : r.get("requested"))
+                    .append(", ales de router ").append(r.get("selected") == null ? "nimic" : r.get("selected"))
+                    .append(", pornit pe ").append("".equals(r.get("launched")) || r.get("launched") == null ? "configurația ta" : r.get("launched"))
+                    .append(", observat ").append(r.get("model") == null ? "necunoscut" : r.get("model") + (r.get("effort") == null ? " (efort necunoscut)" : " " + r.get("effort")))
+                    .append(" (").append(r.get("verified")).append(")");
+            }
+            b.append(".\n");
+        }
+        return b.toString();
     }
 
     private static String task(ChatStore store, String project, long thread, List<String> args) throws Exception {

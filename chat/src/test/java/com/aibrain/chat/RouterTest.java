@@ -163,12 +163,12 @@ class RouterTest {
 
     @Test
     void aModelCountsOnlyWhenItIsNamedForTheWork() {
-        assertEquals("gpt-6.2-astra", Router.named("continuă cu Astra", Router.codex()).model());
-        assertEquals("gpt-6.2-sol", Router.named("treci la modelul sol", Router.codex()).model());
-        assertEquals("opus", Router.named("folosește opus", Router.claude()).model());
+        assertEquals("gpt-6.2-astra", ModelRequest.parse("continuă cu Astra", "codex").model());
+        assertEquals("gpt-6.2-sol", ModelRequest.parse("treci la modelul sol", "codex").model());
+        assertEquals("opus", ModelRequest.parse("folosește opus", "claude").model());
         for (String no : new String[]{"continuă cu luna martie", "pe sol e umed", "nu cu astra", "ce e Astra?", "continuă"})
-            assertNull(Router.named(no, Router.codex()), no);
-        assertNull(Router.named("cu astra", Router.claude()), "alt furnizor");
+            assertNull(ModelRequest.parse(no, "codex").model(), no);
+        assertNull(ModelRequest.parse("cu astra", "claude").model(), "alt furnizor");
     }
 
     @Test

@@ -59,9 +59,20 @@ final class LotReader {
           punctul 1"); or the last turn stopped inside one piece of work and the message goes on with exactly that
          false = the last piece is finished and accepted and the next one is another bug, task, batch or topic, even if the user
           says "continuă" or approves the finished piece first
+        relation: <assignment> is the work under way, with how it was read and where it stands. What is the message to it?
+         CONTINUE = the same work goes on, or its next batch, stage or item; also when only part of it is asked for
+         RECOVERY = the same work after something went wrong: a complaint, a failed test, a fix of what was just done
+         SUBTASK = something small beside it, which can be judged by itself (a commit, a short note, one lookup)
+         STATUS = a question about the work or its progress
+         CLARIFY = the user explains, corrects or answers a question about it
+         NEW = other work that does not need it, or there is no <assignment>
+        When you are not sure between CONTINUE and NEW, it is CONTINUE. "continuă" says nothing of how hard the work is: judge
+        kind and risk of what goes on from <assignment>, never lower because the message is short.
+        large: true when the message asks for several tasks or stages, a whole remediation or a whole subsystem.
         why: the next piece of work in at most 6 Romanian words.
 
-        Answer with one JSON object only: {"kind":"...","risk":"...","unfinished":true|false,"why":"..."}
+        Answer with one JSON object only:
+        {"kind":"...","risk":"...","unfinished":true|false,"relation":"...","large":true|false,"why":"..."}
         """;
 
     /**
@@ -70,8 +81,12 @@ final class LotReader {
      */
     static Router.Lot read(ChatStore store, long thread, int seq, String agent, String message, boolean plan,
                            Map<String, Object> task, boolean ask) throws Stopped {
-        Router.Step named = Router.named(message, Router.catalog(agent));
-        if (named != null) return new Router.Lot(Router.Kind.STANDARD, Router.Risk.MEDIUM, "cerut de tine", named, false, true);
+        return read(store, thread, seq, agent, message, plan, task, ask, null);
+    }
+
+    /** {@code work}: the assignment under way, or null. */
+    static Router.Lot read(ChatStore store, long thread, int seq, String agent, String message, boolean plan,
+                           Map<String, Object> task, boolean ask, Assignment work) throws Stopped {
         Router.Task rules = Router.classify(message, plan);
         String declared = (String) task.get("risk");
         if ("HIGH".equals(declared) || Router.destructive(message))
@@ -79,10 +94,11 @@ final class LotReader {
         if (plan || !ask || Router.readOnly(rules.kind()) && message.strip().endsWith("?"))
             return new Router.Lot(rules.kind(), declared(rules.risk(), declared), null, null, false, true);
         try {
-            JsonNode n = answer(call(agent, thread, TIMEOUT_MS, PROMPT + "\n" + context(store, thread, seq, message, task)));
+            JsonNode n = answer(call(agent, thread, TIMEOUT_MS, PROMPT + "\n" + context(store, thread, seq, message, task, work)));
             return new Router.Lot(Router.Kind.valueOf(n.path("kind").asText()),
                 declared(Router.Risk.valueOf(n.path("risk").asText()), declared), clean(n.path("why").asText("")), null, true,
-                cut(store, thread, seq, agent) || n.path("unfinished").asBoolean(true));
+                cut(store, thread, seq, agent) || n.path("unfinished").asBoolean(true), relation(n.path("relation").asText("")),
+                n.path("large").asBoolean(false));
         } catch (Stopped s) {
             throw s;
         } catch (Exception e) {
@@ -106,6 +122,11 @@ final class LotReader {
         return false;
     }
 
+    private static Assignment.Relation relation(String said) {
+        for (Assignment.Relation r : Assignment.Relation.values()) if (r.name().equals(said)) return r;
+        return null;
+    }
+
     /** The risk the user gave with /task replaces the one read, except a high one. */
     private static Router.Risk declared(Router.Risk read, String declared) {
         return declared == null || read == Router.Risk.HIGH ? read : Router.Risk.valueOf(declared);
@@ -125,8 +146,8 @@ final class LotReader {
 
     // ---- what it is given ----
 
-    static String context(ChatStore store, long thread, int seq, String message, Map<String, Object> task) throws Exception {
-        StringBuilder b = new StringBuilder("<earlier>\n");
+    static String context(ChatStore store, long thread, int seq, String message, Map<String, Object> task, Assignment work) throws Exception {
+        StringBuilder b = new StringBuilder(work == null ? "" : "<assignment>\n" + work.brief() + "</assignment>\n").append("<earlier>\n");
         var requests = store.rows("SELECT text FROM (SELECT seq, text FROM chat_messages WHERE thread_id=? AND seq<? "
             + "AND author='user' ORDER BY seq DESC LIMIT " + REQUESTS + ") ORDER BY seq", thread, seq);
         for (var r : requests) b.append("- ").append(head((String) r.get("text"), REQUEST).replace('\n', ' ')).append('\n');

@@ -188,7 +188,8 @@ public final class ChatMain {
           /accept /reject /reopen [TASK-12]      acceptarea ta (sau anularea ei)
           /human [TASK-12] MIN [motiv]           minutele tale active; /wait: așteptare la aprobare
           /defect [TASK-12] major [notă]         defect scăpat după acceptare
-          /router [off|shadow|adaptive|preview MESAJ]  modul routerului; ce ar alege
+          /router [off|shadow|adaptive|preview MESAJ|status]  modul routerului; ce ar alege; lucrările și modelele lor
+          /router continuari=N|off, /router buget=N  de câte ori și până la câți tokeni continuă singură o lucrare neterminată
           /kpi [zile]       indicatorii, separat pe Claude și Codex (implicit 30 de zile)
           /status           sesiunile agenților, istoricul livrat și consumul (context, tokeni, limite)
           /help, /quit
@@ -321,6 +322,10 @@ public final class ChatMain {
      * the default background. Every style is reset at the end of its header or error.
      */
     private synchronized void printReply(Entry r) {
+        if (r.isSystem()) {       // work that goes on by itself says so in its own line
+            out.println("[#" + r.seq() + "] " + r.text());
+            return;
+        }
         String header = " [#" + r.seq() + "] " + display(r.author()) + (r.ok() ? " · răspuns la #" : " · EȘUAT la #")
             + r.replyTo() + (r.note() == null ? "" : " · " + r.note()) + " ";
         StringBuilder b = new StringBuilder();

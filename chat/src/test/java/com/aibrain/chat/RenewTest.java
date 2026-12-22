@@ -210,6 +210,7 @@ class RenewTest extends ChatEngineTestBase {
 
     @Test
     void withoutAnUpToDateJournalTheSessionStays() throws Exception {
+        RouterShadow.hardRenew = 10;                      // large, not huge: see aHugeSessionEndsAlsoWithoutItsJournal
         ChatEngine e = adaptive("renew-behind");
         lot("STANDARD", false);
         knob("MOCK_JOURNAL", "fail");
@@ -328,11 +329,11 @@ class RenewTest extends ChatEngineTestBase {
     void oneLotInFourStaysOnTheUsersModelToCompare() throws Exception {
         ChatEngine e = adaptive("renew-control");
         e.command("/check true");
-        lot("STANDARD", false);
+        knob("MOCK_LOT", "{\"kind\":\"STANDARD\",\"risk\":\"MEDIUM\",\"unfinished\":false,\"relation\":\"NEW\",\"why\":\"exportul\"}");
         List<Boolean> cheap = new ArrayList<>();
         String note = null;
         for (int i = 0; i < 8; i++) {
-            note = send(e, "@codex super, continuă").reply("codex").note();
+            note = send(e, "@codex repară lotul " + i).reply("codex").note();
             var calls = calls("codex");
             cheap.add(argv(calls.get(calls.size() - 1)).contains("gpt-6.1-terra"));
         }

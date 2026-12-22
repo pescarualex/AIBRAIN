@@ -46,6 +46,31 @@ final class ThreadChecks {
         this.files = files;
     }
 
+    private static final String TIMEOUT_KEY = "check_timeout";
+    /** Nothing waits without an end. */
+    private static final long LONGEST = 4 * 3600;
+
+    /** Longest a check of the project may run, in seconds: what the user set for it, else the general limit. */
+    static long timeout(ChatStore store, String project) {
+        try {
+            String set = store.setting(project, TIMEOUT_KEY);
+            if (set != null) return Math.min(LONGEST, Math.max(1, Long.parseLong(set)));
+        } catch (Exception e) {
+            // the general limit
+        }
+        return TurnCheck.timeoutSeconds();
+    }
+
+    /** "45m", "1h", "900" or "900s". */
+    private static long seconds(String typed) {
+        var m = java.util.regex.Pattern.compile("(\\d{1,5})\\s*(s|m|min|h)?").matcher(typed);
+        if (m.matches()) {
+            long n = Long.parseLong(m.group(1)) * (m.group(2) == null || m.group(2).equals("s") ? 1 : m.group(2).equals("h") ? 3600 : 60);
+            if (n > 0 && n <= LONGEST) return n;
+        }
+        throw new IllegalArgumentException("/check timeout 45m (cel mult 4h) sau /check timeout off");
+    }
+
     /** The check the user set, or null. */
     String command() throws Exception {
         String set = store.setting(project, CHECK_KEY);
@@ -102,6 +127,11 @@ final class ThreadChecks {
             text = c == null ? "Nicio verificare după tururi. Setează una cu /check <comandă>, de exemplu /check ./gradlew test."
                     + (command(store, project, workdir) == null ? "" : " După tururile pe modelul routerului rulează " + command(store, project, workdir) + ".")
                 : "Verificarea după tururi: " + c + ". Rulează în folderul firului după fiecare tur care schimbă fișiere; /check off o oprește.";
+        } else if (arg.equals("timeout") || arg.startsWith("timeout ")) {
+            String t0 = arg.substring("timeout".length()).strip();
+            if (!t0.isEmpty()) store.saveSetting(project, TIMEOUT_KEY, t0.equals("off") ? null : String.valueOf(seconds(t0)));
+            text = "O verificare are cel mult " + TurnCheck.duration(timeout(store, project) * 1000) + " în acest proiect. Una care depășește limita e neconcludentă, nu trecută."
+                + " /check timeout 45m o schimbă, /check timeout off revine la limita implicită.";
         } else if (arg.equals("off")) {
             store.saveSetting(project, CHECK_KEY, OFF);
             text = "Verificarea după tururi e oprită.";
@@ -139,10 +169,13 @@ final class ThreadChecks {
                 Path out = files.output(name);
                 String head = after != null ? "Verificare după #" + after : "Comanda " + cmd;
                 try {
-                    TurnCheck.Outcome o = TurnCheck.run(workdir, cmd, out);
+                    TurnCheck.Outcome o = TurnCheck.run(workdir, cmd, out, timeout(store, project));
                     // A stopped check says nothing about the turn.
-                    if (after != null && o.stopped() == null) Telemetry.gate(store, thread, after, o.ok());
-                    String verdict = o.stopped() != null ? "❌ oprită (" + o.stopped() + ")"
+                    // One that ran out of time neither: it did not pass and is still needed.
+                    boolean late = o.stopped() != null && o.stopped().startsWith("timeout");
+                    if (after != null && (o.stopped() == null || late)) Telemetry.gate(store, thread, after, late ? null : o.ok());
+                    String verdict = late ? "⏱ neconcludentă (" + o.stopped() + "; " + (after != null ? "verificarea rămâne de făcut; limita se schimbă cu /check timeout 45m" : "comanda a fost oprită") + ")"
+                        : o.stopped() != null ? "❌ oprită (" + o.stopped() + ")"
                         : o.ok() ? (after != null ? "✅ trece" : "✅ cod 0") : "❌ " + (after != null ? "pică" : "eșuată") + " (cod " + o.code() + ")";
                     text = head + ": " + verdict + (after != null ? " · " + cmd : "") + " · " + TurnCheck.duration(o.ms())
                         + " · ieșirea: " + out;

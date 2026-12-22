@@ -132,7 +132,7 @@ class TelemetryTest extends ChatEngineTestBase {
         assertEquals("measured:usage", claude.get(0).get("token_source"));
         assertEquals(3, num(claude.get(0), "input_uncached"));
         assertEquals(40, num(claude.get(1), "output"));
-        assertNull(claude.get(0).get("effort"));
+        assertEquals("medium", claude.get(0).get("effort"), "din transcriptul sesiunii");
         assertNull(claude.get(0).get("route_us"));      // router off: not measured, not zero
         assertNull(claude.get(0).get("task_key"));
         assertNotNull(claude.get(0).get("duration_ms"));
@@ -242,13 +242,14 @@ class TelemetryTest extends ChatEngineTestBase {
         run(e, "/task TASK-6");
         knob("MOCK_LOT", "{\"kind\":\"CRITICAL\",\"risk\":\"HIGH\",\"why\":\"export cu parolă\"}");
         send(e, "@codex repară BUG-999 și lista");
-        send(e, "@codex continuă");
+        send(e, "@codex vezi și filtrele");
         assertEquals("CRITICAL", lastRoute(e).path("lot").asText());
         assertEquals("export cu parolă", lastRoute(e).path("why").asText());
         String read = calls("router").get(1).path("stdin").asText();
         assertTrue(read.contains("<earlier>\n- repară BUG-999 și lista\n</earlier>"), read);
         assertTrue(read.contains("TASK-6 Export\n") && read.contains("REQ-001 Export cu autentificare"), read);
-        assertTrue(read.contains("codex răspunde la: repară BUG-999") && read.contains("<message>\ncontinuă\n</message>"), read);
+        assertTrue(read.contains("codex răspunde la: repară BUG-999") && read.contains("<message>\nvezi și filtrele\n</message>")
+            && read.contains("<assignment>\nobjective: repară BUG-999 și lista\nread as: CRITICAL, risk HIGH"), read);
         // The call itself has no tools of the user's and leaves no session behind.
         assertTrue(calls("router").get(1).path("argv").toString().contains("--ephemeral"));
         assertNotNull(metrics(e, "codex").get(0).get("route_us"));

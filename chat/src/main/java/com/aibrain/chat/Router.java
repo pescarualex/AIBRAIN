@@ -18,7 +18,7 @@ import java.util.regex.Pattern;
  */
 final class Router {
 
-    static final String POLICY = "lot1-2026-12-17";
+    static final String POLICY = "assignment1-2026-12-22";
 
     enum Kind { SUMMARY, EXPLORE, GIT, SMALL_CHANGE, STANDARD, COMPLEX_DEBUG, ARCHITECTURE, TEST_GEN, REVIEW, CRITICAL }
 
@@ -185,9 +185,14 @@ final class Router {
     /**
      * The piece of work a message asks for (see {@link LotReader}). {@code asked}: the model the user
      * named for it, or null. {@code read}: a model read it with its context; the word rules otherwise.
+     * {@code relation}: what it is to the work under way, null = not said; {@code large}: several items or stages.
      * {@code unfinished}: it goes on inside the last piece of work, so it needs that session (also when not known).
      */
-    record Lot(Kind kind, Risk risk, String why, Step asked, boolean read, boolean unfinished) {}
+    record Lot(Kind kind, Risk risk, String why, Step asked, boolean read, boolean unfinished, Assignment.Relation relation, boolean large) {
+        Lot(Kind kind, Risk risk, String why, Step asked, boolean read, boolean unfinished) {
+            this(kind, risk, why, asked, read, unfinished, null, false);
+        }
+    }
 
     /** Work, as against a question or housekeeping: what is worth a new session or a comparison. */
     static boolean work(Kind kind) {
@@ -218,7 +223,7 @@ final class Router {
         return kind == Kind.SUMMARY || kind == Kind.EXPLORE;
     }
 
-    private static final String ASKED = "cerut de tine";
+    static final String ASKED = "cerut de tine";
 
     /**
      * The step this turn may run on, or null for the user's own model. The router only goes down: a
@@ -229,7 +234,7 @@ final class Router {
         Decision d = s.decision();
         if (d.action() != Action.ROUTE) return null;
         Step step = d.chain().get(s.step());
-        if (d.reason().equals(ASKED)) return catalog.supports(step) ? step : null;
+        if (d.reason().equals(ASKED)) return step;   // checked when the order was read
         if (d.risk() != Risk.LOW && d.risk() != Risk.MEDIUM) return null;
         boolean allowed = switch (d.kind()) {
             case SUMMARY, EXPLORE, GIT -> true;
@@ -343,21 +348,6 @@ final class Router {
     /** Cannot be taken back: high risk whatever else the message says. */
     static boolean destructive(String message) {
         return DESTRUCTIVE.matcher(plain(message)).find();
-    }
-
-    // "luna" and "sol" are also Romanian words: they count only after "modelul" or "gpt".
-    private static final Pattern NAMED = Pattern.compile("(?<!nu )(?<!fara )\\b(?:cu|pe|folosi\\w*|folosesti|foloseste|treci la)\\s+"
-        + "(?:(?:modelul\\s+)?(haiku|sonnet|opus|fable|terra|astra)|(?:modelul\\s+|gpt[-\\w.]*?)(luna|sol))\\b");
-
-    /** The model of this provider the user named for the work ("continuă cu astra"), or null. */
-    static Step named(String message, Catalog catalog) {
-        var m = NAMED.matcher(plain(message));
-        if (!m.find()) return null;
-        String name = m.group(1) != null ? m.group(1) : m.group(2);
-        for (Kind k : new Kind[]{Kind.CRITICAL, Kind.COMPLEX_DEBUG, Kind.STANDARD, Kind.SMALL_CHANGE, Kind.EXPLORE})
-            for (Step s : chain(catalog.provider(), k))
-                if (s.model().contains(name) && catalog.supports(s)) return s(s.model(), s.effort());
-        return null;
     }
 
     private static final Pattern PLEASED = Pattern.compile("^(?:(?:ok|da|deci|acum)[,. ]+)*(?:super|perfect|nice|good|bravo|excelent"

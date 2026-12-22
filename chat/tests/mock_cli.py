@@ -40,7 +40,7 @@ def log(**extra):
 
 
 def new_message():
-    m = re.search(r"New message #\d+ from user to [^\n]*:\n(.*)\Z", prompt, re.S)
+    m = re.search(r"New message #\d+ from (?:user|AIBRAIN[^\n]*?) to [^\n]*:\n(.*)\Z", prompt, re.S)
     return m.group(1).strip() if m else prompt.strip()
 
 
@@ -48,6 +48,13 @@ def reply_text():
     if os.environ.get(f"MOCK_EMPTY_{agent.upper()}") == "1":
         return ""
     msg = new_message()
+    # MOCK_SAY_<AGENT>: the answers of the next turns, "||" between them; the last one repeats.
+    said = os.environ.get(f"MOCK_SAY_{agent.upper()}")
+    if said:
+        answers, count = said.split("||"), state / ("said-" + re.sub(r"\W", "-", cwd)[-80:])
+        n = int(count.read_text()) if count.exists() else 0
+        count.write_text(str(n + 1))
+        return answers[min(n, len(answers) - 1)].replace("\\n", "\n")
     text = f"{agent} răspunde la: {msg}"
     if "propune" in msg:
         text += "\nSOLUȚIA-ALFA: folosește un cache LRU cu 128 de intrări."
@@ -155,8 +162,16 @@ if agent == "claude":
     project.mkdir(parents=True, exist_ok=True)
     with open(project / f"{sid}.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps({"type": "user", "timestamp": ts, "message": {"role": "user", "content": prompt}}) + "\n")
-        f.write(json.dumps({"type": "assistant", "timestamp": ts,
-                            "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}) + "\n")
+        # The model and effort of the session, on every answer line, as Claude Code writes them; MOCK_RAN_CLAUDE="model effort" as for Codex.
+        kept = state / (sid + ".ran")
+        was = kept.read_text().split() if resume and kept.exists() else ["claude-mock-5", "medium"]
+        ids = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5", "fable": "claude-fable-5-2"}
+        ran = [ids.get(args[args.index("--model") + 1], args[args.index("--model") + 1]) if "--model" in args else was[0],
+               args[args.index("--effort") + 1] if "--effort" in args else was[1]]
+        ran = os.environ.get("MOCK_RAN_CLAUDE", " ".join(ran)).split()
+        kept.write_text(" ".join(ran))
+        f.write(json.dumps({"type": "assistant", "timestamp": ts, "effort": ran[1],
+                            "message": {"role": "assistant", "model": ran[0], "content": [{"type": "text", "text": text}]}}) + "\n")
     # Usage as Claude Code reports it: the context grows with each resumed turn.
     turns = (state / sid).read_text().count("x") + 1
     (state / sid).write_text("x" * turns)
@@ -199,7 +214,14 @@ else:
     # The model as the real Codex picks it: -m, else on resume the model of the session's last turn, else the configured one.
     kept = state / (sid + ".model")
     model = args[args.index("-m") + 1] if "-m" in args else kept.read_text() if resume and kept.exists() else "gpt-mock"
+    # As Codex does with the effort too; MOCK_RAN_CODEX="model effort": what runs whatever was asked.
+    e = next((a.split('"')[1] for a in args if a.startswith("model_reasoning_effort=")), None)
+    effort_kept = state / (sid + ".effort")
+    effort = e or (effort_kept.read_text() if resume and effort_kept.exists() else "")
+    if os.environ.get("MOCK_RAN_CODEX"):
+        model, effort = os.environ["MOCK_RAN_CODEX"].split()
     kept.write_text(model)
+    effort_kept.write_text(effort)
     print(json.dumps({"type": "thread.started", "thread_id": sid}), flush=True)
     print(json.dumps({"type": "turn.started"}), flush=True)
     emit({"type": "item.completed", "item": {"id": "item_r", "type": "reasoning", "text": "**Verific structura proiectului**\n\nDetalii."}})
@@ -231,7 +253,7 @@ else:
         # Usage as Codex writes it: model in turn_context, tokens and plan limits in token_count.
         turns = (state / sid).read_text().count("x") + 1
         (state / sid).write_text("x" * turns)
-        f.write(json.dumps({"type": "turn_context", "payload": {"model": model, "cwd": cwd}}) + "\n")
+        f.write(json.dumps({"type": "turn_context", "payload": {"model": model, "cwd": cwd, **({"effort": effort} if effort else {})}}) + "\n")
         f.write(json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {
             "total_token_usage": {"input_tokens": 30000 * turns, "output_tokens": 300 * turns},
             "last_token_usage": {"input_tokens": 20000 + 10000 * turns, "output_tokens": 300},

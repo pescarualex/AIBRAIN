@@ -373,6 +373,7 @@ public final class ChatEngine implements AutoCloseable {
         if (!working().isEmpty())
             throw new BusyException("Așteaptă să termine agenții înainte de o sesiune nouă (sau apasă Stop).");
         int marker = store.newSessions(thread);
+        Assignment.end(store, thread, null, Assignment.RESET);
         return entry(store.range(thread, marker - 1, marker + 1).get(0), null);
     }
 
@@ -384,6 +385,7 @@ public final class ChatEngine implements AutoCloseable {
     public static void cancel() {
         // What waited would start as soon as the stopped agents are free: Stop drops it too.
         Agenda.dropQueued();
+        Agenda.stop(null, null);
         Agents.cancelAll();
     }
 
@@ -397,9 +399,13 @@ public final class ChatEngine implements AutoCloseable {
      * process runs the turn (it notices within {@link TurnProgress#SAVE_MS}). Its answer is stored as failed.
      */
     public void stop(String agent) {
+        boolean work = working().stream().anyMatch(a -> agent == null || agent.equals(a));
         Agenda.dropQueued(thread, agent);
+        Agenda.stop(thread, agent);
         Agents.cancel(thread, agent);
         try {
+            // Kept in the database: another process between two turns of the same work sees it too.
+            if (work) Assignment.end(store, thread, agent, Assignment.CANCELLED);
             store.requestStop(thread, agent);
         } catch (Exception e) {
             System.err.println("aibrain-chat: oprirea nu a ajuns la celelalte procese: " + e.getMessage());
@@ -444,7 +450,10 @@ public final class ChatEngine implements AutoCloseable {
                     if (r.sessionId() != null) store.saveState(r.thread(), r.agent(), r.sessionId(), r.seq());
                     return s;
                 });
-                if (reply != null) n++;
+                if (reply != null) {
+                    n++;
+                    Assignment.interrupted(store, r.thread(), r.agent());
+                }
             }
         } catch (Exception e) {
             System.err.println("aibrain-chat: turele întrerupte nu au fost recuperate: " + e.getMessage());
@@ -679,29 +688,35 @@ public final class ChatEngine implements AutoCloseable {
         try {
             for (String name : recipients) {
                 RouterShadow.Routed router = routed.get(name);
+                if (router != null && router.refused() != null) {
+                    refuse(List.of(name), seq, router.refused(), listener);
+                    continue;
+                }
                 Agent agent = Agents.byName(name, router == null ? List.of() : router.flags());
                 AgentState state = store.state(thread, name);
                 boolean fresh = state.sessionId() == null;
                 Prompts.Built built = Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, seq, asked,
-                    recipients, fresh, state.deliveredSeq(), fresh ? journal(router, seq) : null);
+                    recipients, fresh, state.deliveredSeq(), fresh ? journal(router, seq, name) : null);
                 TurnRun mine = runs.get(name);
                 Prompts.Built prompt = hinted(built, router);
                 tasks.add(() -> {
                     Entry reply;
                     try {
-                        reply = runAgent(agent, seq, asked, recipients, state, prompt, route.plan(), router);
+                        reply = runAgent(agent, seq, asked, recipients, state, prompt, route.plan(), router, false);
                     } catch (Throwable t) {
                         // Errors too (out of memory): a message never stays without an answer.
                         reply = unstored(name, seq, t);
                     }
-                    Entry done = reply;
+                    Went went = goOn(name, mine, reply, router, route.plan(), listener);
+                    Entry done = went.last(), changed = went.changed();
                     // Counted as running before the agent is free: "nobody works" comes with the check's line.
-                    Runnable check = done.changes() != null && done.seq() > 0 ? checks.after(done.seq(), router != null && router.routed()) : null;
+                    Runnable check = changed != null ? checks.after(changed.seq(), went.routed()) : null;
                     // Shown first, then free: a message to this agent sent right after its answer is accepted.
                     try {
-                        listener.reply(done);
+                        if (!went.shown()) listener.reply(done);
+                        if (went.said() != null) listener.reply(went.said());
                     } finally {
-                        Agenda.release(thread, name, mine);
+                        Agenda.release(thread, name, went.run());
                     }
                     finished(done);
                     if (check != null) ThreadChecks.start(check);
@@ -715,6 +730,7 @@ public final class ChatEngine implements AutoCloseable {
             refuse(recipients, seq, "nu am putut pregăti mesajul pentru agent: " + failed.getMessage(), listener);
             return;
         }
+        if (tasks.isEmpty()) return;     // every recipient was refused
         if (tasks.size() == 1) {
             tasks.get(0).run();
             return;
@@ -727,6 +743,99 @@ public final class ChatEngine implements AutoCloseable {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    /** What came of a message: the last answer, the last one that changed files, whether a cheaper model wrote any, the
+     *  turn that holds the agent now, and the line that says why the work stops here (null: nothing to say). */
+    private record Went(Entry last, Entry changed, boolean routed, TurnRun run, Entry said, boolean shown) {}
+
+    /** Recipients of the line before a turn AIBRAIN starts by itself; the agent's name follows. */
+    static final String AUTO = "auto:";
+    /** Longest it waits for the other agent to finish in the same folder. */
+    private static final long WAIT_MS = 2 * 3600_000L;
+
+    /**
+     * After an answer that leaves the work unfinished the agent goes on, a few times and inside the work's budget (see
+     * {@link Recovery}). It keeps the agent, so a message of the user waits its turn, and goes first.
+     */
+    private Went goOn(String name, TurnRun run, Entry reply, RouterShadow.Routed router, boolean plan, Listener listener) {
+        Entry changed = reply.changes() != null && reply.seq() > 0 ? reply : null, said = null;
+        boolean routed = router != null && router.routed(), shown = false;
+        try {
+            while (!plan && reply.seq() > 0 && router != null && router.adaptive() && router.counts() && router.work() != null) {
+                Assignment a = Assignment.load(store, router.work().id);
+                if (a == null) break;
+                Recovery.Next next = Recovery.next(a, RouterShadow.limits(store, project), fullest(name), router.routed() && !a.preferred(), Recovery.destructive(reply.steps()));
+                String spent = next.move() == Recovery.Move.STOP ? null : Telemetry.overBudget(store, project, thread);
+                if (spent != null) next = new Recovery.Next(Recovery.Move.STOP, "Nu continui singur: " + spent);
+                if (next.move() != Recovery.Move.STOP && (run.stopped || Agenda.awaits(thread, name))) break;
+                if (next.reason() != null && !next.reason().equals(a.explain)) {
+                    a.explain = next.reason();
+                    a.saveUnlessStopped(store);
+                }
+                if (next.move() == Recovery.Move.STOP) {
+                    if (next.reason() != null) said = line(SETTING, ThreadHtml.name(name) + ": " + next.reason());
+                    break;
+                }
+                TurnRun following = new TurnRun();
+                if (!Agenda.replace(thread, name, run, following)) break;
+                run = following;
+                listener.reply(reply);
+                shown = true;
+                if (!Agenda.alone(thread, name, workdir, run, WAIT_MS)) break;
+                // Read again: the user may have stopped the work meanwhile, from another process too.
+                a = Assignment.load(store, a.id);
+                Assignment now = Assignment.current(store, thread, name);
+                if (a == null || !a.open() || now == null || now.id != a.id || run.stopped) break;
+                if (next.move() == Recovery.Move.ESCALATE) RouterShadow.escalate(store, thread, reply.replyTo(), a);
+                a.continuations++;
+                a.saveUnlessStopped(store);
+                Entry marker = line(AUTO + name, "Continuare automată " + a.continuations + " din " + RouterShadow.limits(store, project).times()
+                    + " pentru " + ThreadHtml.name(name) + ": " + next.reason() + (a.remaining == null ? "." : ". Rămâne: " + a.remaining));
+                run.seq = marker.seq();
+                listener.reply(marker);
+                String text = task(a);
+                List<String> to = List.of(name);
+                router = RouterShadow.route(store, project, thread, workdir, marker.seq(), text, false, to, true).get(name);
+                AgentState state = store.state(thread, name);
+                boolean fresh = state.sessionId() == null;
+                Prompts.Built built = Prompts.automatic(hinted(Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, marker.seq(), text,
+                    to, fresh, state.deliveredSeq(), fresh ? journal(router, marker.seq(), name) : null), router), marker.seq());
+                reply = runAgent(Agents.byName(name, router == null ? List.of() : router.flags()), marker.seq(), text, to, state, built, false, router, true);
+                shown = false;
+                if (reply.changes() != null && reply.seq() > 0) changed = reply;
+                routed |= router != null && router.routed();
+            }
+        } catch (LotReader.Stopped | InterruptedException e) {
+            // stopped by the user: the last answer stands
+        } catch (Exception e) {
+            System.err.println("aibrain-chat: lucrarea nu a continuat singură: " + e.getMessage());
+        }
+        return new Went(reply, changed, routed, run, said, shown);
+    }
+
+    /** What the agent is told when it goes on by itself. */
+    private static String task(Assignment a) {
+        return "Go on with the work under way until it is complete: " + a.objective + "\n"
+            + (a.remaining == null ? "" : "Left, as you said: " + a.remaining + "\n")
+            + (a.checks == TurnOutcome.Checks.PASS || a.checks == TurnOutcome.Checks.NONE ? "" : "Verification still required (" + a.checks + ").\n")
+            + (a.limitClaimed ? "You named an execution limit; AIBRAIN saw your turn end normally and has no limit that stopped it.\n" : "")
+            + "Look first at the state of the files. Do only what the user has authorized. Do not repeat a push, a deploy, an installation, a virtual machine run or"
+            + " another operation outside the project before you check whether it has already happened, and do not start again a command that may still be running."
+            + " If you need a permission or a decision, stop and name it.";
+    }
+
+    private Entry line(String recipients, String text) throws Exception {
+        return new Entry(store.append(thread, ChatStore.SYSTEM, recipients, null, "ok", text, null), ChatStore.SYSTEM, recipients, null, true, text, null);
+    }
+
+    /** The fullest window of the agent's plan, in percent; null when not known. */
+    private Double fullest(String name) throws Exception {
+        AgentUsage u = store.usage(thread, name);
+        Limits l = u == null || u.last() == null ? null : u.last().limits();
+        if (l == null) return null;
+        double p = Math.max(l.primary() == null ? 0 : l.primary().usedPercent(), l.secondary() == null ? 0 : l.secondary().usedPercent());
+        return l.primary() == null && l.secondary() == null ? null : p;
     }
 
     /** Answer a stored message with the same failure for every recipient. */
@@ -782,13 +891,16 @@ public final class ChatEngine implements AutoCloseable {
     }
 
     private Entry runAgent(Agent agent, int seq, String text, List<String> recipients, AgentState state, Prompts.Built built,
-                           boolean plan, RouterShadow.Routed router) {
+                           boolean plan, RouterShadow.Routed router, boolean auto) {
         String name = agent.name();
         String note = router == null ? null : router.label();
         Result r;
         TurnRun live = Agenda.run(thread, name);
         TurnRun steps = live != null ? live : new TurnRun();
-        Consumer<Step> onStep = steps::add;
+        Consumer<Step> onStep = s -> {
+            String t = s.kind().equals("note") ? TurnOutcome.strip(s.text()) : s.text();
+            if (!t.isBlank()) steps.add(t.equals(s.text()) ? s : new Step(s.kind(), t));
+        };
         TurnGit.Snap before = TurnGit.snapshot(workdir);
         // Saved while it works: a turn cut short by the end of this process is not lost (see recover).
         Agents.Owner owner = new Agents.Owner(thread, name);
@@ -810,7 +922,8 @@ public final class ChatEngine implements AutoCloseable {
                 steps.first(new Step(SESSION, "Sesiune nouă: cea veche ajunsese la " + UsageText.tokens(router.renew()) + " tokeni"
                     + (shown.isEmpty() ? "" : "\n" + shown)));
                 built = hinted(Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, seq, text,
-                    recipients, true, state.deliveredSeq(), journal(router, seq)), router);
+                    recipients, true, state.deliveredSeq(), journal(router, seq, name)), router);
+                if (auto) built = Prompts.automatic(built, seq);
             } catch (Exception e) {
                 // The prompt could not be built: the old session is still there, with its own.
                 System.err.println("aibrain-chat: sesiunea nouă nu a pornit: " + e.getMessage());
@@ -820,18 +933,20 @@ public final class ChatEngine implements AutoCloseable {
             }
         }
         long measured = Telemetry.start(store, project, thread, seq, name, session,
-            router == null ? null : router.micros());
+            router == null ? null : router.micros(), router == null ? null : router.meant());
         int escalations = router != null && router.escalated() ? 1 : 0;
         boolean retried = false;
         try {
+            if (steps.stopped) throw new IllegalStateException(Agents.STOPPED_BY_USER);
             r = agent.run(session, built.text(), workdir, onSession, onStep, plan);
             if (!r.ok() && r.sessionMissing()) {
                 // The CLI no longer knows the stored session: start a new one with a limited recent history.
                 note = "sesiune nouă (cea veche nu mai există)" + (note == null ? "" : " · " + note);
                 retried = true;
                 Prompts.Built again = Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, seq, text,
-                    recipients, true, 0, journal(router, seq));
-                r = agent.run(null, hinted(again, router).text(), workdir, onSession, onStep, plan);
+                    recipients, true, 0, journal(router, seq, name));
+                Prompts.Built whole = hinted(again, router);
+                r = agent.run(null, (auto ? Prompts.automatic(whole, seq) : whole).text(), workdir, onSession, onStep, plan);
             }
         } catch (Exception | OutOfMemoryError e) {
             r = new Result(false, null, null, String.valueOf(e.getMessage()), false);
@@ -840,6 +955,15 @@ public final class ChatEngine implements AutoCloseable {
             progress.close();
         }
         long took = (System.nanoTime() - began) / 1_000_000;
+        String told = r.text();     // with the line for AIBRAIN, which nobody else sees
+        if (told != null) {
+            String clean = TurnOutcome.strip(told);
+            if (!clean.equals(told)) r = new Result(r.ok(), r.sessionId(), clean.isBlank() ? Agents.EMPTY : clean, r.error(), r.sessionMissing(), r.usage(), r.tokens());
+        }
+        Execution.Seen seen = Execution.seen(name, r.sessionId(), r.tokens());
+        String verified = verified(name, router, seen);
+        if (Execution.MISMATCH.equals(verified))
+            note = (note == null ? "" : note + " · ") + "⚠ a rulat pe " + seen.model() + (seen.effort() == null ? "" : " " + seen.effort()) + ", nu pe ce era cerut";
         List<Step> done = steps.finished(r.ok() ? r.text() : null);
         if (r.ok()) {
             try {
@@ -857,7 +981,21 @@ public final class ChatEngine implements AutoCloseable {
         Result outcome = r;
         // Cut short in its new session: what it did there is in that one, so the next turn goes on in it.
         String cut = renewed && !r.ok() && done.size() > 1 ? started[0] : null;
-        Runnable record = () -> Telemetry.finish(store, measured, name, outcome, took, again, resumed, files, escalations);
+        Assignment work = router != null && router.counts() ? router.work() : null;
+        TurnOutcome left = TurnOutcome.of(r.ok(), told, r.error(), plan, files != null && checked(router), work != null && work.kind == Router.Kind.REVIEW);
+        if (work != null && left.state() == TurnOutcome.State.PARTIAL) note = (note == null ? "" : note + " · ") + "lucrare neterminată";
+        if (work != null && left.limitClaimed()) note = (note == null ? "" : note + " · ") + "limita invocată e neverificată: turul s-a încheiat normal";
+        Runnable record = () -> {
+            Telemetry.finish(store, measured, name, outcome, took, again, resumed, files, escalations);
+            Telemetry.judged(store, measured, left, verified, seen == null ? null : seen.effort());
+            if (work == null) return;
+            try {
+                work.ended(left, told, files, Telemetry.used(store, measured));
+                work.saveUnlessStopped(store);
+            } catch (Exception e) {
+                System.err.println("aibrain-chat: starea lucrării nu a fost salvată: " + e.getMessage());
+            }
+        };
         try {
             final Result res = r;
             final String said = note;
@@ -903,16 +1041,43 @@ public final class ChatEngine implements AutoCloseable {
         }
     }
 
-    /** What a new session starts from: the thread's journal, where the router keeps one; else null. */
-    private String journal(RouterShadow.Routed router, int seq) throws Exception {
-        return router == null || !router.adaptive() || Journal.text(store, thread, true).isEmpty() ? null
-            : Journal.handover(store, thread, workdir, seq);
+    /** Whether the project's check runs after a turn that changes files. */
+    private boolean checked(RouterShadow.Routed router) {
+        try {
+            return (router != null && router.routed() ? ThreadChecks.command(store, project, workdir) : checks.command()) != null;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static String verified(String name, RouterShadow.Routed router, Execution.Seen seen) {
+        try {
+            String launched = router == null || router.meant() == null ? "" : router.meant().launched();
+            int at = launched.lastIndexOf(' ');
+            Router.Step named = at < 0 ? null : new Router.Step(launched.substring(0, at), launched.substring(at + 1), false, false);
+            String[] written = Agents.written(name);
+            return Execution.verdict(named, named != null, written[0], written[1], seen);
+        } catch (Exception e) {
+            return Execution.UNVERIFIED;
+        }
+    }
+
+    /** What a new session starts from: the work under way and the thread's journal, where the router keeps one; else null. */
+    private String journal(RouterShadow.Routed router, int seq, String agent) throws Exception {
+        if (router == null || !router.adaptive()) return null;
+        Assignment a = router.work();
+        String work = a != null && a.turns > 0 && a.seq != seq ? a.handover() : "";
+        if (work.isEmpty() && Journal.text(store, thread, true).isEmpty()) return null;
+        int behind = Journal.behind(store, thread, seq);
+        return work + (behind == 0 ? "" : "The journal below is " + behind + " answer(s) behind: the last exchanges and the files say more than it does.\n")
+            + Journal.handover(store, thread, workdir, seq);
     }
 
     /** The router's hints for a turn it has a part in. */
     private static Prompts.Built hinted(Prompts.Built b, RouterShadow.Routed router) {
         if (router == null) return b;
         Prompts.Built out = router.adaptive() ? Prompts.thrifty(b) : b;
+        if (router.adaptive() && router.counts() && router.work() != null) out = Prompts.followed(out);
         return router.routed() ? Prompts.routed(out) : out;
     }
 

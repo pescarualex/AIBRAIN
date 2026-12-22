@@ -481,7 +481,7 @@ class ChatTest(unittest.TestCase):
         # Too long: stopped at the timeout.
         self.chat("/check sleep 20")
         self.chat("@claude încă", MOCK_EDIT_CLAUDE="src/A.txt", AIBRAIN_CHECK_TIMEOUT="1")
-        self.assertIn("❌ oprită (timeout după 1 s)", self.checks()[-1])
+        self.assertIn("⏱ neconcludentă (timeout după 1 s", self.checks()[-1])
         # Off: no more checks.
         self.assertIn("e oprită", self.chat("/check off"))
         n = len(self.checks())
@@ -683,7 +683,7 @@ class ChatTest(unittest.TestCase):
             r = subprocess.run(["java", "-jar", str(CHAT_JAR), "--migrate"], env=self.env,
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("chat schema v13 ok", r.stdout)
+            self.assertIn("chat schema v14 ok", r.stdout)
         tables = {r[0] for r in self.sql("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertTrue({"chat_threads", "chat_messages", "chat_agent_state", "chat_agent_usage", "chat_steps", "chat_changes", "chat_running", "chat_routes", "chat_turn_metrics", "chat_task_events", "sessions", "messages"} <= tables)
         self.assertEqual(self.sql("SELECT value FROM meta WHERE key='chat_schema_version'"), [("13",)])

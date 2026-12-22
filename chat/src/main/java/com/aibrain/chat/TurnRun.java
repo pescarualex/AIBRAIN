@@ -8,6 +8,10 @@ final class TurnRun {
     volatile int seq;
     /** Another agent of the thread worked at the same time (its changes may show in this turn's diff). */
     volatile boolean overlap;
+    /** The user pressed Stop: nothing goes on after this turn, also when no process ran at that moment. */
+    volatile boolean stopped;
+    /** Between two turns of the same work: it holds its agent, but touches no file. */
+    volatile boolean resting;
     final long start = System.currentTimeMillis();
     final List<ChatEngine.Step> steps = new ArrayList<>();
     int dropped;

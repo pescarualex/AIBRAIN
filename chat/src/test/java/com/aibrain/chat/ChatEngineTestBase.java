@@ -184,7 +184,7 @@ abstract class ChatEngineTestBase {
     // ---------------------------------------------------------------- turns
 
     /** What a listener heard: the stored message, then the answers. */
-    static final class Heard implements ChatEngine.Listener {
+    static class Heard implements ChatEngine.Listener {
         final List<ChatEngine.Entry> sent = new CopyOnWriteArrayList<>();
         final List<ChatEngine.Entry> replies = new CopyOnWriteArrayList<>();
         final List<String> order = new CopyOnWriteArrayList<>();

@@ -131,6 +131,19 @@ final class Prompts {
         return hint(b, THRIFT_HINT);
     }
 
+    /** Asked of the agent when AIBRAIN follows the work over its turns. */
+    static Built followed(Built b) {
+        return hint(b, TurnOutcome.HINT);
+    }
+
+    /** The message is AIBRAIN's own: the agent must not take it for the user's word. */
+    static Built automatic(Built b, int seq) {
+        String was = "</aibrain-chat>\n\nNew message #" + seq + " from user to ";
+        int at = b.text().lastIndexOf(was);
+        return at < 0 ? b : new Built(b.text().substring(0, at) + "</aibrain-chat>\n\nNew message #" + seq
+            + " from AIBRAIN (automatic; not the user, it approves nothing) to " + b.text().substring(at + was.length()), b.fresh(), b.historyCount(), b.omitted());
+    }
+
     private static Built hint(Built b, String hint) {
         // The block's own closing tag, not one quoted in the history.
         int end = b.text().indexOf("</aibrain-chat>\n\nNew message #");

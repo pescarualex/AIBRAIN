@@ -60,6 +60,49 @@ final class Agenda {
     static synchronized void release(long thread, String agent, TurnRun run) {
         Map<String, TurnRun> working = WORKING.get(thread);
         if (working != null && working.remove(agent, run)) dispatch(thread);
+        Agenda.class.notifyAll();
+    }
+
+    /** The agent goes on by itself: {@code next} takes the place of its turn {@code was}, resting until {@link #alone}. */
+    static synchronized boolean replace(long thread, String agent, TurnRun was, TurnRun next) {
+        Map<String, TurnRun> working = WORKING.get(thread);
+        next.resting = true;
+        if (was.stopped || working == null || !working.replace(agent, was, next)) return false;
+        Agenda.class.notifyAll();
+        return true;
+    }
+
+    /**
+     * Wait until no other turn works in the folder, then take it: two turns that nobody asked for together never
+     * write the same files. False when the user stopped it, wrote to the agent meanwhile, or it took too long.
+     */
+    static synchronized boolean alone(long thread, String agent, Path root, TurnRun run, long ms) throws InterruptedException {
+        long end = System.currentTimeMillis() + ms;
+        while (true) {
+            if (run.stopped || awaits(thread, agent)) return false;
+            if (projectRuns(root).stream().allMatch(r -> r == run || r.resting)) {
+                run.resting = false;
+                return true;
+            }
+            long left = end - System.currentTimeMillis();
+            if (left <= 0) return false;
+            Agenda.class.wait(Math.min(left, 1000));
+        }
+    }
+
+    /** A message of the user waits for the agent: it goes before anything AIBRAIN would do by itself. */
+    static synchronized boolean awaits(long thread, String agent) {
+        return QUEUES.getOrDefault(thread, List.of()).stream().anyMatch(q -> q.route.recipients().contains(agent));
+    }
+
+    /** Stop: nothing goes on after these turns ({@code thread} null: of every thread; {@code agent} null: of every agent). True when there was one. */
+    static synchronized boolean stop(Long thread, String agent) {
+        boolean any = false;
+        for (Map.Entry<Long, Map<String, TurnRun>> e : WORKING.entrySet())
+            for (Map.Entry<String, TurnRun> r : e.getValue().entrySet())
+                if ((thread == null || thread.equals(e.getKey())) && (agent == null || agent.equals(r.getKey()))) r.getValue().stopped = any = true;
+        Agenda.class.notifyAll();
+        return any;
     }
 
     /** The agent's turn in progress in the thread, or null. */

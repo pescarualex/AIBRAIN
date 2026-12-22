@@ -75,8 +75,10 @@ public final class ThreadHtml {
                 }
                 if (!seqs.isEmpty()) reverts = " data-reverts=\"" + String.join(" ", seqs) + "\"";
             }
+            // AIBRAIN goes on by itself: the answer has its place under the line that says so.
+            String agent = e.recipients().startsWith(ChatEngine.AUTO) ? e.recipients().substring(ChatEngine.AUTO.length()) : null;
             return "<div class=\"marker\" id=\"m" + e.seq() + "\"" + reverts + "><span>#" + e.seq() + " · " + escape(e.text())
-                + "</span></div>";
+                + "</span></div>" + (agent == null ? "" : "<div class=\"turn\" id=\"t-" + e.seq() + "\"><div class=\"slot\" id=\"s-" + escape(agent) + "-" + e.seq() + "\"></div></div>");
         }
         if (e.isUser()) {
             String to = e.isBoth() ? "both" : e.recipients();
@@ -108,8 +110,8 @@ public final class ThreadHtml {
         int nl = text.indexOf('\n');
         String head = nl < 0 ? text : text.substring(0, nl);
         String rest = nl < 0 ? "" : text.substring(nl + 1);
-        boolean failed = head.contains("❌");
-        StringBuilder b = new StringBuilder("<div class=\"check-line " + (failed ? "fail" : "pass") + "\" id=\"m" + e.seq() + "\">"
+        boolean failed = head.contains("❌"), late = head.contains("⏱");
+        StringBuilder b = new StringBuilder("<div class=\"check-line " + (failed ? "fail" : late ? "late" : "pass") + "\" id=\"m" + e.seq() + "\">"
             + "<div class=\"marker\"><span>#" + e.seq() + " · " + verdict(head) + "</span></div>");
         if (!rest.isBlank())
             b.append("<details class=\"check-out\"").append(head.startsWith("Comanda ") ? " open" : "")
@@ -132,6 +134,7 @@ public final class ThreadHtml {
     static String verdict(String head) {
         int at = head.indexOf("✅");
         if (at < 0) at = head.indexOf("❌");
+        if (at < 0) at = head.indexOf("⏱");
         if (at < 0) return escape(head);
         int end = head.indexOf(" · ", at);
         if (end < 0) end = head.length();
@@ -449,6 +452,7 @@ public final class ThreadHtml {
         .check-line .verdict { font-weight:700; padding:1px 8px; border-radius:6px; white-space:nowrap; }
         .check-line.pass .verdict { background:#173524; color:#9BE3B5; }
         .check-line.fail .verdict { background:#3E1A1E; color:#FF9A9A; }
+        .check-line.late .marker { color:#D9A84A; } .check-line.late .verdict { background:#3A2E14; color:#F0CB7E; }
         .check-out { margin:0 auto; max-width:900px; font-size:13px; color:#9AA1B1; }
         .check-out summary { cursor:pointer; text-align:center; }
         .check-out pre { white-space:pre-wrap; overflow-wrap:anywhere; background:#12151C; border:1px solid var(--line);
