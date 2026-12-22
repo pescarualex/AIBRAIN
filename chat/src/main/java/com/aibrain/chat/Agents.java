@@ -210,7 +210,7 @@ final class Agents {
     /** Tools a chat turn of Claude may not use: each outlives the answer. */
     static final String CLAUDE_DISALLOWED = "ScheduleWakeup,CronCreate";
 
-    private static Path home() {
+    static Path home() {
         return Path.of(System.getenv().getOrDefault("HOME", System.getProperty("user.home")));
     }
 
@@ -228,8 +228,9 @@ final class Agents {
     static Router.Step configured(String agent) throws Exception {
         if (agent.equals("claude")) {
             Path settings = home().resolve(".claude/settings.json");
-            String model = Files.isRegularFile(settings) ? JSON.readTree(settings.toFile()).path("model").asText("") : "";
-            return new Router.Step(model.isBlank() ? "opus" : model, "medium", false, false);
+            JsonNode set = Files.isRegularFile(settings) ? JSON.readTree(settings.toFile()) : JSON.createObjectNode();
+            String model = set.path("model").asText(""), effort = claudeEffort(set);
+            return new Router.Step(model.isBlank() ? "opus" : model, effort == null ? "medium" : effort, false, false);
         }
         String config = codexConfig();
         int table = config.indexOf("\n[");
@@ -237,6 +238,27 @@ final class Agents {
         var model = CODEX_MODEL.matcher(top);
         var effort = CODEX_EFFORT.matcher(top);
         return new Router.Step(model.find() ? model.group(1) : "gpt-6.2-sol", effort.find() ? effort.group(1) : "medium", false, false);
+    }
+
+    /** Claude Code's own order: the environment, then settings.json; null when neither says. */
+    private static String claudeEffort(JsonNode settings) {
+        String env = System.getenv("CLAUDE_CODE_EFFORT_LEVEL"), set = env == null || env.isBlank() ? settings.path("effortLevel").asText("") : env;
+        return set.matches("low|medium|high|xhigh|max") ? set : null;
+    }
+
+    /** {model, effort} only as the user wrote them, null where the CLI's own default holds: what a turn can be checked against. */
+    static String[] written(String agent) throws Exception {
+        if (agent.equals("claude")) {
+            Path settings = home().resolve(".claude/settings.json");
+            JsonNode set = Files.isRegularFile(settings) ? JSON.readTree(settings.toFile()) : JSON.createObjectNode();
+            return new String[]{set.path("model").asText(null), claudeEffort(set)};
+        }
+        String config = codexConfig();
+        int table = config.indexOf("\n[");
+        String top = table < 0 ? config : config.substring(0, table);
+        var model = CODEX_MODEL.matcher(top);
+        var effort = CODEX_EFFORT.matcher(top);
+        return new String[]{model.find() ? model.group(1) : null, effort.find() ? effort.group(1) : null};
     }
 
     /** The configured MCP servers of this CLI, by name. */

@@ -1,0 +1,152 @@
+package com.aibrain.chat;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * How a turn ended (the CLI's side) apart from where that leaves the work (the user's side): a process that ended
+ * well does not say the work is done. The work's state comes from what the agent declares in its last line, checked
+ * against its own words, the turn's ending and the project's check. Without evidence it is UNKNOWN, never a guess.
+ */
+record TurnOutcome(Ending ending, State state, String remaining, String needs, Checks checks, boolean limitClaimed, boolean background) {
+
+    enum Ending { FINAL_ANSWER, EMPTY, CANCELLED, TIMEOUT, PROVIDER_LIMIT, NETWORK, ERROR }
+
+    enum State { COMPLETED, PARTIAL, BLOCKED, FAILED, AWAITING_APPROVAL, CANCELLED, UNKNOWN }
+
+    /** INCONCLUSIVE: a check that ran out of time; it is still needed. */
+    enum Checks { NONE, PENDING, PASS, FAIL, INCONCLUSIVE }
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final int LINE = 300;
+
+    /** Asked of the agents in adaptive mode; {@link #strip} takes the line out before the answer is stored. */
+    static final String HINT = """
+        Last line: end your final answer with one line for AIBRAIN, which removes it before the user sees the answer:
+        AIBRAIN-STATUS: {"status":"COMPLETED","remaining":"","needs":"","checks":"pass"}
+        status is about ALL the work the user asked for, not this turn: COMPLETED (an investigation or an answer can be complete \
+        without code), PARTIAL (work is left that you can do yourself), BLOCKED (something outside stops you), AWAITING_APPROVAL \
+        (a permission, grant or decision of the user is missing). remaining: what is left, short. needs: the smallest thing the \
+        user must do, only for the last two. checks: pass, fail, pending or none, as they really ran. Do not stop with PARTIAL \
+        while you can go on, and name a time or execution limit only if a tool reported it.
+        """;
+
+    private static final Pattern STATUS = Pattern.compile("(?m)^[\\s>*`_-]*AIBRAIN-STATUS\\W*?(\\{.*?})?[\\s*`_]*$");
+
+    /** The answer without its status line. */
+    static String strip(String text) {
+        return text == null || !text.contains("AIBRAIN-STATUS") ? text : STATUS.matcher(text).replaceAll("").stripTrailing();
+    }
+
+    // ---- the CLI's side ----
+
+    private static final Pattern PROVIDER = Pattern.compile("usage limit|rate.?limit|limit reached|hit your .{0,20}limit|quota|too many requests|\\b429\\b|out of credits", Pattern.CASE_INSENSITIVE),
+        NETWORK = Pattern.compile("network|connection|connect error|econn|enotfound|etimedout|timed out|stream disconnected|socket|dns|overloaded|\\b50[234]\\b|\\b529\\b", Pattern.CASE_INSENSITIVE);
+
+    static Ending ending(boolean ok, String text, String error) {
+        if (ok) return Agents.EMPTY.equals(text) ? Ending.EMPTY : Ending.FINAL_ANSWER;
+        String e = error == null ? "" : error;
+        if (e.contains(Agents.STOPPED_BY_USER)) return Ending.CANCELLED;
+        if (e.startsWith("timeout după")) return Ending.TIMEOUT;
+        if (PROVIDER.matcher(e).find()) return Ending.PROVIDER_LIMIT;
+        return NETWORK.matcher(e).find() ? Ending.NETWORK : Ending.ERROR;
+    }
+
+    // ---- the work's side ----
+
+    /** Said by the agent of the work it was given; plain text, without diacritics. */
+    private static final Pattern INCOMPLETE = Pattern.compile("\\b(?:(?:(?:task|bug)-\\d+|implementar\\w*|remedier\\w*|investigati\\w*|corecti\\w*|analiz\\w*|lucrar\\w*|sarcin\\w*|task\\w*|migrar\\w*|livrar\\w*|work|implementation|task)\\b.{0,40}\\b(?:raman|ramane|ramas\\w*|este|e|sunt|is|are|remains?)\\s+(?:inca\\s+|still\\s+)?(?:incomplet\\w*|neterminat\\w*|nefinalizat\\w*|partial\\w*|incomplete|unfinished)"
+        + "|bug-\\d+\\b.{0,30}\\bnu (?:este|e|sunt) (?:inca )?(?:remediat|rezolvat|corectat|reparat)\\w*"
+        + "|nu (?:este|e|sunt) (?:inca )?(?:gata|complet\\w*|terminat\\w*|finalizat\\w*|incheiat\\w*)\\b(?! de productie)"
+        + "|nu am (?:terminat|finalizat|incheiat|reusit sa (?:termin|finalizez|inchei))|am finalizat doar|am terminat doar|doar partial"
+        + "|(?:is|are) not (?:yet )?(?:complete|finished|done)|(?:have|has) not (?:been )?(?:finished|completed)|did(?: not|n't) finish|only partially)\\b"),
+        APPROVAL = Pattern.compile("\\b(?:astept|asteapta|necesita|cere|am nevoie de|lipseste|fara|awaiting|waiting for|needs?|requires?|missing)\\b.{0,60}\\b(?:aprobar\\w*|aprobi|acordul|permisiun\\w*|grant\\w*|autorizar\\w*|approval|permission|authori[sz]ation)\\b"),
+        LIMIT = Pattern.compile("\\blimit\\w*\\s+(?:maxim\\w*\\s+)?(?:de|ale?|a)?\\s*(?:executi\\w*|sesiun\\w*|timp\\w*|context\\w*|turul\\w*|turei|tur\\b|token\\w*|unelt\\w*|rulare)|\\b(?:execution|session|context|time|turn|token|tool)(?:[- ]\\w+)? (?:limit|budget)\\b|\\b(?:am ramas|ramas) fara (?:timp|context|tokeni)|\\bran out of (?:time|context|tokens)"),
+        BACKGROUND = Pattern.compile("\\b(?:ruleaza|ruland|merge) (?:inca |acum )?in (?:fundal|background)|\\b(?:still|is|keeps) running(?: in the background)?\\b|\\binca (?:ruleaza|e in curs)\\b");
+
+    /** The agent says a limit stopped it. True only of what it says: nothing here confirms it. */
+    static boolean claimsLimit(String text) {
+        return text != null && LIMIT.matcher(Router.plain(text)).find();
+    }
+
+    /**
+     * {@code plan}: a plan waits for the user whatever it says. {@code checked}: the project's check runs after this turn.
+     */
+    static TurnOutcome of(boolean ok, String text, String error, boolean plan, boolean checked) {
+        return of(ok, text, error, plan, checked, false);
+    }
+
+    /** @param review the answer judges other work: "the fix is incomplete" is then its result, not its own state */
+    static TurnOutcome of(boolean ok, String text, String error, boolean plan, boolean checked, boolean review) {
+        Ending ending = ending(ok, text, error);
+        if (ending != Ending.FINAL_ANSWER)
+            return new TurnOutcome(ending, switch (ending) {
+                case CANCELLED -> State.CANCELLED;
+                case PROVIDER_LIMIT -> State.BLOCKED;
+                case ERROR -> State.FAILED;
+                default -> State.UNKNOWN;     // what it did is not known: nothing goes on by itself
+            }, null, ending == Ending.PROVIDER_LIMIT ? "așteaptă resetarea limitei de utilizare a providerului" : null, Checks.NONE, false, false);
+        JsonNode said = declared(text);
+        String words = strip(text), plain = Router.plain(words).replaceAll("[*_`]", "");
+        boolean limit = LIMIT.matcher(plain).find(), background = BACKGROUND.matcher(plain).find();
+        String remaining = line(said, "remaining"), needs = line(said, "needs");
+        State state = State.UNKNOWN;
+        try {
+            if (said != null) state = State.valueOf(said.path("status").asText().toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            // not one of ours
+        }
+        boolean open = !review && INCOMPLETE.matcher(plain).find();
+        if (state == State.UNKNOWN && APPROVAL.matcher(plain).find() && open) state = State.AWAITING_APPROVAL;
+        else if (state == State.UNKNOWN && open) state = State.PARTIAL;
+        // "Gata", with work left by its own words, is not done.
+        if (state == State.COMPLETED && (remaining != null || open && said != null)) state = State.PARTIAL;
+        if (state == State.CANCELLED || state == State.FAILED) state = State.UNKNOWN;   // not the agent's to say of a turn that ended well
+        if (plan) state = State.AWAITING_APPROVAL;
+        Checks checks = checked ? Checks.PENDING : said == null ? Checks.NONE : switch (said.path("checks").asText("").toLowerCase(java.util.Locale.ROOT)) {
+            case "pass" -> Checks.PASS;
+            case "fail" -> Checks.FAIL;
+            case "pending" -> Checks.PENDING;
+            default -> Checks.NONE;
+        };
+        if (state == State.COMPLETED && checks == Checks.FAIL) state = State.PARTIAL;
+        return new TurnOutcome(ending, state, remaining, needs, checks, limit, background);
+    }
+
+    private static JsonNode declared(String text) {
+        Matcher m = STATUS.matcher(text);
+        JsonNode last = null;
+        while (m.find()) {
+            try {
+                if (m.group(1) != null) last = JSON.readTree(m.group(1));
+            } catch (Exception e) {
+                // a broken line says nothing
+            }
+        }
+        return last;
+    }
+
+    private static String line(JsonNode said, String field) {
+        if (said == null) return null;
+        String t = said.path(field).asText("").replaceAll("\\s+", " ").strip();
+        if (t.isEmpty() || List.of("-", "none", "nimic", "n/a", "null", "—").contains(t.toLowerCase(java.util.Locale.ROOT))) return null;
+        return t.length() <= LINE ? t : t.substring(0, LINE - 1) + "…";
+    }
+
+    /** For the user, in Romanian. */
+    static String name(State s) {
+        return switch (s) {
+            case COMPLETED -> "terminată";
+            case PARTIAL -> "parțială";
+            case BLOCKED -> "blocată";
+            case FAILED -> "eșuată";
+            case AWAITING_APPROVAL -> "așteaptă acordul tău";
+            case CANCELLED -> "oprită";
+            case UNKNOWN -> "neconfirmată";
+        };
+    }
+}

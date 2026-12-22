@@ -21,7 +21,7 @@ import java.util.List;
  */
 final class ChatStore implements AutoCloseable {
 
-    static final int SCHEMA_VERSION = 13;
+    static final int SCHEMA_VERSION = 14;
 
     /** Author of thread markers such as "new session"; shown in the thread, never sent as history. */
     static final String SYSTEM = "system";
@@ -123,6 +123,11 @@ final class ChatStore implements AutoCloseable {
         // v13: up to which message the journal goes.
         """
         CREATE TABLE IF NOT EXISTS chat_journal_state(thread_id INTEGER PRIMARY KEY, seq INTEGER NOT NULL)""",
+        // v14: the work the user gave an agent, over all its turns and sessions (see Assignment); one 'active' per thread and agent.
+        """
+        CREATE TABLE IF NOT EXISTS chat_assignments(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, thread_id INTEGER NOT NULL, agent TEXT NOT NULL,
+          seq INTEGER NOT NULL, status TEXT NOT NULL, json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
     };
 
     /** One thread line. status is "ok" or "error" (a failed agent turn, shown but never sent as history). */
@@ -149,6 +154,11 @@ final class ChatStore implements AutoCloseable {
             threadTopics(c);
             threadWorktrees(c);
             addColumn(c, "chat_turn_metrics", "feedback");   // v12: the user's next message on a turn: good, bad or NULL
+            // v14: the work the turn belongs to; the model asked for by the user, chosen by the router, given to the CLI and
+            // seen in its session (verified: MATCH, MISMATCH, UNVERIFIED); how the CLI ended; where that left the work.
+            for (String column : new String[]{"assignment", "requested", "selected", "launched", "verified", "ending", "work"})
+                addColumn(c, "chat_turn_metrics", column);
+            st.execute("CREATE INDEX IF NOT EXISTS idx_chat_assignments ON chat_assignments(thread_id, agent, id)");
             addColumn(c, "chat_running", "answer");          // v12: the agent's answer, while the turn is still being stored
             st.execute("CREATE INDEX IF NOT EXISTS idx_chat_messages_thread ON chat_messages(thread_id, seq)");
             // meta is a core table; record the chat schema version without touching other keys.
