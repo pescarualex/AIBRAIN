@@ -205,11 +205,13 @@ final class Telemetry {
     }
 
     /** How the CLI ended, where that left the work, and whether it ran on what it was given. */
-    static void judged(ChatStore store, long row, TurnOutcome o, String verified, String effort) {
+    static void judged(ChatStore store, long row, String agent, TurnOutcome o, Execution.Checked ran) {
         if (row == 0) return;
         try {
-            store.run("UPDATE chat_turn_metrics SET ending=?, work=?, verified=?, effort=coalesce(effort,?) WHERE id=?",
-                o.ending().name(), o.state().name(), verified, effort, row);
+            // The session's totals name the model of its last measured turn: only this turn's own record says what it ran on.
+            Execution.Seen s = ran.seen();
+            store.run("UPDATE chat_turn_metrics SET ending=?, work=?, verified=?, effort=?, model=CASE WHEN ? THEN ? ELSE model END WHERE id=?",
+                o.ending().name(), o.state().name(), ran.verdict(), s == null ? null : s.effort(), agent.equals("codex") ? 1 : 0, s == null ? null : s.model(), row);
         } catch (Exception e) {
             warn(e);
         }

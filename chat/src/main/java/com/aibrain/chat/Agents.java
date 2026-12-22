@@ -471,8 +471,8 @@ final class Agents {
                 if (l.contains("\"turn_context\"")) {
                     JsonNode n = JSON.readTree(l);
                     if ("turn_context".equals(n.path("type").asText())) {
-                        model = n.path("payload").path("model").asText(model);
-                        effort = n.path("payload").path("effort").asText(effort);
+                        model = n.path("payload").path("model").asText(null);
+                        effort = n.path("payload").path("effort").asText(null);     // each context by itself
                     }
                 } else if (l.contains("\"token_count\"")) {
                     JsonNode n = JSON.readTree(l);

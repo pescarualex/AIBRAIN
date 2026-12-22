@@ -955,6 +955,7 @@ public final class ChatEngine implements AutoCloseable {
             router == null ? null : router.micros(), router == null ? null : router.meant());
         int escalations = router != null && router.escalated() ? 1 : 0;
         boolean retried = false;
+        long from = Execution.size(name, session);
         try {
             if (steps.stopped) throw new IllegalStateException(Agents.STOPPED_BY_USER);
             r = agent.run(session, built.text(), workdir, onSession, onStep, plan);
@@ -979,9 +980,10 @@ public final class ChatEngine implements AutoCloseable {
             String clean = TurnOutcome.strip(told);
             if (!clean.equals(told)) r = new Result(r.ok(), r.sessionId(), clean.isBlank() ? Agents.EMPTY : clean, r.error(), r.sessionMissing(), r.usage(), r.tokens());
         }
-        Execution.Seen seen = Execution.seen(name, r.sessionId(), r.tokens());
-        String verified = verified(name, router, seen);
-        if (Execution.MISMATCH.equals(verified))
+        String in = r.sessionId() != null ? r.sessionId() : started[0];
+        Execution.Checked ran = verified(name, router, Execution.ran(name, in, in != null && in.equals(session) ? from : 0, seq));
+        Execution.Seen seen = ran.seen();
+        if (Execution.MISMATCH.equals(ran.verdict()))
             note = (note == null ? "" : note + " · ") + "⚠ a rulat pe " + seen.model() + (seen.effort() == null ? "" : " " + seen.effort()) + ", nu pe ce era cerut";
         List<Step> done = steps.finished(r.ok() ? r.text() : null);
         if (r.ok()) {
@@ -1006,7 +1008,7 @@ public final class ChatEngine implements AutoCloseable {
         if (work != null && left.limitClaimed()) note = (note == null ? "" : note + " · ") + "limita invocată e neverificată: turul s-a încheiat normal";
         Runnable record = () -> {
             Telemetry.finish(store, measured, name, outcome, took, again, resumed, files, escalations);
-            Telemetry.judged(store, measured, left, verified, seen == null ? null : seen.effort());
+            Telemetry.judged(store, measured, name, left, ran);
             if (work == null) return;
             try {
                 work.ended(left, told, files, Telemetry.used(store, measured));
@@ -1069,15 +1071,15 @@ public final class ChatEngine implements AutoCloseable {
         }
     }
 
-    private static String verified(String name, RouterShadow.Routed router, Execution.Seen seen) {
+    private static Execution.Checked verified(String name, RouterShadow.Routed router, List<Execution.Seen> ran) {
         try {
             String launched = router == null || router.meant() == null ? "" : router.meant().launched();
             int at = launched.lastIndexOf(' ');
             Router.Step named = at < 0 ? null : new Router.Step(launched.substring(0, at), launched.substring(at + 1), false, false);
             String[] written = Agents.written(name);
-            return Execution.verdict(named, named != null, written[0], written[1], seen);
+            return Execution.check(named, named != null, written[0], written[1], ran);
         } catch (Exception e) {
-            return Execution.UNVERIFIED;
+            return new Execution.Checked(null, Execution.UNVERIFIED);
         }
     }
 

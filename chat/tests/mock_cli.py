@@ -8,7 +8,8 @@ Codex: JSONL events plus -o FILE), keeps sessions in $MOCK_STATE, rejects unknow
 resumed ids with the real error text, writes native transcripts under $HOME in the
 format AIBRAIN's ingest reads, and logs every call to $MOCK_LOG.
 Knobs: MOCK_FAIL_<AGENT>=1 fails the turn, MOCK_DELAY_<AGENT>=seconds delays it,
-MOCK_EMPTY_<AGENT>=1 ends the turn normally with an empty answer, MOCK_EDIT_<AGENT>=path
+MOCK_EMPTY_<AGENT>=1 ends the turn normally with an empty answer, MOCK_SILENT_<AGENT>=1 leaves its
+answer out of the session file (written late, or never), MOCK_EDIT_<AGENT>=path
 appends a line to that project file midway, MOCK_STEPS_<AGENT>=N streams N extra tool steps
 (Claude). While it "works" it streams
 tool events as the real CLIs do (Claude: tool_use/thinking blocks; Codex: command, reasoning and
@@ -63,6 +64,7 @@ def reply_text():
 
 delay = float(os.environ.get(f"MOCK_DELAY_{agent.upper()}", "0"))
 fail = os.environ.get(f"MOCK_FAIL_{agent.upper()}") == "1"
+silent = os.environ.get(f"MOCK_SILENT_{agent.upper()}") == "1"
 
 def edit():
     """MOCK_EDIT_<AGENT>=relative/path: the turn appends a line to that file (created if missing)."""
@@ -160,7 +162,7 @@ if agent == "claude":
     text = reply_text()
     project = home / ".claude/projects" / cwd.replace("/", "-").replace(".", "-")
     project.mkdir(parents=True, exist_ok=True)
-    with open(project / f"{sid}.jsonl", "a", encoding="utf-8") as f:
+    with open(os.devnull if silent else project / f"{sid}.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps({"type": "user", "timestamp": ts, "message": {"role": "user", "content": prompt}}) + "\n")
         # The model and effort of the session, on every answer line, as Claude Code writes them; MOCK_RAN_CLAUDE="model effort" as for Codex.
         kept = state / (sid + ".ran")
@@ -242,7 +244,7 @@ else:
     sessions = home / ".codex/sessions"
     sessions.mkdir(parents=True, exist_ok=True)
     rollout = sessions / f"rollout-{sid}.jsonl"
-    with open(rollout, "a", encoding="utf-8") as f:
+    with open(os.devnull if silent else rollout, "a", encoding="utf-8") as f:
         if not resume:
             f.write(json.dumps({"type": "session_meta", "timestamp": ts, "payload": {"id": sid, "cwd": cwd}}) + "\n")
         f.write(json.dumps({"type": "response_item", "timestamp": ts, "payload": {
