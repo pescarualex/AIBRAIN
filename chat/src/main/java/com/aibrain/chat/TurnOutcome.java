@@ -36,14 +36,14 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
     /** Asked of the agents in adaptive mode; {@link #strip} takes the line out before the answer is stored. */
     static final String HINT = """
         Last line: end your final answer with one line for AIBRAIN, which removes it before the user sees the answer:
-        AIBRAIN-STATUS: {"status":"COMPLETED","remaining":"","needs":"","checks":"pass"}
+        AIBRAIN-STATUS: {"status":"COMPLETED","remaining":"","needs":"","running":"","checks":"pass"}
         Write every field, "" for nothing: a missing one is read as not known. status is about ALL the work the user asked for, not this turn: COMPLETED (an investigation or an answer can be complete \
         without code), PARTIAL (work is left that you can do yourself), BLOCKED (something outside stops you), AWAITING_APPROVAL \
         (a permission, grant or decision of the user is missing). remaining: what is left, short; an operation outside \
         the project's files with its exact target, as the user named it. needs: the smallest thing the \
         user must do; what needs a permission is never yours to do, whatever else is left. can: only when something is needed and part \
-        of the rest does not depend on it: that part, with status PARTIAL. running: a command, build, CI run or deploy you started that has not ended, \
-        by name; leave it out when nothing runs. checks: pass, fail, pending or none, as they really ran. Do not stop with PARTIAL \
+        of the rest does not depend on it: that part, with status PARTIAL. running: every command, build, CI run or deploy you started that has not ended, \
+        each by name. checks: pass, fail, pending or none, as they really ran. Do not stop with PARTIAL \
         while you can go on, and name a time or execution limit only if a tool reported it.
         """;
 
@@ -228,42 +228,8 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         /** With checks pending: what is left is only their result. */
         RESULT = Pattern.compile("^(?:the |a |doar |only )?(?:final )?(?:ci\\b|results?\\b|rezultat\\w*|verific\\w*|checks?\\b|pipeline\\w*|(?:ci|tests?|build|suite) (?:results?|run|checks?)\\b)[^,;.]*$");
 
-    /** What an agent starts and has to end; a server, or somebody else's review, is not one. */
-    private static final String RUN = "\\b(?:ci|builds?|build-ul\\w*|buildul\\w*|tests?|teste\\w*|testul|suites?|suita|suitei|pipelines?|pipeline-ul\\w*|workflows?|workflow-ul\\w*|jobs?|job-ul\\w*|commands?|comand\\w*|process\\w*|proces\\w*"
-        + "|scripts?|script\\w+|deploy\\w*|migra\\w*|compil\\w*|install\\w*|instal\\w*|uploads?|upload-ul|downloads?|download-ul|rular\\w*|runs?|benchmark\\w*)\\b", GOING = "(?:in progress|under way|queued|in curs|in executie|in desfasurare)";
-    private static final Pattern SUBJECT = Pattern.compile(RUN),
-        /** Said of now, and not only that it is awaited. */
-        ACTIVE = Pattern.compile("\\b(?:still|currently|inca|acum) (?:\\w+ )?(?:running|executing|ruleaza)\\b|\\b(?:running|executing|ruleaza) (?:\\w+ )?(?:still|now|inca|acum|in continuare|(?:in )?(?:the )?background|in fundal)\\b"
-            + "|" + RUN + "[^\\n]{0,40}(?:\\b(?:is|are|keeps|still)|'s|'re)\\s+(?:\\w+ )?(?:running|executing|building|compiling|deploying)\\b(?! (?:successfully|fine|correctly|cleanly|green|on|under|with|every|daily))"
-            + "|" + RUN + "[^\\n]{0,40}\\b" + GOING + "\\b"
-            + "|" + RUN + "[^\\n]{0,30}(?:\\b(?:not|nu)|n't)\\b[^\\n]{0,15}\\b(?:finished|completed|ended|done|terminat|incheiat|finalizat)\\b"
-            + "|\\b(?:wait\\w*|await\\w*|astept\\w*)\\b[^\\n]{0,40}(?:" + RUN + "[^\\n]{0,20}\\b(?:finish|complete|end|termine|incheie)\\b|\\b(?:termine|incheie)\\b[^\\n]{0,20}" + RUN + ")"
-            + "|\\b(?:started|launched|triggered|kicked off|pornit|lansat)\\b[^\\n]{0,40}" + RUN + "[^\\n]{0,20}\\b(?:in the background|in fundal|in background)\\b"),
-        /** Not now, not running, or somebody else's. */
-        NOT_NOW = Pattern.compile("(?:\\b(?:not|no longer|nothing|none|no \\w+|nu|nu mai|nimic\\w*)|n't)\\b[^\\n]{0,30}\\b(?:running|executing|ruleaza|" + GOING + ")\\b"
-            + "|\\b(?:was|were|era|erau|while|whenever|when|if|whether|until|cat timp|cand|daca|pana|every|daily|review\\w*|revizi\\w*|independent\\w*|audit\\w*)\\b"),
-        SERVES = Pattern.compile("\\b(?:server\\w*|worker\\w*|servic\\w*|serviciu\\w*|daemon\\w*|app|application|aplicati\\w*|site\\w*|container\\w*|vm|machine|masina\\w*)\\b"),
-        OVER = Pattern.compile("\\b(?:finished|completed|passed|succeeded|ended|failed|terminat|incheiat|trecut|reusit|picat|esuat)\\b"),
-        SHOWN = Pattern.compile("(?s)`{3}.*?`{3}|`[^`\\n]*`|\"[^\"\\n]*\"|\\u201e[^\\u201d\\n]*\\u201d|\\u201c[^\\u201d\\n]*\\u201d");
-
-    /**
-     * By its own words something it started has not ended: said of now, clause by clause, and not taken back further on by
-     * the end of the same thing. A result that is only awaited, or a review by others, does not keep finished work open.
-     */
-    private static boolean active(String plain) {
-        boolean active = false;
-        List<String> what = List.of();
-        for (String c : CLAUSE.split(SHOWN.matcher(plain).replaceAll(" it "))) {
-            Matcher m = ACTIVE.matcher(c);
-            List<String> of = SUBJECT.matcher(c).results().map(x -> x.group().length() > 4 ? x.group().substring(0, 4) : x.group()).toList();
-            if (m.find()) {
-                if (NOT_NOW.matcher(c.substring(Math.max(0, m.start() - 40), m.end())).find() || of.isEmpty() && SERVES.matcher(c).find()) continue;
-                active = true;
-                what = of;
-            } else if (active && OVER.matcher(c).find() && !NOT_NOW.matcher(c).find() && (what.isEmpty() || of.isEmpty() ? of.isEmpty() : of.stream().anyMatch(what::contains))) active = false;
-        }
-        return active;
-    }
+    /** Quoted or code. */
+    static final Pattern SHOWN = Pattern.compile("(?s)`{3}.*?`{3}|`[^`\\n]*`|\"[^\"\\n]*\"|\\u201e[^\\u201d\\n]*\\u201d|\\u201c[^\\u201d\\n]*\\u201d");
 
     /** The agent says a limit stopped it. True only of what it says: nothing here confirms it. */
     static boolean claimsLimit(String text) {
@@ -327,15 +293,14 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         } catch (IllegalArgumentException e) {
             // not one of ours
         }
-        boolean open = !review && INCOMPLETE.matcher(plain).find();
+        // Of the work itself: "the build has not finished yet" says it of the build, which is followed by itself.
+        boolean open = !review && INCOMPLETE.matcher(said == null ? plain : Activity.without(words)).find();
         if (state == State.UNKNOWN && APPROVAL.matcher(plain).find() && open) state = State.AWAITING_APPROVAL;
         else if (state == State.UNKNOWN && open) state = State.PARTIAL;
         // "Gata", with work left or something still running by its own words, is not done.
-        boolean active = active(Router.plain(words)) || needs != null && active(Router.plain(needs));
-        if (state == State.COMPLETED && (remaining != null || running != null || active || open && said != null)) {
-            state = State.PARTIAL;
-            background |= active;
-        }
+        boolean active = !Activity.running(words).isEmpty() || needs != null && !Activity.running(needs).isEmpty();
+        if (state == State.COMPLETED && (remaining != null || running != null || active || open && said != null)) state = State.PARTIAL;
+        background |= active;
         if (declared.unclear() && state == State.COMPLETED) state = State.UNKNOWN;
         if (state == State.CANCELLED || state == State.FAILED) state = State.UNKNOWN;   // not the agent's to say of a turn that ended well
         if (plan) state = State.AWAITING_APPROVAL;
