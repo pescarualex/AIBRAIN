@@ -84,7 +84,7 @@ record ModelRequest(Action action, String model, String effort, int shift, Scope
     private static final Pattern WITH = Pattern.compile("(?:^|\\s)(?:cu|pe|with|on|using|folosind|utilizand)\\s+$");
     private static final Pattern FROM = Pattern.compile("(?:^|\\s)(?:de la|de pe|din|from|instead of|in loc de|rather than|decat|nu)\\s+$");
 
-    private static final Pattern NEGATED = Pattern.compile("\\b(?:nu|fara|not|don'?t|do not|without|never|niciodata|evita|avoid|instead of|in loc(?:ul)? de|rather than|decat|except|in afara de)\\b");
+    private static final Pattern NEGATED = Pattern.compile("\\b(?:nu|fara|not|don'?t|do not|without|never|stop using|niciodata|evita|avoid|instead of|in loc(?:ul)? de|rather than|decat|except|in afara de)\\b");
     /** A report or a comparison, not an order. */
     private static final Pattern REPORT = Pattern.compile("\\b(?:am|ai|au|a)\\s+(?:mai\\s+|tot\\s+)?\\w+(?:at|it|ut|st|s|t)\\b|\\b(?:era|erau|fusese|mergea|rula|was|were|did|didn'?t|ran|used to|has been|had|compar\\w*|versus|vs|fata de|diferent\\w*|difference"
         + "|mai (?:bun|ieftin|scump|slab|rapid|lent)|better|cheaper|worse|than|spune|zice|scrie ca|scria|says|said|documentati\\w*|documentation|docs|readme|log(?:ul|uri|urile)?|exempl\\w*|example"
@@ -97,8 +97,17 @@ record ModelRequest(Action action, String model, String effort, int shift, Scope
     private static final Pattern AUTO = Pattern.compile("\\b(?:revino|treci|inapoi|intoarce-te|foloseste|lasa|activeaza|vreau|use|switch|back|return|go|let|re-?enable|resume)\\b.{0,40}?"
         + "\\b(?:(?:selecti\\w*|rutare\\w*|alegere\\w*|modul|routing|selection|mode|routare\\w*)\\s+automat\\w*|automat(?:a|ic)?\\b(?! (?:test|build|commit|check))|automatic (?:routing|selection|mode|model)|auto (?:mode|routing)|routerul(?:ui)? (?:sa (?:aleaga|decida)|automat|adaptiv)|the router (?:choose|decide|pick))"
         + "|\\balege (?:tu|singur) modelul\\b|\\bmodel(?:ul)? automat\\b");
-    private static final Pattern MINE = Pattern.compile("\\b(?:modelul (?:meu|configurat(?: de mine)?|implicit|setat(?: de mine)?)|configuratia mea|setarile mele(?: de model)?"
-        + "|my (?:own |configured |default |usual )+(?:model|config(?:uration)?|settings|defaults)|(?:the )?configured (?:model|defaults?)|my model|my defaults)\\b(?! (?:de|din|pentru date|care|class|to|for)\\b)");
+    private static final String GOES_ON = "(?:for (?:this|that|now|it|me|all|everything|the (?:rest|next|remaining))\\b|to (?:finish|continue|complete|verify|check|fix|review|do)\\b|de (?:acum|data asta|aici)\\b)";
+    /** The user's own configuration, in the words that can only be about it, and "the default model" only where nothing makes it the project's. */
+    private static final Pattern MINE = Pattern.compile("\\b(?:"
+        + "(?:modelul(?: (?:meu|obisnuit|implicit|configurat|setat))* (?:meu|(?:configurat|setat) de mine)(?: (?:obisnuit|implicit|configurat|setat))*|modelul configurat"
+        + "|modelul (?:din (?:configurati[ea]|setari(?:le)?)|pe care l-?am (?:configurat|setat|pus))(?: (?:mea|mele))?|configurati[ae] mea(?: implicita)?|setarile mele(?: de model| implicite)?"
+        + "|my (?:(?:own|configured|default|usual|normal|regular|original) )*(?:model|config(?:uration)?|settings|defaults?)|(?:the )?configured (?:default )?(?:model|defaults?)"
+        + "|the model (?:i(?: have| had|'ve)? (?:configured|set)|(?:set |configured )?(?:from|in) my (?:config(?:uration)?|settings)))"
+        + "(?: (?:and|si) (?:reasoning |its )?(?:effort|efort)\\w*)?\\b(?! (?:(?!" + GOES_ON + ")(?:de|to|for)|din|pentru date|care|class(?:es)?|files?|pages?|tables?|entity)\\b)"
+        + "|(?:modelul (?:implicit|setat|obisnuit)|the (?:default|usual|original) model)\\b(?=\\s*(?:[,.;!)\\n]|$)|\\s+(?:" + GOES_ON + "|(?:again|now|instead|please|and|si|with|cu|acum|iar|apoi|mai departe|in continuare|te rog|" + LEVEL + ")\\b|pentru (?:asta|acest\\w*|aceasta|restul|tot|toat\\w*|verific\\w*|lucrar\\w*|urmato\\w*)\\b))"
+        + ")");
+    private static final Pattern RESTORED = Pattern.compile("\\b(?:restore|reset|restaureaza|reseteaza|inapoi)\\b");
     private static final Pattern SAME = Pattern.compile("\\b(?:acelasi model|aceleasi setari|modelul (?:curent|actual|acesta|asta)|same model|(?:the )?current model|same (?:settings|configuration))\\b");
     private static final Pattern UP = Pattern.compile("\\b(?:mareste|creste|ridica|increase|raise|mai mare|mai mult|higher|more)\\b"),
         DOWN = Pattern.compile("\\b(?:reduce|scade|coboara|micsoreaza|lower|decrease|mai mic|mai putin|less)\\b"),
@@ -187,14 +196,18 @@ record ModelRequest(Action action, String model, String effort, int shift, Scope
                 }
                 String s = segment(clause, clause.length());
                 boolean order = Pattern.compile("\\b" + ORDER + "\\b").matcher(clause).find(), no = NEGATED.matcher(s).find();
-                if (named.isEmpty() && !no && !REPORT.matcher(clause).find()) {
+                Matcher mine = MINE.matcher(clause);
+                // Judged by the words around it: "pe care l-am configurat" tells which model, not what happened.
+                String around = mine.find() ? clause.substring(0, mine.start()) + "«»" + clause.substring(mine.end()) : null;
+                if (named.isEmpty() && around != null && (order || RESTORED.matcher(clause).find()) && !NEGATED.matcher(segment(clause, mine.start())).find()
+                    && !REPORT.matcher(around).find() && !ABOUT.matcher(around).find()) {
+                    action = Action.CONFIGURED;
+                    effort = effort(clause);
+                    left = MINE.matcher(left).replaceAll(" ");
+                } else if (named.isEmpty() && !no && !REPORT.matcher(clause).find()) {
                     if (AUTO.matcher(clause).find()) {
                         action = Action.AUTO;
                         left = AUTO.matcher(left).replaceAll(" ");
-                    } else if (MINE.matcher(clause).find() && (order || clause.strip().matches(".*\\binapoi\\b.*"))) {
-                        action = Action.CONFIGURED;
-                        effort = effort(clause);
-                        left = MINE.matcher(left).replaceAll(" ");
                     } else {
                         boolean think = THINK.matcher(clause).find(), bareEffort = clause.strip().matches("(?:cu\\s+|with\\s+)?(?:" + EFFORT.pattern().replace("?<a>", "").replace("?<b>", "") + ")[\\s.!]*");
                         if (think && (order || bareEffort) && !ABOUT.matcher(clause).find()) {

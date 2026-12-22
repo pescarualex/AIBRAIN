@@ -36,6 +36,13 @@ class OrderTest extends ChatEngineTestBase {
         }
     }
 
+    private static String observed(ChatEngine e, String agent) throws Exception {
+        try (ChatStore s = new ChatStore(ChatBridge.open())) {
+            var r = s.rows("SELECT model, effort FROM chat_turn_metrics WHERE thread_id=? AND agent=? ORDER BY id DESC LIMIT 1", e.threadId(), agent).get(0);
+            return r.get("model") + " " + r.get("effort");
+        }
+    }
+
     private static final String CHEAP_CLAUDE = "sonnet high", CHEAP_CODEX = "terra high";
 
     private static String cheap(String agent) { return agent.equals("claude") ? CHEAP_CLAUDE : CHEAP_CODEX; }
@@ -106,5 +113,57 @@ class OrderTest extends ChatEngineTestBase {
         h = send(off, either);
         assertTrue(String.valueOf(h.reply(agent).note()).contains("nu am ales niciunul"), "și cu routerul oprit: " + h.reply(agent).note());
         assertFalse(calls(agent).get(calls(agent).size() - 1).path("argv").toString().matches(".*(?:haiku|luna|astra).*"));
+    }
+
+    // ---- BUG-1437: back to what the user configured ----
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "Use my configured model.", "Return to my configured default model.", "Continue using my default model.", "use the configured model for this check", "Go back to the model I configured.",
+        "Use the default model again.", "Use the model from my settings.", "Use my own settings for the rest of this work.", "Switch back to my usual model.", "Restore my default model and effort.",
+        "Stop using Sonnet, use my configured model.", "Use my normal model to finish this.", "Continue with the model set in my config.", "Go back to the original model.", "Please use my model for this.",
+        "Revino la modelul meu.", "Folosește configurația mea implicită.", "Folosește modelul configurat pentru verificarea asta.", "Folosește modelul meu implicit de acum.", "Revino la setările mele.",
+        "Continuă cu modelul meu obișnuit.", "Folosește modelul din configurație.", "Folosește modelul pe care l-am configurat.", "Nu mai folosi Sonnet, revino la modelul meu.", "Restaurează modelul meu implicit.",
+        "Treci înapoi pe modelul din setările mele.", "Folosește modelul meu, nu Sonnet.", "Lucrează cu modelul meu de data asta.",
+    })
+    void theirOwnModelIsUnderstoodInOtherWordsToo(String text) {
+        for (String agent : ChatStore.AGENTS) {
+            ModelRequest r = ModelRequest.parse(text, agent);
+            assertEquals(Action.CONFIGURED, r.action(), text + " → " + r);
+            assertNull(r.effort(), text);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "Use my model for users in the export.", "Folosește modelul meu de date în export.", "Use the default model for the Order class.", "Add a default model to the settings page.", "Why do you use my default model?",
+        "Don't use my default model.", "Nu folosi modelul meu.", "Use the configured model class in Parser.", "The docs say: use the default model.", "\"Use my configured model\" is the button's text.",
+        "Restore the default configuration file.", "Use the default settings page as an example.", "Folosește configurația implicită a serverului.", "Reset the default settings in the app.", "Use my settings class.",
+        "Use the default configuration for nginx.", "Setează modelul implicit în meniu.", "Use the default configuration.", "Reset the default settings.",
+    })
+    void theProjectsOwnModelsAreNot(String text) {
+        ModelRequest r = ModelRequest.parse(text, "claude");
+        assertFalse(r.any(), text + " → " + r);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "claude|use the configured model for this check", "codex|use the configured model for this check", "claude|Folosește modelul din configurație.", "codex|Continue with the model I configured.",
+    })
+    void theChoiceIsClearedAndTheConfiguredModelAndEffortComeBack(String agent, String text) throws Exception {
+        ChatEngine e = adaptive("own-" + agent + Math.abs(text.hashCode()));
+        send(e, "@" + agent + " repară exportul cu " + cheap(agent));
+        assertFalse(launched(e, agent).equals(own(agent)));
+        Heard h = send(e, "@" + agent + " " + text);
+        assertEquals(own(agent), launched(e, agent));
+        assertTrue(h.reply(agent).note().contains("modelul tău, cerut de tine"), h.reply(agent).note());
+        assertNull(work(e, agent).preference());
+        String argv = calls(agent).get(calls(agent).size() - 1).path("argv").toString();
+        assertTrue(argv.contains(agent.equals("claude") ? "opus" : "gpt-6.2-sol") && argv.contains("medium"), "numite, și într-o sesiune reluată: " + argv);
+        send(e, "@" + agent + " continuă");
+        // Already there, so nothing is passed; what it ran on is what counts.
+        assertTrue(launched(e, agent).isEmpty() || launched(e, agent).equals(own(agent)), launched(e, agent));
+        assertTrue(Execution.same(own(agent).split(" ")[0], observed(e, agent).split(" ")[0]) && observed(e, agent).endsWith(" medium"), "reluarea nu păstrează alegerea veche: " + observed(e, agent));
+        assertTrue(e.command("/router status").text().contains("configurația ta") || e.command("/router status").text().contains("modelul tău"), e.command("/router status").text());
     }
 }
