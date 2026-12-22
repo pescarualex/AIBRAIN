@@ -75,6 +75,8 @@ final class Assignment {
     /** Beside {@link #needs}: the part it can do meanwhile; {@code asks}: its words name an approval that is missing. */
     String can;
     boolean asks;
+    /** What it declared cannot be relied on. */
+    boolean unclear;
     boolean limitClaimed;
     /** The last answer left something running: what it did is not known yet. */
     boolean background;
@@ -267,6 +269,7 @@ final class Assignment {
         needs = o.needs();
         can = o.can();
         asks = o.asks();
+        unclear = o.unclear();
         limitClaimed = o.limitClaimed();
         background = o.background();
         status = switch (o.state()) {

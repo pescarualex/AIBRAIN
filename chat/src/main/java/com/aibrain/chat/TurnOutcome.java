@@ -3,6 +3,7 @@ package com.aibrain.chat;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -12,13 +13,14 @@ import java.util.regex.Pattern;
  * well does not say the work is done. The work's state comes from what the agent declares in its last line, checked
  * against its own words, the turn's ending and the project's check. Without evidence it is UNKNOWN, never a guess.
  * {@code can}: what the agent says it can do now without what it {@code needs}; {@code asks}: its words name an approval
- * that is missing, whatever it declared.
+ * that is missing, whatever it declared; {@code unclear}: what it declared contradicts itself, is broken or is not where
+ * a declaration stands, so nothing starts on it.
  */
 record TurnOutcome(Ending ending, State state, String remaining, String needs, Checks checks, boolean limitClaimed, boolean background,
-                   String can, boolean asks) {
+                   String can, boolean asks, boolean unclear) {
 
     TurnOutcome(Ending ending, State state, String remaining, String needs, Checks checks, boolean limitClaimed, boolean background) {
-        this(ending, state, remaining, needs, checks, limitClaimed, background, null, false);
+        this(ending, state, remaining, needs, checks, limitClaimed, background, null, false, false);
     }
 
     enum Ending { FINAL_ANSWER, EMPTY, CANCELLED, TIMEOUT, PROVIDER_LIMIT, NETWORK, ERROR }
@@ -28,7 +30,6 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
     /** INCONCLUSIVE: a check that ran out of time; it is still needed. */
     enum Checks { NONE, PENDING, PASS, FAIL, INCONCLUSIVE }
 
-    private static final ObjectMapper JSON = new ObjectMapper();
     private static final int LINE = 300;
 
     /** Asked of the agents in adaptive mode; {@link #strip} takes the line out before the answer is stored. */
@@ -43,11 +44,74 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         while you can go on, and name a time or execution limit only if a tool reported it.
         """;
 
-    private static final Pattern STATUS = Pattern.compile("(?m)^[\\s>*`_-]*AIBRAIN-STATUS\\W*?(\\{.*?})?[\\s*`_]*$");
+    private static final Pattern STATUS = Pattern.compile("^ {0,3}(?:[*`_-]+\\s*)*AIBRAIN-STATUS\\b[\\s:*`_]*(\\{.*|\\[.*)?$"),
+        FENCE = Pattern.compile("^ {0,3}(`{3,}|~{3,})(.*)$"), DECORATION = Pattern.compile("[\\s*`_]*");
+    /** The longest a declaration written over several lines may be. */
+    private static final int LINES = 12;
+    private static final ObjectMapper STRICT = new ObjectMapper().enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+        .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
-    /** The answer without its status line. */
+    /** One declaration in an answer: its lines {@code from} until {@code to}, and what it says (null: broken). */
+    private record Found(int from, int to, JsonNode json) {}
+
+    /** The declarations of an answer; a line in a code block or in a quote is an example, not one. */
+    private static List<Found> declarations(String[] lines) {
+        List<Found> out = new ArrayList<>();
+        String fence = null;
+        for (int i = 0; i < lines.length; i++) {
+            Matcher f = FENCE.matcher(lines[i]);
+            if (f.matches()) {
+                String mark = f.group(1);
+                if (fence == null) fence = mark;
+                else if (mark.charAt(0) == fence.charAt(0) && mark.length() >= fence.length() && f.group(2).isBlank()) fence = null;
+                continue;
+            }
+            Matcher m = STATUS.matcher(lines[i]);
+            if (fence != null || !m.matches()) continue;
+            Found d = new Found(i, i + 1, null);
+            StringBuilder b = new StringBuilder(m.group(1) == null ? "" : m.group(1));
+            for (int j = i + 1; ; j++) {
+                String t = b.toString().replaceAll("[\\s*`_]+$", "");
+                try {
+                    if (t.startsWith("{")) d = new Found(i, j, STRICT.readTree(t));
+                    if (d.json() != null) break;
+                } catch (Exception e) {
+                    // not whole yet, or broken
+                }
+                if (j >= lines.length || j - i >= LINES || !t.isEmpty() && !t.startsWith("{") || t.isEmpty() && !lines[j].isBlank() && !lines[j].strip().startsWith("{")) break;
+                b.append('\n').append(lines[j]);
+                if (t.isEmpty()) b = new StringBuilder(b.toString().strip());
+            }
+            out.add(d);
+            i = d.to() - 1;
+        }
+        return out;
+    }
+
+    /** The answer without its declarations; examples of one, and lines that only look like one, stay. */
     static String strip(String text) {
-        return text == null || !text.contains("AIBRAIN-STATUS") ? text : STATUS.matcher(text).replaceAll("").stripTrailing();
+        if (text == null || !text.contains("AIBRAIN-STATUS")) return text;
+        List<String> lines = new ArrayList<>(List.of(text.split("\r?\n", -1)));
+        List<Found> found = declarations(lines.toArray(String[]::new));
+        for (int i = found.size() - 1; i >= 0; i--) {
+            Found f = found.get(i);
+            if (f.json() != null || STATUS.matcher(lines.get(f.from())).replaceAll("$1").isEmpty()) lines.subList(f.from(), f.to()).clear();
+        }
+        return String.join("\n", lines).stripTrailing();
+    }
+
+    /** What the agent declares, and whether it can be relied on. */
+    private record Said(JsonNode json, boolean unclear) {}
+
+    /** Only the declaration that ends the answer counts. Another one that says something else, or a broken one, makes it unclear. */
+    private static Said said(String text) {
+        if (!text.contains("AIBRAIN-STATUS")) return new Said(null, false);
+        String[] lines = text.split("\r?\n", -1);
+        List<Found> found = declarations(lines);
+        if (found.isEmpty()) return new Said(null, false);
+        Found last = found.get(found.size() - 1);
+        for (int i = last.to(); i < lines.length; i++) if (!DECORATION.matcher(lines[i]).matches()) return new Said(null, true);
+        return new Said(last.json(), found.stream().anyMatch(f -> f.json() == null || !f.json().equals(last.json())));
     }
 
     // ---- the CLI's side ----
@@ -105,7 +169,8 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
                 case ERROR -> State.FAILED;
                 default -> State.UNKNOWN;     // what it did is not known: nothing goes on by itself
             }, null, ending == Ending.PROVIDER_LIMIT ? "așteaptă resetarea limitei de utilizare a providerului" : null, Checks.NONE, false, false);
-        JsonNode said = declared(text);
+        Said declared = said(text);
+        JsonNode said = declared.json();
         String words = strip(text), plain = Router.plain(words).replaceAll("[*_`]", "");
         boolean limit = LIMIT.matcher(plain).find(), background = BACKGROUND.matcher(plain).find();
         String remaining = line(said, "remaining"), needs = line(said, "needs");
@@ -120,6 +185,7 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         else if (state == State.UNKNOWN && open) state = State.PARTIAL;
         // "Gata", with work left by its own words, is not done.
         if (state == State.COMPLETED && (remaining != null || open && said != null)) state = State.PARTIAL;
+        if (declared.unclear() && state == State.COMPLETED) state = State.UNKNOWN;
         if (state == State.CANCELLED || state == State.FAILED) state = State.UNKNOWN;   // not the agent's to say of a turn that ended well
         if (plan) state = State.AWAITING_APPROVAL;
         Checks checks = checked ? Checks.PENDING : said == null ? Checks.NONE : switch (said.path("checks").asText("").toLowerCase(java.util.Locale.ROOT)) {
@@ -134,7 +200,7 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         if (can != null && !independent(Router.plain(can), needs == null ? "" : Router.plain(needs))) can = null;
         // What it needs from the user decides, not that it says it could go on; only a part named apart may.
         if (state == State.PARTIAL && needs != null && can == null) state = CONSENT.matcher(Router.plain(needs)).find() ? State.AWAITING_APPROVAL : State.BLOCKED;
-        return new TurnOutcome(ending, state, remaining, needs, checks, limit, background, can, asks && can == null);
+        return new TurnOutcome(ending, state, remaining, needs, checks, limit, background, can, asks && can == null, declared.unclear());
     }
 
     private static boolean asks(String plain) {
@@ -149,19 +215,6 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
             if (Pattern.compile("\\b" + w.substring(0, 5)).matcher(can).find()) return false;
         }
         return true;
-    }
-
-    private static JsonNode declared(String text) {
-        Matcher m = STATUS.matcher(text);
-        JsonNode last = null;
-        while (m.find()) {
-            try {
-                if (m.group(1) != null) last = JSON.readTree(m.group(1));
-            } catch (Exception e) {
-                // a broken line says nothing
-            }
-        }
-        return last;
     }
 
     private static String line(JsonNode said, String field) {

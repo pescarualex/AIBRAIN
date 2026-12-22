@@ -122,4 +122,90 @@ class WaitingTest extends ChatEngineTestBase {
         assertTrue(last(e).text().contains("acordul pentru instalare"), last(e).text());
         assertFalse(last(e).text().contains("Continuare automată"));
     }
+
+    // ---- BUG-1432: which declaration counts ----
+
+    private static final String LINE = "AIBRAIN-STATUS: {\"status\":\"PARTIAL\",\"remaining\":\"exportul\"}", TICKS = "`".repeat(3);
+
+    private static TurnOutcome said(String text) {
+        return TurnOutcome.of(true, text, null, false, false);
+    }
+
+    @Test
+    void anExampleIsNotADeclarationAndStaysInTheAnswer() {
+        for (String example : new String[]{
+            "Example only:\n" + TICKS + "json\n" + LINE + "\n" + TICKS, "Exemplu:\n~~~\n" + LINE + "\n~~~", "Citat:\n> " + LINE, "Exemplu:\n\n    " + LINE,
+            "Exemplu:\n" + TICKS + "`\n" + TICKS + "\n" + LINE + "\n" + TICKS + "`", "Exemplu neînchis:\n" + TICKS + "\n" + LINE, "Linia arată așa: " + LINE,
+        }) {
+            TurnOutcome o = said(example);
+            assertEquals(State.UNKNOWN, o.state(), example);
+            assertEquals(example, TurnOutcome.strip(example));
+            assertEquals(Move.STOP, after(example));
+        }
+        // Beside an example the real one still counts, and only it is taken out.
+        String both = "Formatul:\n" + TICKS + "\nAIBRAIN-STATUS: {\"status\":\"COMPLETED\"}\n" + TICKS + "\nMai e exportul.";
+        assertEquals(State.PARTIAL, said(both + "\n" + LINE).state());
+        assertEquals(both, TurnOutcome.strip(both + "\n" + LINE));
+        assertEquals(Move.GO_ON, after(both + "\n" + LINE));
+    }
+
+    @Test
+    void declarationsThatContradictEachOtherStartNothing() {
+        String waits = "AIBRAIN-STATUS: {\"status\":\"AWAITING_APPROVAL\",\"remaining\":\"instalarea\"}", done = "AIBRAIN-STATUS: {\"status\":\"COMPLETED\"}";
+        assertEquals(Move.STOP, after("Aștept.\n" + waits + "\n" + LINE));
+        assertEquals(Move.STOP, after("x\n" + done + "\n" + LINE));
+        assertEquals(Move.STOP, after("x\nAIBRAIN-STATUS: {stricat}\n" + LINE));
+        assertEquals(State.UNKNOWN, said("x\n" + LINE + "\n" + done).state(), "nici terminată nu e sigur că e");
+        assertEquals(Move.GO_ON, after("x\n" + LINE + "\n" + LINE), "de două ori același lucru nu e o contradicție");
+        assertEquals("x", TurnOutcome.strip("x\n" + waits + "\n" + LINE));
+    }
+
+    @Test
+    void aDeclarationThatIsNotTheEndOrIsBrokenStartsNothing() {
+        assertEquals(State.UNKNOWN, said(LINE + "\nȘi mai am ceva de spus.").state());
+        assertEquals(Move.STOP, after(LINE + "\nImplementarea rămâne incompletă."));
+        assertEquals(Move.STOP, after("Implementarea rămâne incompletă.\nAIBRAIN-STATUS: {\"status\":\"PARTIAL\""));
+        assertEquals(Move.STOP, after("The work is incomplete.\nAIBRAIN-STATUS: {\"status\":\"PARTIAL\",\"status\":\"AWAITING_APPROVAL\"}"), "aceeași cheie de două ori");
+        assertEquals(Move.STOP, after("The work is incomplete.\nAIBRAIN-STATUS: {\"status\":\"PARTIAL\"} {\"status\":\"BLOCKED\"}"));
+        assertEquals(Move.STOP, after("The work is incomplete.\nAIBRAIN-STATUS: [\"PARTIAL\"]"));
+        assertEquals(Move.STOP, after("The work is incomplete.\nAIBRAIN-STATUS:"));
+        assertEquals(Move.GO_ON, after("The work is incomplete."), "fără nicio declarație rămân cuvintele");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "%s", "**%s**", "`%s`", "- %s", "%s\n\n", "  %s", "AIBRAIN-STATUS:\n{\"status\":\"PARTIAL\",\"remaining\":\"exportul\"}",
+        "AIBRAIN-STATUS: {\n  \"status\": \"PARTIAL\",\n  \"remaining\": \"exportul\"\n}\n",
+    })
+    void whatWasADeclarationStillIs(String form) {
+        String text = "Am făcut parserul.\n" + form.replace("%s", LINE);
+        assertEquals("exportul", said(text).remaining(), text);
+        assertEquals(Move.GO_ON, after(text));
+        assertEquals("Am făcut parserul.", TurnOutcome.strip(text));
+        assertEquals(Move.GO_ON, after(text.replace("\n", "\r\n")));
+        assertEquals("Am făcut parserul.", TurnOutcome.strip(text.replace("\n", "\r\n")));
+    }
+
+    @Test
+    void wordsAboutTheLineAreNotTheLine() {
+        for (String t : new String[]{"AIBRAIN-STATUS is taken out before you see it.", "AIBRAIN-STATUSES: {\"status\":\"PARTIAL\"}"}) {
+            assertEquals(State.UNKNOWN, said(t).state());
+            assertFalse(said(t).unclear());
+            assertEquals(t, TurnOutcome.strip(t));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"claude", "codex"})
+    void anExampleSpendsNoCallAndIsShown(String agent) throws Exception {
+        ChatEngine e = adaptive("example-" + agent);
+        say(agent, "Exemplu:\n" + TICKS + "\n" + LINE + "\n" + TICKS);
+        Heard h = send(e, "@" + agent + " repară exportul și arată formatul");
+        assertEquals(1, calls(agent).size());
+        assertTrue(h.reply(agent).text().contains(LINE), h.reply(agent).text());
+        say(agent, "x\nAIBRAIN-STATUS: {\"status\":\"AWAITING_APPROVAL\"}\n" + LINE);
+        send(e, "@" + agent + " continuă");
+        assertEquals(2, calls(agent).size());
+        assertTrue(last(e).text().contains("declarat"), last(e).text());
+    }
 }
