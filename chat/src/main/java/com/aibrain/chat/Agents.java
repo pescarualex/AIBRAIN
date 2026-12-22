@@ -649,6 +649,7 @@ final class Agents {
                 watchdog.start();
             }
             try {
+                Workspace.worker(cwd, proc);     // before it is told what to do
                 StringBuilder err = new StringBuilder();
                 Thread errReader = new Thread(() -> {
                     try (BufferedReader r = new BufferedReader(new InputStreamReader(proc.getErrorStream(), StandardCharsets.UTF_8))) {

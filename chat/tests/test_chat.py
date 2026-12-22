@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = Path(__file__).resolve().parent
@@ -718,6 +719,59 @@ class ChatTest(unittest.TestCase):
         for auto in second:                              # nor beside the turn a user asked for in the other process
             for asked in first:
                 self.assertLessEqual(self.overlap(auto, asked), 0)
+
+    def left_working(self, dead, other):
+        """Only the JVM of {dead}'s turn dies; its agent goes on until told to end."""
+        state, slow = Path(self.env["MOCK_STATE"]), self.tmp / "slow.py"
+        slow.write_text(MOCK.read_text().replace("started = time.time()", f"""started = time.time()
+if agent == '{dead}' and 'it approves nothing' in prompt:
+    state = Path(os.environ['MOCK_STATE'])
+    (state / 'working').write_text(str(os.getpid()))
+    while not (state / 'end').exists():
+        time.sleep(.02)
+    (state / 'ended').write_text(str(time.time()))
+""", 1))
+        cli = Path(self.env[f"AIBRAIN_CHAT_{dead.upper()}_BIN"])
+        cli.write_text(cli.read_text().replace(str(MOCK), str(slow)))
+
+        def until(what, true):
+            for _ in range(2400):
+                if true():
+                    return
+                time.sleep(.025)
+            self.fail(what)
+
+        def start(agent, message):
+            p = subprocess.Popen(["java", "-jar", str(CHAT_JAR)], cwd=self.proj, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, env=dict(self.env, AIBRAIN_AUTO_INDEX="off", **self.unfinished(agent, 0)))
+            p.stdin.write(f"@{agent} {message}\n".encode())
+            p.stdin.close()
+            return p
+        self.chat("/router adaptive", "/check true")
+        first = start(dead, "repară parserul")
+        try:
+            until("the agent goes on by itself", lambda: (state / "working").exists() and (state / "working").stat().st_size)
+            first.kill()
+            first.wait()
+            second = start(other, "repară exportul")
+            asked = lambda: [c for c in self.calls() if c["agent"] == other]
+            until("the user's own message goes", asked)
+            time.sleep(2)
+            os.kill(int((state / "working").read_text()), 0)      # still at work
+            waited = len(asked())
+        finally:
+            (state / "end").touch()
+        self.assertEqual(second.wait(90), 0)
+        self.assertEqual(waited, 1)
+        self.assertEqual(len(asked()), 2)
+        self.assertIn("it approves nothing", asked()[1]["stdin"])
+        self.assertGreaterEqual(asked()[1]["start"], float((state / "ended").read_text()))
+
+    def test_claude_left_working_by_a_killed_process_keeps_the_folder(self):
+        self.left_working("claude", "codex")
+
+    def test_codex_left_working_by_a_killed_process_keeps_the_folder(self):
+        self.left_working("codex", "claude")
 
     def test_other_folders_go_on_at_the_same_time(self):
         other = (self.tmp / "Altul").resolve()

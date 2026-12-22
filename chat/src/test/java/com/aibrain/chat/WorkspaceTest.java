@@ -23,7 +23,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** One turn at a time goes on by itself in a folder, whatever process it belongs to. The other process is a real one. */
 class WorkspaceTest extends ChatEngineTestBase {
 
-    /** Another AIBRAIN process: takes the folder, says so, and keeps it until its input ends. "race": see {@link #race}. */
+    /** Another AIBRAIN process: takes the folder, says so, and keeps it until its input ends. "race": one of many that want it.
+     *  "work-…": it also starts an agent there, which works until the file "stop" appears. */
     public static final class Other {
         public static void main(String[] args) throws Exception {
             Path dir = Path.of(args[1]);
@@ -43,7 +44,16 @@ class WorkspaceTest extends ChatEngineTestBase {
                 return;
             }
             Workspace.Hold h = args[0].equals("own") ? Workspace.own(dir) : Workspace.share(dir);
-            System.out.println(h == null ? "busy" : "has it");
+            if (args[0].startsWith("work")) {
+                h = args[0].equals("work-own") ? Workspace.own(dir) : Workspace.share(dir);
+                new Thread(() -> {
+                    try {
+                        Agents.Proc.run(List.of(dir.resolveSibling("agent.sh").toString()), dir, "the work", l -> System.out.println(l));
+                    } catch (Exception e) {
+                        System.out.println(e);
+                    }
+                }).start();
+            } else System.out.println(h == null ? "busy" : "has it");
             while (System.in.read() >= 0) { /* until the end */ }
         }
     }
@@ -63,6 +73,29 @@ class WorkspaceTest extends ChatEngineTestBase {
             Other.class.getName(), how, dir.toString()).redirectError(ProcessBuilder.Redirect.INHERIT).start();
         others.add(p);
         return p;
+    }
+
+    /** An agent at work in {@code dir}, started by another process. Says its pid; "inside" is there as long as it works. */
+    private static final String AGENT = "#!/bin/sh\n[ \"$(cat)\" = 'the work' ] || exit 9\nls \"$HOME/.aibrain/workers\" > ../seen\ntouch inside\necho $$\n"
+        + "until [ -e stop ]; do sleep 0.05; done\nrm inside stop\n";
+
+    private ProcessHandle agentOf(Process p) throws Exception {
+        return ProcessHandle.of(Long.parseLong(line(p))).orElseThrow();
+    }
+
+    private Process working(String how, Path dir) throws Exception {
+        Path cli = dir.resolveSibling("agent.sh");
+        Files.writeString(cli, AGENT);
+        assertTrue(cli.toFile().setExecutable(true));
+        return other("work-" + how, dir);
+    }
+
+    private static List<String> workers() throws Exception {
+        Path dir = Path.of(env("HOME"), ".aibrain", "workers");
+        if (!Files.isDirectory(dir)) return List.of();
+        try (var all = Files.list(dir)) {
+            return all.map(f -> f.getFileName().toString()).toList();
+        }
     }
 
     private static String line(Process p) throws Exception {
@@ -143,6 +176,96 @@ class WorkspaceTest extends ChatEngineTestBase {
         }
     }
 
+    // ---- BUG-1435: the agent outlives the process that started it ----
+
+    @ParameterizedTest
+    @ValueSource(strings = {"own", "share"})
+    void anAgentLeftWorkingKeepsTheFolderUntilItEnds(String how) throws Exception {
+        Path dir = plain("a"), link = Files.createSymbolicLink(tmp.resolve("link"), dir), elsewhere = plain("b");
+        for (int round = 0; round < 5; round++) {
+            Process p = working(how, dir);
+            ProcessHandle agent = agentOf(p);
+            assertTrue(Files.readString(tmp.resolve("seen")).contains("." + agent.pid() + "."), "e trecut în evidență înainte să primească lucrarea");
+            assertNull(own(dir));
+            p.destroyForcibly().waitFor();
+            assertTrue(agent.isAlive());
+            assertNull(own(dir), "procesul a murit, agentul lucrează");
+            assertNull(own(link));
+            assertNull(own(dir.resolve("../a")));
+            assertEquals("busy", line(other("own", link)));
+            own(elsewhere).close();
+            Workspace.Hold user = Workspace.share(dir);
+            assertNotNull(user, "ce cere utilizatorul nu așteaptă");
+            user.close();
+            assertTrue(agent.isAlive(), "nimeni nu îl oprește");
+            Files.createFile(dir.resolve("stop"));
+            waitFor(() -> !agent.isAlive(), 10, "sfârșitul agentului");
+            try (Workspace.Hold mine = own(link)) {
+                assertNotNull(mine, "liber după ce agentul s-a încheiat");
+            }
+            assertEquals(List.of(), workers(), "nimic rămas în urmă");
+        }
+    }
+
+    @Test
+    void anAgentThatDiesIsNotWaitedFor() throws Exception {
+        Path dir = plain("a");
+        Process p = working("own", dir);
+        ProcessHandle agent = agentOf(p);
+        p.destroyForcibly().waitFor();
+        assertNull(own(dir));
+        agent.destroyForcibly();
+        waitFor(() -> !agent.isAlive(), 10, "sfârșitul agentului");
+        own(dir).close();
+        // The other way round: the agent ends first, the process keeps the folder for as long as its turn lasts.
+        Files.deleteIfExists(dir.resolve("inside"));
+        p = working("own", dir);
+        agentOf(p).destroyForcibly();
+        for (int i = 0; i < 100 && !workers().isEmpty(); i++) Thread.sleep(50);
+        assertEquals(List.of(), workers());
+        assertNull(own(dir));
+        p.getOutputStream().close();
+        assertTrue(p.waitFor(10, TimeUnit.SECONDS));
+        own(dir).close();
+    }
+
+    @Test
+    void whoeverWantsItAfterAProcessDiedWaitsForItsAgentAndThenOnlyOneIsInside() throws Exception {
+        Path dir = plain("a");
+        Process p = working("own", dir);
+        ProcessHandle agent = agentOf(p);
+        List<Process> all = new ArrayList<>();
+        for (int i = 0; i < 4; i++) all.add(other("race", dir));    // each fails when somebody else is inside
+        p.destroyForcibly().waitFor();
+        Thread.sleep(1500);
+        assertTrue(agent.isAlive());
+        Files.createFile(dir.resolve("stop"));
+        for (Process one : all) {
+            assertEquals("40", line(one));
+            assertEquals(0, one.waitFor());
+        }
+    }
+
+    @Test
+    void aPidUsedAgainIsNotTheAgent() throws Exception {
+        Path dir = plain("a"), all = Path.of(env("HOME"), ".aibrain", "workers");
+        Process unrelated = new ProcessBuilder("sleep", "60").start();
+        others.add(unrelated);
+        Workspace.worker(dir, unrelated);
+        assertNull(own(dir));
+        String name = workers().get(0);
+        String[] part = name.split("\\.");
+        assertEquals(String.valueOf(unrelated.pid()), part[1]);
+        // The same pid, started at another time, or before the machine was restarted.
+        for (String stale : new String[]{part[0] + "." + part[1] + ".1." + part[3], part[0] + "." + part[1] + "." + part[2] + ".0", part[0] + ".999999999." + part[2] + "." + part[3]}) {
+            for (String f : workers()) Files.delete(all.resolve(f));
+            Files.createFile(all.resolve(stale));
+            own(dir).close();
+            assertEquals(List.of(), workers(), stale);
+        }
+        assertTrue(unrelated.isAlive(), "un proces străin nu e oprit");
+    }
+
     // ---- the engine ----
 
     private static final String LEFT = "Încă nu.\\nAIBRAIN-STATUS: {\"status\":\"PARTIAL\",\"remaining\":\"testele\"}", DONE = "Gata.\\nAIBRAIN-STATUS: {\"status\":\"COMPLETED\"}";
@@ -218,6 +341,46 @@ class WorkspaceTest extends ChatEngineTestBase {
             assertNotNull(mine);
             assertEquals(Assignment.CANCELLED, Assignment.current(s, e.threadId(), agent).status);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"claude", "codex", "claude stop", "codex stop"})
+    void itWaitsForTheAgentOfAProcessThatDied(String how) throws Exception {
+        String agent = how.split(" ")[0], name = "d-" + how.replace(' ', '-');
+        ChatEngine e = unfinished(name, agent);
+        Path dir = tmp.resolve(name);
+        Process p = working("own", dir);
+        ProcessHandle left = agentOf(p);
+        p.destroyForcibly().waitFor();
+        Heard h = new Heard();
+        Thread t = sendLater(e, "@" + agent + " repară exportul", h);
+        waiting(e, h);
+        assertEquals(1, calls(agent).size(), "mesajul utilizatorului a mers, continuarea așteaptă");
+        if (how.endsWith("stop")) {
+            e.stop();
+            join(t);
+            assertTrue(left.isAlive());
+        }
+        Files.createFile(dir.resolve("stop"));
+        waitFor(() -> !left.isAlive(), 10, "sfârșitul agentului");
+        join(t);
+        assertEquals(how.endsWith("stop") ? 1 : 2, calls(agent).size());
+        own(dir).close();
+    }
+
+    @Test
+    void whenAgentsLeftWorkingCannotBeCheckedNothingStartsByItself() throws Exception {
+        ChatEngine e = unfinished("n2", "claude");
+        Path workers = Path.of(env("HOME"), ".aibrain", "workers");
+        if (Files.isDirectory(workers)) Files.delete(workers);
+        Files.createFile(workers);
+        try {
+            send(e, "@claude repară exportul");
+        } finally {
+            Files.delete(workers);
+        }
+        assertEquals(1, calls("claude").size(), "mesajul utilizatorului merge, continuarea nu");
+        assertTrue(last(e).text().contains("nu pot verifica dacă folderul"), last(e).text());
     }
 
     @Test

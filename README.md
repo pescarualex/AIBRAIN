@@ -234,7 +234,8 @@ How it works:
     or your next message, at a usage limit, when an approval is needed (it says which), after a command that cannot be undone,
     while something the agent started still runs, when what it declares contradicts itself, and when how the turn ended is not
     known. Progress is a change, a result or something newly read, not another wording. It never starts beside another turn in
-    the same folder, also of another AIBRAIN process on this computer (`~/.aibrain/workspaces.lock`).
+    the same folder, also of another AIBRAIN process on this computer (`~/.aibrain/workspaces.lock`),
+    and for an agent whose own process was killed, until it ends (`~/.aibrain/workers`).
   - `/router status` shows, per agent, the assignment and the model asked for, chosen, launched and seen in the session's
     own file by this very turn. A difference is written above the answer; no evidence reads UNVERIFIED.
   - A failed check, or a message such as "nu merge", moves the next turn one step up (at most two).

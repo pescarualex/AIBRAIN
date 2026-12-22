@@ -15,7 +15,8 @@ import java.util.Map;
  * Who works in a folder, across every AIBRAIN process of the user (the desktop app, the phone service, a terminal):
  * locks on two bytes of ~/.aibrain/workspaces.lock per folder, found by its real path. A turn AIBRAIN starts by itself
  * owns the folder; a turn the user asks for only shows that somebody works there and never waits. The system drops the
- * locks of a process that ends, however it ends, so nothing stale is left to clean.
+ * locks of a process that ends, however it ends. Its agent may go on without it: every agent is also written in
+ * ~/.aibrain/workers before it gets its work, and while one of a folder lives nobody owns that folder.
  */
 final class Workspace {
 
@@ -66,6 +67,75 @@ final class Workspace {
         }
     }
 
+    /**
+     * {@code p}, just started in {@code dir} and not told yet what to do, is an agent at work there until it ends: without
+     * this process its input ends too, so one that has work is always written. Throws when that cannot be done for a turn
+     * that owns the folder; a turn the user asked for runs all the same.
+     */
+    static void worker(Path dir, Process p) throws IOException {
+        Path mark;
+        try {
+            String born = born(p.pid());
+            if (born == null) return;      // ended already
+            mark = Files.createDirectories(workers()).resolve(Long.toHexString(position(dir)) + "." + p.pid() + "." + born);
+            Files.deleteIfExists(mark);
+            Files.createFile(mark);
+        } catch (IOException e) {
+            synchronized (Workspace.class) {
+                if (LOCKS.containsKey(position(dir) + 1)) throw e;
+            }
+            System.err.println("aibrain-chat: agentul nu a putut fi trecut în evidență: " + e.getMessage());
+            return;
+        }
+        p.onExit().thenRun(() -> {
+            try {
+                Files.deleteIfExists(mark);
+            } catch (IOException e) {
+                // the next look finds that it ended
+            }
+        });
+    }
+
+    private static Path workers() {
+        return Agents.home().resolve(".aibrain/workers");
+    }
+
+    /** An agent works in the folder, whether the process that started it still lives or not. Those that ended are forgotten. */
+    private static boolean worked(long at) throws IOException {
+        if (Files.notExists(workers())) return false;
+        boolean any = false;
+        try (var all = Files.newDirectoryStream(workers(), "*.*.*.*")) {
+            for (Path f : all) {
+                String[] part = f.getFileName().toString().split("\\.", 3);
+                if (part[2].equals(born(Long.parseLong(part[1])))) any |= part[0].equals(Long.toHexString(at));
+                else Files.deleteIfExists(f);
+            }
+        } catch (java.nio.file.DirectoryIteratorException | NumberFormatException e) {
+            throw new IOException(e);
+        }
+        return any;
+    }
+
+    /**
+     * When a process started, to tell it from a later one with the same pid; null when it does not run. On Linux by the
+     * kernel's own count and the boot it belongs to, which setting the clock does not change.
+     */
+    private static String born(long pid) throws IOException {
+        Path boot = Path.of("/proc/sys/kernel/random/boot_id");
+        if (Files.isReadable(boot)) {
+            String stat;
+            try {
+                stat = Files.readString(Path.of("/proc/" + pid + "/stat"), StandardCharsets.ISO_8859_1);
+            } catch (IOException e) {
+                if (ProcessHandle.of(pid).isPresent()) throw e;
+                return null;
+            }
+            String[] f = stat.substring(stat.lastIndexOf(')') + 2).split(" ");
+            return f[0].matches("[ZX]") ? null : f[19] + "." + Files.readString(boot).strip().replace("-", "");
+        }
+        return ProcessHandle.of(pid).filter(ProcessHandle::isAlive).map(h -> h.info().startInstant().map(java.time.Instant::toEpochMilli).orElse(0L) + ".0").orElse(null);
+    }
+
     /** Take {@code dir} for a turn that starts by itself; null while anybody works there. Throws when it cannot be known. */
     static synchronized Hold own(Path dir) throws IOException {
         long at = position(dir);
@@ -74,13 +144,17 @@ final class Workspace {
             // First the owner's byte, then a look at the other: of two processes that come together only one passes.
             FileLock mine = file().tryLock(at + 1, 1, false);
             if (mine == null) return null;
-            FileLock nobody = null;
+            boolean free = false;
             try {
-                nobody = file().tryLock(at, 1, false);
+                FileLock nobody = file().tryLock(at, 1, false);
+                if (nobody != null) {
+                    nobody.release();
+                    free = !worked(at);
+                }
             } finally {
-                if (nobody == null) mine.release(); else nobody.release();
+                if (!free) mine.release();
             }
-            if (nobody == null) return null;
+            if (!free) return null;
             LOCKS.put(at + 1, mine);
             return new Hold(at + 1, true);
         } finally {
