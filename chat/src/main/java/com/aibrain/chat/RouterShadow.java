@@ -149,10 +149,12 @@ final class RouterShadow {
         if (mode.equals("off")) {
             Assignment a = Assignment.current(store, thread, agent);
             // Off means no choice by the router. What the user asks for by name is not one.
-            if ((auto || !ordered(ModelRequest.parse(message, agent), both)) && (a == null || !a.preferred())) {
+            ModelRequest order = auto ? NO_ORDER : ModelRequest.parse(message, agent);
+            if (!ordered(order, both) && (a == null || !a.preferred())) {
                 boolean working = a != null && a.open();
                 List<String> back = was && working ? Execution.flags(agent, Agents.configured(agent)) : ownModelBack(store, thread, agent);
-                if (!was && back.isEmpty()) return null;
+                if (!was && back.isEmpty()) return order.hint() == null ? null : new Routed((System.nanoTime() - began) / 1000, List.of(), "router: " + order.hint(),
+                    false, 0, false, false, null, false, new Telemetry.Meant(null, null, null, ""), null);
                 boolean left = !working && leave(store, thread, agent);
                 store.run("DELETE FROM chat_route_sessions WHERE thread_id=? AND agent=?", thread, agent);
                 if (!left && back.isEmpty()) return null;

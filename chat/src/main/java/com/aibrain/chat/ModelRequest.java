@@ -79,7 +79,7 @@ record ModelRequest(Action action, String model, String effort, int shift, Scope
         + "|de acum(?: inainte| incolo)?|from now on|mai departe|pentru (?:asta|acest task|aceasta lucrare|lucrarea asta)|for this(?: task| work)?|in continuare"
         + "|doar|numai|just|only|acum|imi|sa-mi|to|\\d+[.)]|[-*])[\\s,:]*)*$");
     private static final Pattern ORDERED = Pattern.compile("\\b" + ORDER + "\\b(?<between>[^.!?]*)$");
-    private static final Pattern BETWEEN = Pattern.compile("^(?:\\s+(?:te rog|please|lucrul|lucrarea|work|working|mai departe|implementarea|remedierea|task-?ul|treaba|totul|tot|asta|this|it"
+    private static final Pattern BETWEEN = Pattern.compile("^(?:\\s+(?:te rog|please|lucrul|lucrarea|work|working|mai departe|either|fie|whichever(?: of)?|one of|between|intre|(?:unul |oricare )?dintre|implementarea|remedierea|task-?ul|treaba|totul|tot|asta|this|it"
         + "|modelul|model|the|inapoi|back|over|doar|acum|now|inainte|to|sa|un|a|si|and|remedierile|analiza|investigatia|execution|the work|cu|with|pe|on|la|in|to|de la|din|from|" + NAMES + "|medium|high|low|xhigh|max|mode|modul|mod)\\b,?)*\\s*$");
     private static final Pattern WITH = Pattern.compile("(?:^|\\s)(?:cu|pe|with|on|using|folosind|utilizand)\\s+$");
     private static final Pattern FROM = Pattern.compile("(?:^|\\s)(?:de la|de pe|din|from|instead of|in loc de|rather than|decat|nu)\\s+$");
@@ -149,7 +149,7 @@ record ModelRequest(Action action, String model, String effort, int shift, Scope
 
     private static ModelRequest read(String text, String agent, boolean bare) {
         List<Named> named = new ArrayList<>();
-        String hint = null, effort = null;
+        String hint = null, effort = null, open = null;
         Action action = Action.NONE;
         int shift = 0;
         StringBuilder rest = new StringBuilder();
@@ -165,6 +165,8 @@ record ModelRequest(Action action, String model, String effort, int shift, Scope
             boolean told = reported || colon > 0 && REPORT.matcher(clause.substring(0, colon)).find();
             reported = clause.strip().endsWith(":") && REPORT.matcher(clause).find();
             if (!question && !told) {
+                clause = SLASHED.matcher(clause).replaceAll("$1 or ");
+                if (open == null) open = alternatives(clause);
                 Matcher m = MODEL.matcher(clause);
                 int from = 0;
                 while (m.find(from)) {
@@ -199,6 +201,8 @@ record ModelRequest(Action action, String model, String effort, int shift, Scope
                             String e = effort(clause);
                             int by = e != null ? 0 : UP.matcher(clause).find() ? 1 : DOWN.matcher(clause).find() ? -1 : 0;
                             if (e != null || by != 0) {
+                                Matcher two = LEVELS.matcher(clause);
+                                if (e != null && two.find()) open = "mai multe niveluri de effort (" + two.group("one") + ", " + two.group("other") + ")";
                                 action = Action.EFFORT;
                                 effort = e;
                                 shift = by;
@@ -218,6 +222,7 @@ record ModelRequest(Action action, String model, String effort, int shift, Scope
         }
         String other = rest.toString().replaceAll("\\s+", " ").strip();
         Scope scope = TURN.matcher(text).find() ? Scope.TURN : SESSION.matcher(text).find() ? Scope.SESSION : Scope.ASSIGNMENT;
+        if (open != null) return none(null, "ai numit " + open + ": nu am ales niciunul; scrie „continuă cu …” cu unul singur", other);
         if (!named.isEmpty()) {
             List<Named> mine = named.stream().filter(n -> n.agent().equals(agent)).toList();
             if (mine.isEmpty()) {
@@ -235,6 +240,38 @@ record ModelRequest(Action action, String model, String effort, int shift, Scope
         }
         if (action == Action.NONE) return none(null, hint, other);
         return new ModelRequest(action, null, effort, shift, scope, null, null, other);
+    }
+
+    private static final String OR = "(?:or|sau|ori|fie)";
+    /** What stands between two models offered as alternatives; {@code strong}: it says so, a comma alone only lists. */
+    private static final Pattern JOINED = Pattern.compile("\\s*,?\\s*(?:(?<strong>" + OR + ")\\b[\\s,]*(?:(?:perhaps|maybe|poate|eventual|even|chiar|else|with|using|cu|on|pe)\\b[\\s,]*)*)?"),
+        SLASHED = Pattern.compile("(?<![\\w./-])(" + NAMES + ")\\s*/\\s*(?=(?:" + NAMES + ")(?![\\w/-]|\\.\\w))"),
+        OTHER_LEVEL = Pattern.compile("^\\s*,?\\s*" + OR + "\\s+(?:" + LEVEL + ")\\b(?![- ]*(?:risk|risc|priorit|quality))"),
+        LEVELS = Pattern.compile("\\b(?<one>" + NIVEL + ")\\s*,?\\s*" + OR + "\\s+(?<other>" + NIVEL + ")\\b");
+
+    /** "Sonnet or Opus", ordered: what the user left open, for the hint; null when the clause orders no such thing. */
+    private static String alternatives(String clause) {
+        Matcher m = MODEL.matcher(clause);
+        Set<String> group = new LinkedHashSet<>();
+        boolean open = false, strong = false;
+        int end = -1;
+        for (int from = 0; m.find(from); ) {
+            Matcher j = end < 0 ? null : JOINED.matcher(clause.substring(end, m.start()));
+            if (j == null || !j.matches() || m.start() == end) {
+                if (open && strong && group.size() > 1) break;
+                group.clear();
+                strong = false;
+                // Whether the first of them is ordered, whatever is said after it.
+                open = ordered(clause.substring(0, m.end()), m, null, m.end(), false) == Verdict.YES;
+            } else strong |= j.group("strong") != null;
+            group.add(named(m, null).model());
+            Matcher after = AFTER.matcher(clause.substring(m.end()));
+            end = m.end() + (after.find() ? after.end() : 0);
+            if (open && end > m.end() && OTHER_LEVEL.matcher(clause.substring(end)).find())
+                return "mai multe niveluri de effort pentru " + label(m);
+            from = end;
+        }
+        return open && strong && group.size() > 1 ? "mai multe modele (" + String.join(", ", group) + ")" : null;
     }
 
     private enum Verdict { YES, NO, UNCLEAR }
