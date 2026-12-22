@@ -381,6 +381,72 @@ class WaitingTest extends ChatEngineTestBase {
         assertEquals(TurnOutcome.Checks.PENDING, o.checks(), "terminat de el, dar neverificat");
     }
 
+    // "Done", while its own words say that something it started has not ended (independent retest).
+
+    private static String completed(String fields) {
+        return "\nAIBRAIN-STATUS: {\"status\":\"COMPLETED\"" + fields + "}";
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "The build is still running.", "CI is still running.", "The migration script is still executing.", "The command is running in the background.", "Tests are currently running.",
+        "The deploy is in progress.", "The pipeline has not finished yet.", "The build hasn't completed.", "It is still running.", "I am waiting for the build to finish.", "I started the full suite in the background.",
+        "Build-ul încă rulează.", "CI rulează încă.", "Testele rulează acum în fundal.", "Comanda e în curs de execuție.", "Suita nu s-a terminat încă.", "Migrarea este în curs.", "Aștept să se termine build-ul.",
+        "Am pornit suita în fundal.", "The code is done and the build is still running, I will report when it ends.", "Lint passed. The build is still running.", "The build is still running. The lint job passed.",
+        "The first build failed. The second build is still running.", "The review is pending, but the build is still running.", "The server build is still running.",
+    })
+    void doneIsNotBelievedWhileItsWordsSaySomethingRuns(String said) {
+        for (String fields : new String[]{"", ",\"checks\":\"pending\"", ",\"checks\":\"pass\"", ",\"running\":\"\""}) {
+            String answer = said + completed(fields);
+            TurnOutcome o = said(answer);
+            assertEquals(State.PARTIAL, o.state(), answer);
+            assertTrue(o.background(), answer);
+            assertEquals(Move.STOP, after(answer), answer);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "The build finished successfully.", "Build-ul s-a terminat cu bine.", "The build is no longer running.", "The build isn't running anymore.", "Build-ul nu mai rulează.", "Nothing is still running.", "No job is in progress.", "Migrarea nu mai e în curs.",
+        "The implementation is done; independent verification is still outstanding.", "Implementarea e gata, aștept verificarea independentă.", "The independent review is still in progress.", "Waiting for the reviewer.", "CI has yet to be configured by you.",
+        "The dev server is running on port 8080.", "Serverul rulează acum pe portul 8080.", "The server is still running.", "The page shows a spinner while the build is running.", "Butonul e blocat cât timp build-ul încă rulează.",
+        "The build was still running at noon, then it finished.", "The build is still running. The build finished: 12 tests passed.", "Build-ul încă rulează. Build-ul s-a încheiat cu bine.", "It is still running. It has finished now.",
+        "I added the label \u201eCI is still running\u201d.", "The message says \"the build is still running\".", "All tests are running successfully.", "Testele rulează pe Java 17.", "The cron job is running every hour.", "Gata.",
+    })
+    void doneStaysDoneWhenNothingOfItsRuns(String said) {
+        for (String fields : new String[]{"", ",\"checks\":\"pending\""}) assertEquals(State.COMPLETED, said(said + completed(fields)).state(), said + fields);
+    }
+
+    @Test
+    void whatRunsMayAlsoBeSaidInWhatItNeedsAndAFailureIsStillAFailure() {
+        String needs = "Gata." + completed(",\"needs\":\"the build is still running\"");
+        assertEquals(State.BLOCKED, said(needs).state(), "rămâne deschisă");
+        assertEquals(Move.STOP, after(needs));
+        TurnOutcome failed = said("The build failed." + completed(",\"checks\":\"fail\""));
+        assertEquals(State.PARTIAL, failed.state());
+        assertFalse(failed.background());
+        assertEquals(Move.GO_ON, after("The build failed." + completed(",\"checks\":\"fail\"")));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"claude|The build is still running.|", "codex|The build is still running.|", "claude|CI is still running.|,\"checks\":\"pending\"", "codex|CI is still running.|,\"checks\":\"pending\"",
+        "claude|Build-ul încă rulează.|", "codex|Build-ul încă rulează.|"})
+    void workThatStillRunsStaysOpenAndIsNotSentAgain(String agent, String said, String fields) throws Exception {
+        ChatEngine e = adaptive("early-" + agent + Integer.toHexString(said.hashCode()));
+        say(agent, said + completed(fields == null ? "" : fields), "The build finished successfully." + completed(""));
+        send(e, "@" + agent + " repară exportul");
+        assertEquals(1, calls(agent).size());
+        Assignment a = work(e, agent);
+        assertTrue(a.open() && a.background, a.status);
+        assertEquals(0, a.continuations + a.escalations);
+        assertTrue(last(e).text().contains("încă rulează"), last(e).text());
+        send(e, "@" + agent + " continuă");
+        assertEquals(2, calls(agent).size());
+        try (ChatStore s = new ChatStore(ChatBridge.open())) {
+            assertEquals(Assignment.COMPLETED, Assignment.load(s, a.id).status, "se închide când s-a terminat");
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"claude", "codex"})
     void nothingIsStartedAgainWhileItRunsAndTheNextTurnKnowsWhat(String agent) throws Exception {

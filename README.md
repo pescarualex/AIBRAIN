@@ -232,7 +232,7 @@ How it works:
     (`/router continuari=N`, `off`) and 1.5m measured tokens (`/router buget=N`). Twice without progress moves it one step
     up, never above your model; a model you asked for is kept and a stronger one only recommended. It stops at your Stop
     or your next message, at a usage limit, when an approval is needed (it says which), after a command that cannot be undone,
-    while something the agent started still runs, when what it declares contradicts itself, and when how the turn ended is not
+    while something the agent started still runs (also when it says it is done), when what it declares contradicts itself, and when how the turn ended is not
     known. Progress is a change, a result or something newly read, not another wording. It never starts beside another turn in
     the same folder, also of another AIBRAIN process on this computer (`~/.aibrain/workspaces.lock`),
     and for an agent whose own process was killed, until it ends (`~/.aibrain/workers`).
