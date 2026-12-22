@@ -1412,7 +1412,7 @@ public final class ChatServer {
     }
 
     /** One card per agent, worded like the desktop Consum panel. */
-    private static ArrayNode usage(ChatEngine engine) throws Exception {
+    static ArrayNode usage(ChatEngine engine) throws Exception {
         ArrayNode cards = M.createArrayNode();
         List<AgentUsage> usage = engine.usage();
         List<AgentStatus> status = engine.status();
@@ -1439,7 +1439,7 @@ public final class ChatServer {
                     if (w == null) continue;
                     ObjectNode o = l.addObject();
                     o.put("name", UsageText.windowName(w));
-                    o.put("percent", Math.round(w.usedPercent()));
+                    o.put("percent", w.usedPercent() == null ? null : Math.round(w.usedPercent()));     // null: not known
                     String r = UsageText.resets(w);
                     o.put("resets", r.isEmpty() ? "" : "resetare " + r);
                 }

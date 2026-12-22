@@ -118,8 +118,8 @@ public final class ChatEngine implements AutoCloseable {
     /** Plan limits in percent used, per window (Codex reports a 5-hour and a weekly one). */
     public record Limits(Window primary, Window secondary, String plan) {}
 
-    /** One plan-limit window; {@code resetsAt} in epoch seconds. */
-    public record Window(double usedPercent, int windowMinutes, long resetsAt) {}
+    /** One plan-limit window; {@code usedPercent} null: the CLI did not say, which is not 0; {@code resetsAt} in epoch seconds. */
+    public record Window(Double usedPercent, int windowMinutes, long resetsAt) {}
 
     /**
      * An agent's consumption in this thread: the last turn of its current session
@@ -853,8 +853,10 @@ public final class ChatEngine implements AutoCloseable {
         AgentUsage u = store.usage(thread, name);
         Limits l = u == null || u.last() == null ? null : u.last().limits();
         if (l == null) return null;
-        double p = Math.max(l.primary() == null ? 0 : l.primary().usedPercent(), l.secondary() == null ? 0 : l.secondary().usedPercent());
-        return l.primary() == null && l.secondary() == null ? null : p;
+        Double most = null;
+        for (Window w : new Window[]{l.primary(), l.secondary()})
+            if (w != null && w.usedPercent() != null && (most == null || w.usedPercent() > most)) most = w.usedPercent();
+        return most;
     }
 
     /** Answer a stored message with the same failure for every recipient. */

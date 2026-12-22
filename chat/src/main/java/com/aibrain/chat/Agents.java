@@ -419,7 +419,7 @@ final class Agents {
             // Older shape: one window named by rateLimitType.
             String type = info.path("rateLimitType").asText("");
             if (info.has("utilization")) {
-                Window one = new Window(info.path("utilization").asDouble() * 100,
+                Window one = new Window(percent(info.path("utilization"), 100),
                     type.equals("seven_day") ? 10080 : 300, info.path("resetsAt").asLong(0));
                 return type.equals("seven_day") ? new Limits(null, one, null) : new Limits(one, null, null);
             }
@@ -428,9 +428,15 @@ final class Agents {
         return new Limits(five, week, null);
     }
 
+    /** A measured part, in percent; null when it is missing or is not one. */
+    private static Double percent(JsonNode n, int scale) {
+        double d = n.isNumber() ? n.asDouble() : n.isTextual() ? n.asDouble(-1) : -1;
+        return d >= 0 && Double.isFinite(d) ? d * scale : null;
+    }
+
     private static Window claudeWindow(JsonNode w, int minutes) {
-        if (!w.isObject() || !w.has("utilization")) return null;
-        return new Window(w.path("utilization").asDouble() * 100, minutes, w.path("resetsAt").asLong(0));
+        if (!w.isObject() || !w.has("utilization")) return null;     // named for its status only: no measure was meant
+        return new Window(percent(w.path("utilization"), 100), minutes, w.path("resetsAt").asLong(0));
     }
 
     /** Codex keeps usage in its session file (rollout), not in `exec --json`: last token_count and model. */
@@ -445,7 +451,7 @@ final class Agents {
             JsonNode last = info.path("last_token_usage");
             JsonNode total = info.path("total_token_usage");
             long ctx = last.path("input_tokens").asLong(0) + last.path("output_tokens").asLong(0);
-            JsonNode rl = tokens.path("rate_limits");
+            JsonNode rl = r.rates();
             Limits limits = rl.isObject()
                 ? new Limits(window(rl.path("primary")), window(rl.path("secondary")), rl.path("plan_type").asText(null))
                 : null;
@@ -467,15 +473,15 @@ final class Agents {
         }
     }
 
-    /** The last turn_context and token_count of a Codex session file. */
-    private record Rollout(String model, String effort, JsonNode tokens) {}
+    /** The last turn_context and token_count of a Codex session file; {@code rates}: the plan limits, which can come after the tokens. */
+    private record Rollout(String model, String effort, JsonNode tokens, JsonNode rates) {}
 
     private static Rollout readRollout(String threadId) throws Exception {
         if (threadId == null) return null;
         Path file = rollout(threadId);
         if (file == null) return null;
         String model = null, effort = null;
-        JsonNode tokens = null;
+        JsonNode tokens = null, rates = com.fasterxml.jackson.databind.node.MissingNode.getInstance();
         try (var lines = Files.lines(file, StandardCharsets.UTF_8)) {
             for (String l : (Iterable<String>) lines::iterator) {
                 if (l.contains("\"turn_context\"")) {
@@ -486,18 +492,19 @@ final class Agents {
                     }
                 } else if (l.contains("\"token_count\"")) {
                     JsonNode n = JSON.readTree(l);
-                    if ("token_count".equals(n.path("payload").path("type").asText())
-                            && !n.path("payload").path("info").isNull())
-                        tokens = n.path("payload");
+                    if (!"token_count".equals(n.path("payload").path("type").asText())) continue;
+                    boolean counted = !n.path("payload").path("info").isNull();
+                    if (counted) tokens = n.path("payload");
+                    if (counted || n.path("payload").path("rate_limits").isObject()) rates = n.path("payload").path("rate_limits");
                 }
             }
         }
-        return new Rollout(model, effort, tokens);
+        return new Rollout(model, effort, tokens, rates);
     }
 
     private static Window window(JsonNode w) {
         if (!w.isObject()) return null;
-        return new Window(w.path("used_percent").asDouble(0), w.path("window_minutes").asInt(0), w.path("resets_at").asLong(0));
+        return new Window(percent(w.path("used_percent"), 1), w.path("window_minutes").asInt(0), w.path("resets_at").asLong(0));
     }
 
     private static final java.util.Map<String, Path> ROLLOUTS = new ConcurrentHashMap<>();

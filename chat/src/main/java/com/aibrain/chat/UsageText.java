@@ -47,6 +47,7 @@ public final class UsageText {
 
     /** "5 ore" / "săptămânal" / "N min". */
     public static String windowName(Window w) {
+        if (w.windowMinutes() <= 0) return "plan";
         if (w.windowMinutes() == 300) return "5 ore";
         if (w.windowMinutes() == 10080) return "săptămânal";
         if (w.windowMinutes() % 1440 == 0) return w.windowMinutes() / 1440 + " zile";
@@ -65,9 +66,12 @@ public final class UsageText {
         return (today ? TIME : DAY_TIME).format(at);
     }
 
+    /** "42%", or that it is not known. */
+    public static String percent(Window w) { return w.usedPercent() == null ? "necunoscut" : Math.round(w.usedPercent()) + "%"; }
+
     public static String window(Window w) {
         String r = resets(w);
-        return windowName(w) + " " + Math.round(w.usedPercent()) + "%" + (r.isEmpty() ? "" : " (resetare " + r + ")");
+        return windowName(w) + " " + percent(w) + (r.isEmpty() ? "" : " (resetare " + r + ")");
     }
 
     /** One line for /status. */

@@ -364,7 +364,8 @@ function renderUsage(cards, kpis, journal, state, memory) {
     if (c.limits) {
       h += '<div class="lbl">Limite plan' + (c.plan ? ' (' + esc(c.plan) + ')' : '') + '</div>';
       for (const l of c.limits)
-        h += '<div>' + esc(l.name) + ' · ' + l.percent + '% <span class="dim">' + esc(l.resets) + '</span></div>' + bar(l.percent / 100, 'plan');
+        h += '<div>' + esc(l.name) + ' · ' + (l.percent === null ? 'necunoscut' : l.percent + '%') + ' <span class="dim">' + esc(l.resets) + '</span></div>'
+          + (l.percent === null ? '' : bar(l.percent / 100, 'plan'));
     } else {
       h += '<div class="dim" style="margin-top:8px">Limite plan: neraportate la ultimul tur</div>';
     }

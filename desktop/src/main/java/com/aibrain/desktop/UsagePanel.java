@@ -186,8 +186,8 @@ final class UsagePanel extends ScrollPane {
             for (Window w : new Window[]{limits.primary(), limits.secondary()}) {
                 if (w == null) continue;
                 String r = UsageText.resets(w);
-                lim.getChildren().add(meter(UsageText.windowName(w), Math.round(w.usedPercent()) + "%",
-                    w.usedPercent() / 100, "plan", r.isEmpty() ? null : "resetare " + r));
+                lim.getChildren().add(meter(UsageText.windowName(w), UsageText.percent(w),
+                    w.usedPercent() == null ? null : w.usedPercent() / 100, "plan", r.isEmpty() ? null : "resetare " + r));
             }
             card.getChildren().add(lim);
         } else {
@@ -204,8 +204,8 @@ final class UsagePanel extends ScrollPane {
         return meter(label, value, share, kind, null);
     }
 
-    /** A label, a value on the right, a bar and an optional note under it; amber over 70%, red over 90%. */
-    private static VBox meter(String label, String value, double share, String kind, String note) {
+    /** A label, a value on the right, a bar (none when the share is not known) and an optional note under it; amber over 70%, red over 90%. */
+    private static VBox meter(String label, String value, Double share, String kind, String note) {
         Label l = new Label(label);
         l.getStyleClass().add("usage-label");
         Label v = new Label(value);
@@ -214,12 +214,15 @@ final class UsagePanel extends ScrollPane {
         HBox.setHgrow(gap, Priority.ALWAYS);
         HBox row = new HBox(8, l, gap, v);
         row.setAlignment(Pos.BASELINE_LEFT);
-        ProgressBar bar = new ProgressBar(Math.max(0, share));
-        bar.setMaxWidth(Double.MAX_VALUE);
-        bar.getStyleClass().addAll("usage-bar", "bar-" + kind);
-        if (share >= 0.9) bar.getStyleClass().add("bar-high");
-        else if (share >= 0.7) bar.getStyleClass().add("bar-warn");
-        VBox box = new VBox(5, row, bar);
+        VBox box = new VBox(5, row);
+        if (share != null) {
+            ProgressBar bar = new ProgressBar(Math.max(0, share));
+            bar.setMaxWidth(Double.MAX_VALUE);
+            bar.getStyleClass().addAll("usage-bar", "bar-" + kind);
+            if (share >= 0.9) bar.getStyleClass().add("bar-high");
+            else if (share >= 0.7) bar.getStyleClass().add("bar-warn");
+            box.getChildren().add(bar);
+        }
         if (note != null) {
             Label n = new Label(note);
             n.getStyleClass().add("usage-dim");

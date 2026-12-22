@@ -11,7 +11,8 @@ Knobs: MOCK_FAIL_<AGENT>=1 fails the turn, MOCK_DELAY_<AGENT>=seconds delays it,
 MOCK_EMPTY_<AGENT>=1 ends the turn normally with an empty answer, MOCK_SILENT_<AGENT>=1 leaves its
 answer out of the session file (written late, or never), MOCK_TOTALS=1 makes Claude's modelUsage the running
 totals of the session by the model that really ran, as Claude Code reports them (else a fixed one), MOCK_LOOK_<AGENT>="command => output"
-makes the turn run one more command, "||" between the turns as for MOCK_SAY_, MOCK_WRITE_<AGENT>="path => content" write a file, MOCK_EDIT_<AGENT>=path
+makes the turn run one more command, "||" between the turns as for MOCK_SAY_, MOCK_WRITE_<AGENT>="path => content" write a file,
+MOCK_RATES_<AGENT>=JSON the plan limits it reports ("late:" before it, for Codex: in an event of its own after the tokens), MOCK_EDIT_<AGENT>=path
 appends a line to that project file midway, MOCK_STEPS_<AGENT>=N streams N extra tool steps
 (Claude). While it "works" it streams
 tool events as the real CLIs do (Claude: tool_use/thinking blocks; Codex: command, reasoning and
@@ -235,10 +236,10 @@ if agent == "claude":
     # stream-json --verbose, as Claude Code writes it: the final message, the plan limits, the result.
     print(json.dumps({"type": "assistant", "session_id": sid,
                       "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}))
-    print(json.dumps({"type": "rate_limit_event", "session_id": sid, "rate_limit_info": {
+    print(json.dumps({"type": "rate_limit_event", "session_id": sid, "rate_limit_info": json.loads(os.environ.get("MOCK_RATES_CLAUDE") or json.dumps({
         "status": "allowed", "rateLimitType": "five_hour", "resetsAt": 1796840400,
         "unifiedWindows": {"five_hour": {"utilization": 0.42, "resetsAt": 1796840400, "status": "allowed"},
-                           "seven_day": {"utilization": 0.23, "resetsAt": 1797022800, "status": "allowed"}}}}))
+                           "seven_day": {"utilization": 0.23, "resetsAt": 1797022800, "status": "allowed"}}}))}))
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": text, "session_id": sid,
                       "usage": usage, "modelUsage": model_usage, "total_cost_usd": round(0.051 * turns, 3)}))
     log(session=sid, result="ok")
@@ -297,6 +298,8 @@ else:
         f.write(json.dumps({"type": "response_item", "timestamp": ts, "payload": {
             "type": "message", "role": "assistant", "phase": "final_answer",
             "content": [{"type": "output_text", "text": text}]}}) + "\n")
+        rates = os.environ.get("MOCK_RATES_CODEX") or json.dumps({"primary": {"used_percent": 12.0, "window_minutes": 300, "resets_at": 1796843043},
+            "secondary": {"used_percent": 80.0, "window_minutes": 10080, "resets_at": 1796910084}, "plan_type": "plus"})
         # Usage as Codex writes it: model in turn_context, tokens and plan limits in token_count.
         turns = (state / sid).read_text().count("x") + 1
         (state / sid).write_text("x" * turns)
@@ -305,9 +308,9 @@ else:
             "total_token_usage": {"input_tokens": 30000 * turns, "output_tokens": 300 * turns},
             "last_token_usage": {"input_tokens": 20000 + 10000 * turns, "output_tokens": 300},
             "model_context_window": 400000},
-            "rate_limits": {"primary": {"used_percent": 12.0, "window_minutes": 300, "resets_at": 1796843043},
-                            "secondary": {"used_percent": 80.0, "window_minutes": 10080, "resets_at": 1796910084},
-                            "plan_type": "plus"}}}) + "\n")
+            "rate_limits": None if rates.startswith("late:") else json.loads(rates)}}) + "\n")
+        if rates.startswith("late:"):
+            f.write(json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": None, "rate_limits": json.loads(rates[5:])}}) + "\n")
     print(json.dumps({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": text}}))
     print(json.dumps({"type": "turn.completed", "usage": {}}))
     Path(out_file).write_text(text, encoding="utf-8")
