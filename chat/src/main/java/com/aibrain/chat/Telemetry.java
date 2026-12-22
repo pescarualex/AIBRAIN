@@ -584,8 +584,62 @@ final class Telemetry {
                     + " / effort " + (t.get("effort") == null ? "indisponibil" : t.get("effort")), 1, Integer::sum);
             out.append("\n  modele: ").append(models);
         }
+        out.append(works(store, project, since));
         out.append(comparison(store, project, since));
         return out.toString();
+    }
+
+    /** The figures of one agent's pieces of work begun since a moment. {@code cost} null: some turn has no figures. */
+    record Works(int count, int completed, int turns, int continuations, int escalations, int switches, int messages, Double cost, int unpriced,
+                 Map<String, Integer> states, Map<String, Integer> checks, Double fresh, Double cached, Double minutes) {
+        /** All that was spent, also on what did not end, over what was completed; null when not known. */
+        Double perCompleted() { return cost == null || completed == 0 ? null : cost / completed; }
+    }
+
+    static Works works(ChatStore store, String project, String agent, Instant since) throws Exception {
+        int count = 0, completed = 0, turns = 0, continuations = 0, escalations = 0, switches = 0, unpriced = 0;
+        double cost = 0;
+        List<Map<String, Object>> all = new ArrayList<>();
+        Map<String, Integer> states = new java.util.TreeMap<>(), checks = new java.util.TreeMap<>();
+        for (var row : store.rows("SELECT id FROM chat_assignments WHERE project=? AND agent=? AND julianday(created_at)>=julianday(?) ORDER BY id",
+                project, agent, since.toString())) {
+            Assignment a = Assignment.load(store, ((Number) row.get("id")).longValue());
+            var mine = store.rows("SELECT * FROM chat_turn_metrics WHERE project=? AND agent=? AND CAST(assignment AS INTEGER)=? ORDER BY id", project, agent, a.id);
+            if (mine.isEmpty()) continue;
+            count++;
+            if (a.outcome == TurnOutcome.State.COMPLETED) completed++;
+            continuations += a.continuations;
+            escalations += a.escalations;
+            states.merge(TurnOutcome.name(a.outcome), 1, Integer::sum);
+            checks.merge(a.checks.name().toLowerCase(Locale.ROOT), 1, Integer::sum);
+            Object was = null;
+            for (var t : mine) {
+                turns++;
+                double[] c = RouterCard.cost(t);
+                if (c == null) unpriced++; else cost += c[0];
+                if (was != null && t.get("model") != null && !was.equals(t.get("model"))) switches++;
+                if (t.get("model") != null) was = t.get("model");
+            }
+            all.addAll(mine);
+        }
+        return new Works(count, completed, turns, continuations, escalations, switches, turns - continuations, unpriced > 0 || count == 0 ? null : cost, unpriced,
+            states, checks, total(all, "input_uncached"), total(all, "cache_read"), divide(total(all, "duration_ms"), 60_000));
+    }
+
+    /** By piece of work: what a cheap turn that must be done again really costs. */
+    private static String works(ChatStore store, String project, Instant since) throws Exception {
+        StringBuilder b = new StringBuilder();
+        for (String agent : ChatStore.AGENTS) {
+            Works w = works(store, project, agent, since);
+            if (w.count() == 0) continue;
+            b.append("\n  ").append(agent).append(": ").append(w.count()).append(w.count() == 1 ? " lucrare " : " lucrări ").append(w.states()).append(", ").append(w.turns()).append(" tururi, din care ")
+                .append(w.messages()).append(" cerute de tine și ").append(w.continuations()).append(" pornite automat; escaladări ").append(w.escalations())
+                .append(", schimbări de model ").append(w.switches()).append("; verificare ").append(w.checks())
+                .append("\n    cost la preț de listă (nu cotă de abonament): ").append(w.cost() == null ? "indisponibil (" + w.unpriced() + " tururi fără cifre)" : number(w.cost()) + " USD")
+                .append(", pe lucrare terminată ").append(number(w.perCompleted())).append(w.perCompleted() == null ? "" : " USD")
+                .append("; input nou ").append(number(w.fresh())).append(", cache citit ").append(number(w.cached())).append(", ").append(number(w.minutes())).append(" min");
+        }
+        return b.isEmpty() ? "" : "\n\nPe lucrare (terminată = spusă de agent și necontrazisă de verificare, nu acceptată de tine):" + b;
     }
 
     /** Each kind of work by the model it ran on, so the same work is compared; empty without routed messages. */

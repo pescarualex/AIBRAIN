@@ -124,6 +124,11 @@ public final class RouterCard {
             if (priced > 0)
                 rows.add(new Row("Cost mediu pe tur", money(total / priced) + " · " + Math.round(total == 0 ? 0 : read / total * 100) + "% context recitit",
                     "La prețul de listă al API-ului, din tokenii măsurați în " + priced + " tururi; cu abonament nu se plătește separat."));
+            Telemetry.Works w = Telemetry.works(store, project, agent, now.minus(Duration.ofDays(DAYS)));
+            if (w.count() > 0)
+                rows.add(new Row("Lucrări: " + w.count() + ", terminate " + w.completed(), (w.perCompleted() == null ? "cost indisponibil" : money(w.perCompleted()) + " pe lucrare terminată")
+                    + (w.continuations() == 0 ? "" : "\ncontinuate automat de " + w.continuations() + " ori"),
+                    "O lucrare ține cât toate tururile ei. Costul celor neterminate intră și el; terminată înseamnă spusă de agent și necontrazisă de verificare."));
             rows.add(new Row("Sesiuni noi automat", renewed == 0 ? on ? "niciuna încă" : "routerul e oprit"
                 : renewed + " · cea veche avea în medie " + UsageText.tokens(Math.round(left / renewed)),
                 "Când sesiunea trece de " + UsageText.tokens(RouterShadow.renewAt) + " tokeni și începe alt lot de lucru, agentul continuă într-una nouă, care pornește din jurnalul firului."));
@@ -133,7 +138,7 @@ public final class RouterCard {
                 rows.add(new Row("Model mai ieftin: " + lots(cheap.lots), cheap.lots == 0 ? "—" : cheap.text(),
                     "Loturile de lucru duse de router pe un model mai ieftin decât al tău."));
                 rows.add(new Row("Modelul tău, comparație: " + lots(control.lots), control.lots == 0 ? "—" : control.text(),
-                    "Unul din " + RouterShadow.CONTROL + " loturi de același fel rămâne pe modelul tău, ca să se vadă diferența."));
+                    "Una din " + RouterShadow.CONTROL + " lucrări noi de același fel rămâne pe modelul tău, ca să se vadă diferența."));
                 if (cheap.each() != null && control.each() != null && control.each() > 0) {
                     long diff = Math.round((cheap.each() / control.each() - 1) * 100);
                     rows.add(new Row("Diferența de cost pe lot", (diff > 0 ? "+" : diff < 0 ? "−" : "") + Math.abs(diff) + "%"

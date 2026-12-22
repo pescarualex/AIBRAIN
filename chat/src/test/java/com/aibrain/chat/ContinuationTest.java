@@ -255,6 +255,33 @@ class ContinuationTest extends ChatEngineTestBase {
         assertFalse(calls("codex").get(0).path("stdin").asText().contains("AIBRAIN-STATUS"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"claude", "codex"})
+    void theCostIsCountedByPieceOfWork(String agent) throws Exception {
+        ChatEngine e = adaptive("cost-" + agent);
+        say(agent, left("Pasul 1.", "a"), DONE, "Nu știu.");
+        send(e, "@" + agent + " repară tot");
+        try (ChatStore s = new ChatStore(ChatBridge.open())) {
+            var since = java.time.Instant.now().minusSeconds(600);
+            s.run("UPDATE chat_turn_metrics SET model='necunoscut' WHERE thread_id=? AND reply_seq=(SELECT max(reply_seq) FROM chat_turn_metrics WHERE thread_id=?)", e.threadId(), e.threadId());
+            assertTrue(Telemetry.works(s, e.project(), agent, since).cost() == null, "un model fără preț: necunoscut, nu zero");
+            s.run("UPDATE chat_turn_metrics SET model=?, input_uncached=100000, cache_read=0, cache_write=0, output=0 WHERE thread_id=?", agent.equals("claude") ? "opus" : "gpt-6.2-sol", e.threadId());
+            Telemetry.Works w = Telemetry.works(s, e.project(), agent, since);
+            double turn = agent.equals("claude") ? 0.4 : 0.2;
+            assertEquals(2 * turn, w.perCompleted(), 1e-9);
+            assertEquals(List.of(1, 1, 2, 1, 1), List.of(w.count(), w.completed(), w.turns(), w.continuations(), w.messages()));
+            knob("MOCK_LOT", "{\"kind\":\"STANDARD\",\"risk\":\"MEDIUM\",\"relation\":\"NEW\",\"why\":\"x\"}");
+            send(e, "@" + agent + " repară altceva");
+            s.run("UPDATE chat_turn_metrics SET model=?, input_uncached=100000, cache_read=0, cache_write=0, output=0 WHERE thread_id=?", agent.equals("claude") ? "opus" : "gpt-6.2-sol", e.threadId());
+            w = Telemetry.works(s, e.project(), agent, since);
+            assertEquals(3 * turn, w.perCompleted(), 1e-9, "lucrarea neterminată se plătește și ea");
+            assertEquals(2, w.count());
+        }
+        String kpi = e.command("/kpi").text();
+        assertTrue(kpi.contains("Pe lucrare") && kpi.contains("1 pornite automat"), kpi);
+        assertTrue(e.routerCard().get(0).rows().stream().anyMatch(r -> r.label().equals("Lucrări: 2, terminate 1")), e.routerCard().toString());
+    }
+
     // ---- scenario 14, and a check that runs out of time ----
 
     @ParameterizedTest
