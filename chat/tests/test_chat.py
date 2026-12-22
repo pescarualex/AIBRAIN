@@ -686,7 +686,7 @@ class ChatTest(unittest.TestCase):
             self.assertIn("chat schema v14 ok", r.stdout)
         tables = {r[0] for r in self.sql("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertTrue({"chat_threads", "chat_messages", "chat_agent_state", "chat_agent_usage", "chat_steps", "chat_changes", "chat_running", "chat_routes", "chat_turn_metrics", "chat_task_events", "sessions", "messages"} <= tables)
-        self.assertEqual(self.sql("SELECT value FROM meta WHERE key='chat_schema_version'"), [("13",)])
+        self.assertEqual(self.sql("SELECT value FROM meta WHERE key='chat_schema_version'"), [("14",)])
 
 
 if __name__ == "__main__":
