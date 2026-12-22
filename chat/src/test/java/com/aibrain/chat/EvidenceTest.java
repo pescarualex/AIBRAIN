@@ -84,6 +84,82 @@ class EvidenceTest extends ChatEngineTestBase {
         assertNull(turn(e).get("model"));
     }
 
+    // ---- BUG-1430: a session that changes its model ----
+
+    private static List<Map<String, Object>> turns(ChatEngine e) throws Exception {
+        try (ChatStore s = new ChatStore(ChatBridge.open())) {
+            return s.rows("SELECT * FROM chat_turn_metrics WHERE thread_id=? ORDER BY id", e.threadId());
+        }
+    }
+
+    @Test
+    void afterAChangeOfModelStatusAndCostAreOfTheModelThatRan() throws Exception {
+        ChatEngine e = adaptive("switch");
+        knob("MOCK_TOTALS", "1");
+        send(e, "@claude continuă cu Sonnet low");
+        send(e, "@claude continuă");
+        String status = e.command("/router status").text();
+        assertTrue(status.contains("cerut sonnet low") && status.contains("pornit pe sonnet low, observat claude-sonnet-5-5 low (MATCH)"), status);
+        send(e, "@claude revino la modelul meu");
+        status = e.command("/router status").text();
+        assertTrue(status.contains("cerut configurația ta") && status.contains("pornit pe opus medium, observat claude-opus-5-5 medium"), status);
+        assertFalse(status.contains("claude-sonnet"), status);
+        String usage;
+        try (ChatStore s = new ChatStore(ChatBridge.open())) {
+            usage = UsageText.line("claude", s.usage(e.threadId(), "claude"));
+        }
+        assertTrue(usage.contains("Claude · claude-opus-5-5 · ") && usage.contains("/ 1M"), usage);
+
+        List<Map<String, Object>> all = turns(e);
+        assertEquals(List.of("claude-sonnet-5-5", "claude-sonnet-5-5", "claude-opus-5-5"), all.stream().map(t -> t.get("model")).toList());
+        assertEquals(List.of("low", "low", "medium"), all.stream().map(t -> t.get("effort")).toList());
+        // Each turn's tokens at the price of the model that spent them, the helper's at the helper's.
+        for (int i = 0; i < 3; i++) {
+            Map<String, Object> t = all.get(i);
+            assertEquals(13, ((Number) t.get("input_uncached")).intValue(), "doar tura, nu sesiunea");
+            assertEquals(45, ((Number) t.get("output")).intValue());
+            double read = ((Number) t.get("cache_read")).doubleValue(), p = i == 2 ? 2 : 1;
+            assertEquals((3 * 2 * p + read * 0.10 * p + 40 * 10 * p + 10 * 0.1 + 5 * 0.5) / 1e6, RouterCard.cost(t)[0], 1e-12, "tura " + i);
+        }
+    }
+
+    @Test
+    void withoutARecordTheModelIsNotGuessedFromTheTotals() throws Exception {
+        ChatEngine e = adaptive("noguess");
+        knob("MOCK_TOTALS", "1");
+        send(e, "@claude continuă cu Sonnet low");
+        knob("MOCK_SILENT_CLAUDE", "1");
+        send(e, "@claude continuă cu Opus medium");
+        Map<String, Object> t = turn(e);
+        assertNull(t.get("model"));
+        assertEquals("UNVERIFIED", t.get("verified"));
+        assertTrue(e.command("/router status").text().contains("observat necunoscut"));
+        // What it spent is still known, by model, from the CLI's own totals.
+        assertEquals((3 * 4 + ((Number) t.get("cache_read")).doubleValue() * 0.20 + 40 * 20 + 10 * 0.1 + 5 * 0.5) / 1e6, RouterCard.cost(t)[0], 1e-12);
+    }
+
+    @Test
+    void whatCannotBeSplitIsPricedByTheModelSeenOrNotAtAll() throws Exception {
+        Map<String, Object> t = new java.util.HashMap<>(Map.of("input_uncached", 1_000_000, "output", 0));
+        assertNull(RouterCard.cost(t), "nici model, nici împărțire");
+        t.put("model", "claude-opus-5-5");
+        assertEquals(4, RouterCard.cost(t)[0], 1e-9);
+        t.put("models", "{\"claude-sonnet-5-5\":[1000000,0,0,0]}");
+        assertEquals(2, RouterCard.cost(t)[0], 1e-9);
+        t.put("models", "{\"claude-sonnet-5-5\":[500000,0,0,0],\"claude-nou-9\":[500000,0,0,0]}");
+        assertNull(RouterCard.cost(t), "o parte fără preț cunoscut: costul e necunoscut");
+        t.put("models", "{\"claude-sonnet-5-5\":[7,0,0,0]}");
+        assertEquals(4, RouterCard.cost(t)[0], 1e-9, "împărțirea nu e a acestor cifre");
+        t.put("models", "stricat");
+        assertEquals(4, RouterCard.cost(t)[0], 1e-9);
+    }
+
+    @Test
+    void aliasesAndFullNamesAreTheSameModelOtherVersionsAreNot() {
+        assertTrue(Execution.same("opus", "claude-opus-5-6") && Execution.same("claude-opus-5-6[1m]", "claude-opus-5-6") && Execution.same("claude-opus-5-6", "claude-opus-5-6-20261101"));
+        assertFalse(Execution.same("claude-opus-5-5", "claude-opus-5-6") || Execution.same("sonnet", "claude-opus-5-6") || Execution.same("claude-sonnet-5-6", "claude-opus-5-6"));
+    }
+
     // ---- the session files ----
 
     private final String id = UUID.randomUUID().toString();

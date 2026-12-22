@@ -1008,7 +1008,7 @@ public final class ChatEngine implements AutoCloseable {
         if (work != null && left.limitClaimed()) note = (note == null ? "" : note + " · ") + "limita invocată e neverificată: turul s-a încheiat normal";
         Runnable record = () -> {
             Telemetry.finish(store, measured, name, outcome, took, again, resumed, files, escalations);
-            Telemetry.judged(store, measured, name, left, ran);
+            Telemetry.judged(store, measured, left, ran);
             if (work == null) return;
             try {
                 work.ended(left, told, files, Telemetry.used(store, measured));

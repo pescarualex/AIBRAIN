@@ -305,7 +305,7 @@ final class Agents {
             onSession.accept(sid);
             // stream-json (not json): only the stream carries rate_limit_event, the plan limits.
             JsonNode[] rate = {null};
-            String[] proposed = {null};
+            String[] proposed = {null}, answered = {null};
             Proc p = Proc.run(cmd, cwd, prompt, line -> {
                 if (restricted && line.contains("\"init\"")) stopIfOpen(line);
                 boolean limits = line.contains("\"rate_limit_event\"");
@@ -314,6 +314,8 @@ final class Agents {
                     JsonNode n = JSON.readTree(line);
                     if (limits && "rate_limit_event".equals(n.path("type").asText())) rate[0] = n.path("rate_limit_info");
                     else {
+                        String model = n.path("message").path("model").asText("");
+                        if (!n.path("parent_tool_use_id").isTextual() && !model.isEmpty() && !model.startsWith("<")) answered[0] = model;
                         if (plan) {
                             for (JsonNode c : n.path("message").path("content"))
                                 if ("ExitPlanMode".equals(c.path("name").asText()) && c.path("input").hasNonNull("plan"))
@@ -357,23 +359,27 @@ final class Agents {
             if (proposed[0] != null && !proposed[0].isBlank() && !text.contains(proposed[0].strip()))
                 text = proposed[0].strip() + (text.isBlank() ? "" : "\n\n" + text.strip());
             // A successful turn with no text (e.g. "don't answer") is still a turn: the session saw the history.
-            return new Result(true, returned, text.isBlank() ? EMPTY : text.strip(), null, false, claudeUsage(result, rate[0]),
+            return new Result(true, returned, text.isBlank() ? EMPTY : text.strip(), null, false, claudeUsage(result, rate[0], answered[0]),
                 Telemetry.claude(result));
         }
     }
 
-    /** Usage from Claude's JSON result: modelUsage (model, context window, cost) and usage.iterations. */
-    static Usage claudeUsage(JsonNode result, JsonNode rateLimit) {
+    /**
+     * Usage from Claude's JSON result: modelUsage (model, context window, cost) and usage.iterations. {@code answered}: the
+     * model of the turn's last answer in the stream, null when it said none; the totals cover every model of the session.
+     */
+    static Usage claudeUsage(JsonNode result, JsonNode rateLimit, String answered) {
         try {
             String model = null;
             long window = 0, out = 0;
             Double cost = result.has("total_cost_usd") ? result.path("total_cost_usd").asDouble() : null;
-            // The main model is the one that wrote the most; helpers (e.g. a small model for titles) write little.
+            // The one the answer came from; when the stream did not say, the one that wrote the most in the session.
             var fields = result.path("modelUsage").fields();
             long best = -1;
             while (fields.hasNext()) {
                 var f = fields.next();
                 long o = f.getValue().path("outputTokens").asLong(0);
+                if (answered != null && Execution.same(f.getKey(), answered)) o = Long.MAX_VALUE;
                 if (o > best) {
                     best = o;
                     model = f.getKey();

@@ -31,10 +31,16 @@ final class Telemetry {
     /**
      * Tokens of one turn, or running totals of the session ({@code cumulative}). Input is split so
      * nothing counts twice; {@code reasoning} is part of {@code output}. {@code turn}: beside Claude's
-     * totals, the main loop's figures for this turn alone.
+     * totals, the main loop's figures for this turn alone. {@code models}: the same figures by model, each as new input,
+     * cache read, cache write and output; null when they were not told apart.
      */
     record Tokens(String model, String effort, Long uncached, Long cacheRead, Long cacheWrite, Long output,
-                  Long reasoning, Double apiCostEstimate, boolean cumulative, String source, Tokens turn) {}
+                  Long reasoning, Double apiCostEstimate, boolean cumulative, String source, Tokens turn, Map<String, long[]> models) {
+        Tokens(String model, String effort, Long uncached, Long cacheRead, Long cacheWrite, Long output,
+               Long reasoning, Double apiCostEstimate, boolean cumulative, String source, Tokens turn) {
+            this(model, effort, uncached, cacheRead, cacheWrite, output, reasoning, apiCostEstimate, cumulative, source, turn, null);
+        }
+    }
 
     // ---- reading the CLIs ----
 
@@ -50,10 +56,13 @@ final class Telemetry {
         Long[] sum = {0L, 0L, 0L, 0L};
         String[] names = {"inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "outputTokens"};
         JsonNode models = result.path("modelUsage");
+        Map<String, long[]> split = new LinkedHashMap<>();
         boolean complete = models.size() > 0;
         for (var fields = models.fields(); fields.hasNext(); ) {
             var f = fields.next();
+            long[] each = split.computeIfAbsent(f.getKey(), k -> new long[4]);
             for (int i = 0; i < names.length; i++) {
+                each[i] = f.getValue().path(names[i]).asLong();
                 if (f.getValue().has(names[i])) sum[i] += f.getValue().path(names[i]).asLong();
                 else complete = false;
             }
@@ -69,7 +78,7 @@ final class Telemetry {
             write = number(u, "cache_creation_input_tokens"), out = number(u, "output_tokens");
         Tokens main = new Tokens(model, null, in, read, write, out, null, cost, false,
             in == null && out == null ? null : "measured:usage", null);
-        return complete ? new Tokens(model, null, sum[0], sum[1], sum[2], sum[3], null, cost, true, "measured:modelUsage", main)
+        return complete ? new Tokens(model, null, sum[0], sum[1], sum[2], sum[3], null, cost, true, "measured:modelUsage", main, split)
             : main;
     }
 
@@ -128,11 +137,11 @@ final class Telemetry {
             String quota = r.usage() == null || r.usage().limits() == null ? null : JSON.writeValueAsString(r.usage().limits());
             store.run("UPDATE chat_turn_metrics SET session_id=coalesce(?,session_id),duration_ms=?,outcome=?,model=?,effort=?,"
                     + "input_uncached=?,cache_read=?,cache_write=?,output=?,reasoning=?,api_cost_estimate=?,token_source=?,"
-                    + "cumulative_json=?,quota_json=?,retries=?,escalations=?,files_changed=? WHERE id=?",
+                    + "models=?,cumulative_json=?,quota_json=?,retries=?,escalations=?,files_changed=? WHERE id=?",
                 r.sessionId(), ms, r.ok() ? "ok" : "error", t == null ? null : t.model(), t == null ? null : t.effort(),
                 t == null ? null : t.uncached(), t == null ? null : t.cacheRead(), t == null ? null : t.cacheWrite(),
                 t == null ? null : t.output(), t == null ? null : t.reasoning(), t == null ? null : t.apiCostEstimate(),
-                t == null ? null : t.source(), cumulative, quota, retried ? 1 : 0, escalations, files, row);
+                t == null ? null : t.source(), t == null || t.models() == null ? null : JSON.writeValueAsString(t.models()), cumulative, quota, retried ? 1 : 0, escalations, files, row);
         } catch (Exception e) {
             warn(e);
         }
@@ -167,9 +176,21 @@ final class Telemetry {
                 : now.apiCostEstimate() - was.apiCostEstimate();
             if (grew)
                 return new Tokens(now.model(), now.effort(), in, read, minus(now.cacheWrite(), was.cacheWrite()), out,
-                    minus(now.reasoning(), was.reasoning()), cost, false, now.source() + "-delta", null);
+                    minus(now.reasoning(), was.reasoning()), cost, false, now.source() + "-delta", null, since(was.models(), now.models()));
         }
         return new Tokens(now.model(), now.effort(), null, null, null, null, null, null, false, null, null);
+    }
+
+    /** What each model spent since; null when it is not known for the earlier totals. */
+    private static Map<String, long[]> since(Map<String, long[]> was, Map<String, long[]> now) {
+        if (was == null || now == null) return null;
+        Map<String, long[]> out = new LinkedHashMap<>();
+        for (var m : now.entrySet()) {
+            long[] before = was.getOrDefault(m.getKey(), new long[4]), spent = new long[4];
+            for (int i = 0; i < 4; i++) spent[i] = m.getValue()[i] - before[i];
+            if (java.util.Arrays.stream(spent).anyMatch(n -> n != 0)) out.put(m.getKey(), spent);
+        }
+        return out;
     }
 
     private static boolean covers(Long now, Long was, Long turn) {
@@ -178,7 +199,7 @@ final class Telemetry {
 
     private static Tokens withoutCost(Tokens t) {
         return new Tokens(t.model(), t.effort(), t.uncached(), t.cacheRead(), t.cacheWrite(), t.output(), t.reasoning(),
-            null, t.cumulative(), t.source(), t.turn());
+            null, t.cumulative(), t.source(), t.turn(), t.models());
     }
 
     private static Long minus(Long a, Long b) {
@@ -205,13 +226,13 @@ final class Telemetry {
     }
 
     /** How the CLI ended, where that left the work, and whether it ran on what it was given. */
-    static void judged(ChatStore store, long row, String agent, TurnOutcome o, Execution.Checked ran) {
+    static void judged(ChatStore store, long row, TurnOutcome o, Execution.Checked ran) {
         if (row == 0) return;
         try {
             // The session's totals name the model of its last measured turn: only this turn's own record says what it ran on.
             Execution.Seen s = ran.seen();
-            store.run("UPDATE chat_turn_metrics SET ending=?, work=?, verified=?, effort=?, model=CASE WHEN ? THEN ? ELSE model END WHERE id=?",
-                o.ending().name(), o.state().name(), ran.verdict(), s == null ? null : s.effort(), agent.equals("codex") ? 1 : 0, s == null ? null : s.model(), row);
+            store.run("UPDATE chat_turn_metrics SET ending=?, work=?, verified=?, effort=?, model=? WHERE id=?",
+                o.ending().name(), o.state().name(), ran.verdict(), s == null ? null : s.effort(), s == null ? null : s.model(), row);
         } catch (Exception e) {
             warn(e);
         }

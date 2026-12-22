@@ -9,7 +9,8 @@ resumed ids with the real error text, writes native transcripts under $HOME in t
 format AIBRAIN's ingest reads, and logs every call to $MOCK_LOG.
 Knobs: MOCK_FAIL_<AGENT>=1 fails the turn, MOCK_DELAY_<AGENT>=seconds delays it,
 MOCK_EMPTY_<AGENT>=1 ends the turn normally with an empty answer, MOCK_SILENT_<AGENT>=1 leaves its
-answer out of the session file (written late, or never), MOCK_EDIT_<AGENT>=path
+answer out of the session file (written late, or never), MOCK_TOTALS=1 makes Claude's modelUsage the running
+totals of the session by the model that really ran, as Claude Code reports them (else a fixed one), MOCK_EDIT_<AGENT>=path
 appends a line to that project file midway, MOCK_STEPS_<AGENT>=N streams N extra tool steps
 (Claude). While it "works" it streams
 tool events as the real CLIs do (Claude: tool_use/thinking blocks; Codex: command, reasoning and
@@ -183,6 +184,17 @@ if agent == "claude":
                                                   "cache_creation_input_tokens": 0, "output_tokens": 40}]}
     model_usage = {"claude-haiku-mock": {"outputTokens": 5, "contextWindow": 200000, "costUSD": 0.001},
                    "claude-mock-5": {"outputTokens": 40, "contextWindow": 1000000, "costUSD": 0.05}}
+    if os.environ.get("MOCK_TOTALS") == "1":
+        kept_usage = state / (sid + ".usage")
+        model_usage = json.loads(kept_usage.read_text()) if kept_usage.exists() else {}
+        for m, i, r, o in ((ran[0], 3, ctx_in - 3, 40), ("claude-haiku-5-5", 10, 0, 5)):
+            u = model_usage.setdefault(m, {"inputTokens": 0, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "outputTokens": 0,
+                                           "contextWindow": 1000000 if "opus" in m else 200000})
+            u["inputTokens"] += i
+            u["cacheReadInputTokens"] += r
+            u["outputTokens"] += o
+        kept_usage.write_text(json.dumps(model_usage))
+        emit({"type": "assistant", "session_id": sid, "parent_tool_use_id": None, "message": {"role": "assistant", "model": ran[0], "content": []}})
     # Plan mode: as Claude Code does, the plan goes in an ExitPlanMode call; the final text only says so.
     if "--permission-mode" in args and args[args.index("--permission-mode") + 1] == "plan":
         print(json.dumps({"type": "assistant", "session_id": sid, "message": {"role": "assistant", "content": [

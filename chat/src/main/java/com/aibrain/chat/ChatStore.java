@@ -156,7 +156,7 @@ final class ChatStore implements AutoCloseable {
             addColumn(c, "chat_turn_metrics", "feedback");   // v12: the user's next message on a turn: good, bad or NULL
             // v14: the work the turn belongs to; the model asked for by the user, chosen by the router, given to the CLI and
             // seen in its session (verified: MATCH, MISMATCH, UNVERIFIED); how the CLI ended; where that left the work.
-            for (String column : new String[]{"assignment", "requested", "selected", "launched", "verified", "ending", "work"})
+            for (String column : new String[]{"assignment", "requested", "selected", "launched", "verified", "ending", "work", "models"})
                 addColumn(c, "chat_turn_metrics", column);
             st.execute("CREATE INDEX IF NOT EXISTS idx_chat_assignments ON chat_assignments(thread_id, agent, id)");
             addColumn(c, "chat_running", "answer");          // v12: the agent's answer, while the turn is still being stored

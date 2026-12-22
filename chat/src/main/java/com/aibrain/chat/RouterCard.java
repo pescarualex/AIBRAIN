@@ -47,16 +47,33 @@ public final class RouterCard {
      * API list prices, 2026-12-17: OpenAI's Codex pricing page (credits are these times 25) and Anthropic's
      * model table. Claude Code writes its cache for an hour: twice the input price.
      */
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
     private static final Map<String, Price> PRICES = Map.of(
         "luna", new Price(0.1, 0.01, 0.1, 0.5), "terra", new Price(1, 0.05, 1, 5),
         "sol", new Price(2, 0.10, 2, 10), "astra", new Price(8, 0.40, 8, 40),
         "haiku", new Price(0.1, 0.01, 0.2, 0.5), "sonnet", new Price(2, 0.10, 4, 10),
         "opus", new Price(4, 0.20, 8, 20), "fable", new Price(8, 0.20, 16, 40));
 
-    /** {total, share of cache reads in it} in USD, or null when the model or the tokens are not known. */
+    /**
+     * {total, share of cache reads in it} in USD at list prices, or null when it is not known. Each model of the turn at its
+     * own price, where the CLI told them apart; else all of it at the price of the model seen to run.
+     */
     static double[] cost(Map<String, Object> turn) {
+        if (turn.get("input_uncached") == null || turn.get("output") == null) return null;
+        Map<String, long[]> split = split(turn);
+        if (split != null) {
+            double[] sum = new double[2];
+            for (var m : split.entrySet()) {
+                long[] t = m.getValue();
+                double[] c = cost(Map.of("model", m.getKey(), "input_uncached", t[0], "cache_read", t[1], "cache_write", t[2], "output", t[3]));
+                if (c == null) return null;
+                sum[0] += c[0];
+                sum[1] += c[1];
+            }
+            return sum;
+        }
         String model = (String) turn.get("model");
-        if (model == null || turn.get("input_uncached") == null || turn.get("output") == null) return null;
+        if (model == null) return null;
         for (var p : PRICES.entrySet()) {
             if (!model.contains(p.getKey())) continue;
             double read = n(turn, "cache_read") * p.getValue().read() / 1e6;
@@ -64,6 +81,22 @@ public final class RouterCard {
                 + n(turn, "output") * p.getValue().output()) / 1e6, read};
         }
         return null;
+    }
+
+    /** The turn's tokens by model, when they add up to its figures. */
+    private static Map<String, long[]> split(Map<String, Object> turn) {
+        if (turn.get("models") == null) return null;
+        try {
+            Map<String, long[]> by = JSON.readValue((String) turn.get("models"), new com.fasterxml.jackson.core.type.TypeReference<Map<String, long[]>>() {});
+            String[] columns = {"input_uncached", "cache_read", "cache_write", "output"};
+            for (int i = 0; i < columns.length; i++) {
+                int at = i;
+                if (by.values().stream().mapToLong(t -> t[at]).sum() != Math.round(n(turn, columns[i]))) return null;
+            }
+            return by;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static double n(Map<String, Object> row, String column) {
