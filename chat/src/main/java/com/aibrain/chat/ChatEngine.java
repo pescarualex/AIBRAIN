@@ -799,6 +799,10 @@ public final class ChatEngine implements AutoCloseable {
                 String text = task(a);
                 List<String> to = List.of(name);
                 router = RouterShadow.route(store, project, thread, workdir, marker.seq(), text, false, to, true).get(name);
+                if (router != null && router.refused() != null) {
+                    said = line(SETTING, ThreadHtml.name(name) + ": " + router.refused());
+                    break;
+                }
                 AgentState state = store.state(thread, name);
                 boolean fresh = state.sessionId() == null;
                 Prompts.Built built = Prompts.automatic(hinted(Prompts.build(store, thread, name, project, root.toString(), worktreeNote(), branch, marker.seq(), text,

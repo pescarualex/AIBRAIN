@@ -221,7 +221,7 @@ final class Agents {
     private static String codexConfig() throws Exception {
         String home = System.getenv("CODEX_HOME");
         Path config = (home == null || home.isBlank() ? home().resolve(".codex") : Path.of(home)).resolve("config.toml");
-        return Files.isRegularFile(config) ? Files.readString(config) : "";
+        return Files.notExists(config) ? "" : Files.readString(config);     // there but not readable: not the same as empty
     }
 
     /** The model the user set for this CLI; the provider's usual one (opus, sol) when none is set. */
@@ -266,7 +266,7 @@ final class Agents {
         List<String> out = new ArrayList<>();
         if (agent.equals("claude")) {
             Path config = home().resolve(".claude.json");
-            if (Files.isRegularFile(config)) JSON.readTree(config.toFile()).path("mcpServers").fieldNames().forEachRemaining(out::add);
+            if (!Files.notExists(config)) JSON.readTree(Files.readString(config)).path("mcpServers").fieldNames().forEachRemaining(out::add);
         } else {
             var m = CODEX_SERVER.matcher(codexConfig());
             while (m.find()) out.add(m.group(1));

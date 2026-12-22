@@ -65,6 +65,9 @@ final class Assignment {
     String group;
     int step;
 
+    /** Its last turn ran without the Virtual Lab server: nothing but a message of the user opens it again. */
+    boolean closed;
+
     TurnOutcome.State outcome = TurnOutcome.State.UNKNOWN;
     TurnOutcome.Ending ending;
     TurnOutcome.Checks checks = TurnOutcome.Checks.NONE;

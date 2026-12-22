@@ -118,19 +118,24 @@ final class RouterShadow {
     private static Routed fallback(ChatStore store, long thread, String agent, long began) {
         Assignment a = null;
         List<String> flags = List.of();
+        boolean known = true;
         try {
             a = Assignment.current(store, thread, agent);
         } catch (Exception e) {
-            // its row cannot be read either
+            known = false;     // its row cannot be read either
         }
         boolean asked = a != null && a.open() && a.preference() != null;
         try {
             flags = asked ? Execution.flags(agent, a.preference()) : ownModelBack(store, thread, agent);
         } catch (Exception e) {
+            known = false;
             System.err.println("aibrain-chat: modelul sesiunii nu e cunoscut: " + e.getMessage());
         }
         Router.Step on = step(agent, flags);
-        return new Routed((System.nanoTime() - began) / 1000, flags, "router: nu a putut decide · " + (asked ? a.chosen() : "modelul tău"), false, 0, false, false,
+        // A broken router gives nothing back that the work did not have; what is not known counts as closed.
+        Guard guard = guard(agent, !known || asked || a != null && a.closed);
+        if (guard.refused() != null) return refused(guard.refused(), false, began);
+        return new Routed((System.nanoTime() - began) / 1000, guard.on(flags), "router: nu a putut decide · " + (asked ? a.chosen() : "modelul tău") + guard.label(), false, 0, false, false,
             a != null && a.open() ? a : null, false, new Telemetry.Meant(a == null ? null : a.id, asked ? a.preference().model() + " " + a.preference().effort() : null,
                 null, on == null ? "" : on.model() + " " + on.effort()), null);
     }
@@ -157,9 +162,12 @@ final class RouterShadow {
             }
         }
         Choice c = choose(store, project, thread, cwd, seq, agent, message, plan, adaptive, prev, auto, both);
-        if (c.refused() != null)
-            return new Routed((System.nanoTime() - began) / 1000, List.of(), null, false, 0, adaptive, false, null, false, null, c.refused());
+        if (c.refused() != null) return refused(c.refused(), adaptive, began);
         Assignment a = c.work();
+        // Going on by itself, also one step up on the user's own model, opens nothing: only the user's message does.
+        Guard guard = guard(agent, c.step() != null || auto && a != null && a.closed);
+        if (guard.refused() != null) return refused(guard.refused(), adaptive, began);
+        if (a != null && c.counts()) a.closed = guard.closed();
         if (a != null) a.save(store);
         // Work under way keeps its session: the user's model is named in it. Without any, Claude starts a new one.
         boolean stays = a != null && a.seq != seq && a.turns > 0 || c.own();
@@ -181,10 +189,6 @@ final class RouterShadow {
         List<String> flags = new ArrayList<>();
         if (c.step() != null) {
             flags.addAll(Execution.flags(agent, c.step()));
-            List<String> closed = closed(agent);
-            flags.addAll(without(agent, closed));
-            // Not in silence: the user's own model would have it.
-            if (!closed.isEmpty()) label += " · fără " + String.join(", ", closed) + " (Virtual Lab e oprit în AIBRAIN pe modelele alese aici)";
         } else if (c.renew() == 0 && !left) {
             // A resumed session that last ran on something else stays on it unless told.
             List<String> back = was && stays ? Execution.flags(agent, Agents.configured(agent)) : ownModelBack(store, thread, agent);
@@ -193,12 +197,39 @@ final class RouterShadow {
                 if (label != null && !c.own()) label = label.replace("router: modelul tău", BACK);
             }
         }
+        // Not in silence: the user's own model would have it.
+        if (!guard.label().isEmpty()) label = (label == null ? "router: modelul tău" : label) + guard.label();
         if (c.hint() != null) label = (label == null ? "router: " : label + " · ") + c.hint();
         Router.Step on = step(agent, flags);
         String requested = c.asked() ? c.step().model() + " " + c.step().effort() : c.own() ? "configurația ta" : null;
         String selected = requested != null || !adaptive ? null : c.step() == null ? "modelul tău" : c.step().model() + " " + c.step().effort();
-        return new Routed((System.nanoTime() - began) / 1000, flags, label, escalated, c.renew(), adaptive, c.step() != null, a, c.counts(),
+        return new Routed((System.nanoTime() - began) / 1000, guard.on(flags), label, escalated, c.renew(), adaptive, c.step() != null, a, c.counts(),
             new Telemetry.Meant(a == null ? null : a.id, requested, selected, on == null ? "" : on.model() + " " + on.effort()), null);
+    }
+
+    private static Routed refused(String why, boolean adaptive, long began) {
+        return new Routed((System.nanoTime() - began) / 1000, List.of(), null, false, 0, adaptive, false, null, false, null, why);
+    }
+
+    /** What a turn does without, on every way it can start: its flags and the words for the user; {@code refused}: it is not known. */
+    private record Guard(boolean closed, List<String> flags, String label, String refused) {
+        List<String> on(List<String> model) {
+            List<String> all = new ArrayList<>(model);
+            all.addAll(flags);
+            return all;
+        }
+    }
+
+    private static Guard guard(String agent, boolean closed) {
+        if (!closed) return new Guard(false, List.of(), "", null);
+        try {
+            List<String> servers = closed(agent);
+            return new Guard(true, without(agent, servers), servers.isEmpty() ? "" : " · fără " + String.join(", ", servers)
+                + " (Virtual Lab e oprit în AIBRAIN pe modelele alese aici)", null);
+        } catch (Exception e) {
+            return new Guard(true, List.of(), "", "Mesajul nu a pornit: lista serverelor MCP din configurația " + (agent.equals("claude") ? "Claude" : "Codex")
+                + " nu poate fi citită (" + e.getMessage() + "), deci nu pot opri Virtual Lab pentru acest tur.");
+        }
     }
 
     /** Whether the message orders something this agent must answer to: a model meant for the other one is not. */
