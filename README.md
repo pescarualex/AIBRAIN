@@ -216,29 +216,50 @@ How it works:
   end of the last answer and the DevTrack titles they name. If that fails, your own model runs.
   - Ordinary work (low or medium risk) goes *down* to a cheaper model than the one you configured, when the
     project has tests: `/check`, else found from its files (Gradle, Maven, Cargo, npm, Python); they run after
-    each such turn that changed files. Audits of medium risk, unclear failures, design and risky work stay on
-    your model. Risk belongs to the lot, not to the session.
+    each such turn that changed files. Audits of medium risk, unclear failures, design, risky work and large
+    assignments (three or more DevTrack items, or a long request in steps) stay on your model.
+  - What it decides belongs to the assignment, not to the message. Each agent of a thread has its own
+    (`chat_assignments`): the objective, how hard and risky it is, the model you asked for, what is left. "ok, continuă"
+    goes on with it and never makes it easier; a question about it changes nothing; another piece of work starts afresh.
+    When it cannot tell, it keeps the assignment. It survives a restart and a renewed session.
+  - Say the model or the effort in the message, in Romanian or English: "continuă cu Sol High", "use Opus with high
+    effort", "reasoning high" (the effort alone), "doar pentru mesajul ăsta", "pentru toată sesiunea", "revino la
+    selecția automată", "revino la modelul meu". It holds for the assignment unless you say otherwise, also with the router
+    off, and wins over routing and comparisons. A model named in a quote, a log, code or a comparison is not a request. What the
+    CLI does not have is refused with the reason; the message is not sent on another model.
+  - Work goes on by itself when an answer says it is unfinished: at most three times per assignment
+    (`/router continuari=N`, `off`) and 1.5m measured tokens (`/router buget=N`). Twice without progress moves it one step
+    up, never above your model; a model you asked for is kept and a stronger one only recommended. It stops at your Stop
+    or your next message, at a usage limit, when an approval is needed (it says which), after a command that cannot be undone,
+    and when how the turn ended is not known.
+  - `/router status` shows, per agent, the assignment and the model asked for, chosen, launched and seen in the session's
+    own file. A difference is written above the answer; no evidence reads UNVERIFIED.
   - A failed check, or a message such as "nu merge", moves the next turn one step up (at most two).
   - It never goes *above* your model by itself: it proposes it in the answer's heading, and "continuă cu
-    astra" uses it for that message.
+    astra" uses it for that assignment.
   - Sessions renew themselves, for both agents: every call reads the whole session again (74% of the cost of 9,847
     measured Codex calls). When a session is over 100k tokens and the message starts another piece of work, the
     work goes on in a new one, which starts from the thread's journal. A green line above the answer says so, and
     the journal opens under it. A question, a commit, a correction or work that stopped midway stays in its session
     (a turn stopped before it did anything does not count),
-    and so does everything while the journal is behind.
+    and so does everything while the journal is behind. Past 200k tokens corrections and risky work renew too, and past 300k
+    also with a journal that is behind; the new session is told how many answers are missing. It always gets the assignment:
+    objective, model, what is left, checks still to pass.
   - AIBRAIN keeps that journal itself; the agents write nothing. After each turn a small model of the same provider
     (Haiku or Luna) reads only what is new and adds lines: open, how you want the work done, decided, found out, done.
     Old lines are never rewritten, only closed; a rule or decision of yours is closed only when a new version replaces
     it, and a plan in steps keeps one line with the steps left ("rămâne etapa 4: …"). A new session also gets your own requests word for word, `git status`
     and the DevTrack status of open items as they are then, and can look up any message by number. On 26 questions
     about two real threads it answered 22, the note agents used to write 11; on 20 others 15 against 6 or 7.
-  - One ordinary lot in four stays on your model, so the cheaper one has something to be compared with.
+    A limit that an agent says stopped it, and that nothing measured confirms, is marked so.
+  - One new ordinary assignment in four stays on your model, so the cheaper one has something to be compared with. Never one under
+    way, one with a model you asked for, or a risky one.
   - A running Codex session changes model only for work, not for a question or a commit (the prompt cache
     would be rebuilt). A Claude session that started on your model keeps it; leaving the router's model
     starts a new one.
   - Routed turns keep your MCP servers and subagents (except a Virtual Lab server: disabled).
-  - `/kpi` compares the models on the same kind of work: tokens, minutes, checks, and whether your next
+  - `/kpi` shows what an assignment costs, and a completed one with all that was spent on unfinished ones, continuations,
+    escalations and model changes; and compares the models on the same kind of work: tokens, minutes, checks, and whether your next
     message was pleased ("super!") or not. `dual-cli --route "text"` shows the word rules offline.
 - The **Consum** panel (web and desktop) has a Router card under the usage cards: whether the router is on or off in
   the project, cost per turn, renewed sessions,
@@ -312,8 +333,9 @@ the turn as **Întrerupt**, with the steps made until then; the agent's CLI sess
 **Checks.** `/check ./gradlew :app:testDebugUnitTest` (in the message box, on desktop, phone or
 terminal) sets the project's check command; `/check` shows it, `/check off` removes it. After every
 turn that changed files it runs with `sh -c` in the thread's folder (one at a time per folder, at
-most `AIBRAIN_CHECK_TIMEOUT` seconds, 600 by default; Stop ends it). The thread shows it running,
-then a line: ✅ in one line, or ❌ with the exit code, the last 40 lines and a "Trimite eroarea lui
+most `AIBRAIN_CHECK_TIMEOUT` seconds, 600 by default; `/check timeout 45m` sets it for one project, at
+most 4h; Stop ends it). One that runs out of time is ⏱ inconclusive, never a pass, and stays to be done.
+The thread shows it running, then a line: ✅ in one line, or ❌ with the exit code, the last 40 lines and a "Trimite eroarea lui
 Claude/Codex" button that writes the message asking to fix it. The whole output is kept in
 `~/.aibrain/turns/<fir>/<seq>.check` (90 days, like the diffs); the agents get the line as history.
 `!cmd` runs a command now, the same way, and puts its output in the thread.
