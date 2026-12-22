@@ -157,6 +157,7 @@ class WaitingTest extends ChatEngineTestBase {
         "Gata.|Instalarea aplicației|acordul tău|Pun aplicația pe calculator", "Gata.|Ștergerea datelor vechi|acordul tău|Curăț înregistrările", "Gata.|Instalarea|acordul tău explicit|instalez",
         "I need your approval to run the tests in the machine.|Run the tests|Explicit approval|Run the tests", "Please approve the installation.|Install the application||Install the application",
         "Ready.||Explicit approval|continue", "Ready.|Tests and installation|Explicit approval|the rest of the work",
+        "Please approve the installation.|tests and installation||run the tests and deploy the package", "I need your approval to run the tests in the machine.|Run the tests, update the docs|Explicit approval|Run the tests",
     })
     void whatWaitsForAnApprovalIsNotFreeBecauseTheAgentSaysItCan(String said, String left, String needs, String can) {
         assertEquals(Move.STOP, after(said + partial("\"remaining\":\"" + (left == null ? "" : left) + "\",\"needs\":\"" + (needs == null ? "" : needs) + "\",\"can\":\"" + can + "\"")), can);
@@ -408,7 +409,7 @@ class WaitingTest extends ChatEngineTestBase {
     @ParameterizedTest
     @ValueSource(strings = {
         "The build finished successfully.", "Build-ul s-a terminat cu bine.", "The build is no longer running.", "The build isn't running anymore.", "Build-ul nu mai rulează.", "Nothing is still running.", "No job is in progress.", "Migrarea nu mai e în curs.",
-        "The implementation is done; independent verification is still outstanding.", "Implementarea e gata, aștept verificarea independentă.", "The independent review is still in progress.", "Waiting for the reviewer.", "CI has yet to be configured by you.",
+        "The implementation is done; independent verification is still outstanding.", "Implementarea e gata, aștept verificarea independentă.", "The independent review is still in progress.", "Waiting for the reviewer.", "The independent test run is still in progress.", "Testele independente rulează încă la Codex.", "CI has yet to be configured by you.",
         "The dev server is running on port 8080.", "Serverul rulează acum pe portul 8080.", "The server is still running.", "The page shows a spinner while the build is running.", "Butonul e blocat cât timp build-ul încă rulează.",
         "The build was still running at noon, then it finished.", "The build is still running. The build finished: 12 tests passed.", "Build-ul încă rulează. Build-ul s-a încheiat cu bine.", "It is still running. It has finished now.",
         "I added the label \u201eCI is still running\u201d.", "The message says \"the build is still running\".", "All tests are running successfully.", "Testele rulează pe Java 17.", "The cron job is running every hour.", "Nu am acum o rulare în curs.", "Workerul rulează acum, testele se pot relua.", "Gata.",

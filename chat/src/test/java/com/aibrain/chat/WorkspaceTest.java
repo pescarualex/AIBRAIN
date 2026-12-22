@@ -106,6 +106,12 @@ class WorkspaceTest extends ChatEngineTestBase {
         return Workspace.own(dir);
     }
 
+    private static void free(Path dir) throws Exception {
+        Workspace.Hold h = own(dir);
+        assertNotNull(h, dir + " e liber");
+        h.close();
+    }
+
     @Test
     void anotherProcessHoldsItUntilItEndsHoweverItEnds() throws Exception {
         Path dir = plain("a"), link = Files.createSymbolicLink(tmp.resolve("link"), dir), elsewhere = plain("b");
@@ -193,7 +199,7 @@ class WorkspaceTest extends ChatEngineTestBase {
             assertNull(own(link));
             assertNull(own(dir.resolve("../a")));
             assertEquals("busy", line(other("own", link)));
-            own(elsewhere).close();
+            free(elsewhere);
             Workspace.Hold user = Workspace.share(dir);
             assertNotNull(user, "ce cere utilizatorul nu așteaptă");
             user.close();
@@ -216,7 +222,7 @@ class WorkspaceTest extends ChatEngineTestBase {
         assertNull(own(dir));
         agent.destroyForcibly();
         waitFor(() -> !agent.isAlive(), 10, "sfârșitul agentului");
-        own(dir).close();
+        free(dir);
         // The other way round: the agent ends first, the process keeps the folder for as long as its turn lasts.
         Files.deleteIfExists(dir.resolve("inside"));
         p = working("own", dir);
@@ -226,7 +232,7 @@ class WorkspaceTest extends ChatEngineTestBase {
         assertNull(own(dir));
         p.getOutputStream().close();
         assertTrue(p.waitFor(10, TimeUnit.SECONDS));
-        own(dir).close();
+        free(dir);
     }
 
     @Test
@@ -260,7 +266,7 @@ class WorkspaceTest extends ChatEngineTestBase {
         for (String stale : new String[]{part[0] + "." + part[1] + ".1." + part[3], part[0] + "." + part[1] + "." + part[2] + ".0", part[0] + ".999999999." + part[2] + "." + part[3]}) {
             for (String f : workers()) Files.delete(all.resolve(f));
             Files.createFile(all.resolve(stale));
-            own(dir).close();
+            free(dir);
             assertEquals(List.of(), workers(), stale);
         }
         assertTrue(unrelated.isAlive(), "un proces străin nu e oprit");
@@ -324,6 +330,21 @@ class WorkspaceTest extends ChatEngineTestBase {
 
     @ParameterizedTest
     @ValueSource(strings = {"claude", "codex"})
+    void aTurnOfTheUserIsSeenBeforeItsAgentStartsToo(String agent) throws Exception {
+        ChatEngine e = unfinished("early-" + agent, agent);
+        Path dir = tmp.resolve("early-" + agent);
+        knob("MOCK_DELAY_ROUTER", "4");
+        Heard h = new Heard();
+        Thread t = sendLater(e, "@" + agent + " repară exportul", h);
+        waitFor(() -> !e.working().isEmpty(), 10, "mesajul preluat");
+        assertEquals("busy", line(other("own", dir)), "routerul citește mesajul, agentul nu a pornit");
+        assertEquals(0, calls(agent).size());
+        e.stop();
+        join(t);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"claude", "codex"})
     void aStopWhileItWaitsForTheFolderEndsIt(String agent) throws Exception {
         ChatEngine e = unfinished("s-" + agent, agent);
         Process p = other("own", tmp.resolve("s-" + agent));
@@ -365,7 +386,7 @@ class WorkspaceTest extends ChatEngineTestBase {
         waitFor(() -> !left.isAlive(), 10, "sfârșitul agentului");
         join(t);
         assertEquals(how.endsWith("stop") ? 1 : 2, calls(agent).size());
-        own(dir).close();
+        free(dir);
     }
 
     @Test
