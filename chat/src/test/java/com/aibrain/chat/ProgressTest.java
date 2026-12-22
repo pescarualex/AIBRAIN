@@ -135,7 +135,7 @@ class ProgressTest extends ChatEngineTestBase {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-        "Test A and B|Test B and A|1", "testele, exportul|Exportul și testele.|1", "unit tests for the export|testele unitare pentru export|1", "scrie exportul și testele|testele|0", "exportul|documentația|0",
+        "Test A and B|Test B and A|1", "testele, exportul|Exportul și testele.|1", "unit tests for the export|testele unitare pentru export|1", "scrie exportul și testele|testele|0", "exportul|documentația|0", "exportul, testele, documentația|testele, documentația|0",
     })
     void withoutStepsFromTheCliOnlyLessOrSomethingElseLeftCounts(String was, String now, int expected) {
         Assignment a = new Assignment();
@@ -152,12 +152,22 @@ class ProgressTest extends ChatEngineTestBase {
     }
 
     @Test
+    void aCallToAToolCountsForAPassingCheckToo() {
+        Assignment a = new Assignment();
+        Assignment.Evidence call = new Assignment.Evidence(Set.of("tool:ci · status"), null);
+        stalled(a, "1", "x", 0, call);
+        a.ended(new TurnOutcome(TurnOutcome.Ending.FINAL_ANSWER, TurnOutcome.State.PARTIAL, "x", null, TurnOutcome.Checks.PASS, false, false), "2", 0, 1L, call);
+        assertEquals(0, a.stalled);
+    }
+
+    @Test
     void aDiffIsKnownByWhatItChanges() {
         String head = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n";
         assertEquals("", Assignment.change((head + "-int x=1;\n+int  x = 1;\n").getBytes(StandardCharsets.UTF_8)));
         assertEquals("", Assignment.change((head + "-a\n-b\n+a b\n").getBytes(StandardCharsets.UTF_8)));
         String one = Assignment.change((head + "-x\n+y\n").getBytes(StandardCharsets.UTF_8));
         assertFalse(one.isEmpty());
+        assertEquals(one, Assignment.change((head.replace("--- a/a", "index 1111111..2222222 100644\n--- a/a") + "-x\n+y\n").getBytes(StandardCharsets.UTF_8)));
         assertEquals(one, Assignment.change((head.replace("@@ -1 +1 @@", "@@ -9 +9 @@") + "-x\n+ y\n").getBytes(StandardCharsets.UTF_8)));
         assertNotEquals(one, Assignment.change((head + "-y\n+x\n").getBytes(StandardCharsets.UTF_8)));
         assertNotEquals(one, Assignment.change((head.replace("b/a", "b/c") + "-x\n+y\n").getBytes(StandardCharsets.UTF_8)));

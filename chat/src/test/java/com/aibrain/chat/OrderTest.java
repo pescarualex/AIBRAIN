@@ -56,7 +56,7 @@ class OrderTest extends ChatEngineTestBase {
         "claude|Use Sonnet or Opus", "codex|Use Terra or Astra", "claude|Folosește Sonnet sau Opus.", "codex|Folosește Terra ori Astra.", "claude|Use either Sonnet or Opus for this.",
         "codex|Folosește fie Terra, fie Astra.", "claude|Use Sonnet high or Opus medium.", "claude|Use Sonnet/Opus.", "codex|Continue with Terra / Astra", "claude|Choose between Sonnet and Opus.",
         "claude|Fix the export with Sonnet or Opus.", "claude|Repară exportul cu Sonnet sau cu Opus.", "claude|Use Sonnet, or Opus if it fails.", "codex|Use Terra, or maybe Astra.", "claude|Use Sonnet or Terra.",
-        "claude|Use Opus or claude-sonnet-5-6.", "claude|Continuă cu Sonnet, sau poate Opus.", "claude|Use Haiku, Sonnet or Opus.",
+        "claude|Use Opus or claude-sonnet-5-6.", "claude|Continuă cu Sonnet, sau poate Opus.", "claude|Use Haiku, Sonnet or Opus.", "claude|Use Sonnet or Opus, not Haiku.", "claude|Don't use Haiku or Sonnet, use Opus or Fable.",
     })
     void betweenTwoNothingIsChosenAndTheUserIsTold(String agent, String text) {
         ModelRequest r = ModelRequest.parse(text, agent);
@@ -79,7 +79,7 @@ class OrderTest extends ChatEngineTestBase {
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
         "claude|Should I use Sonnet or Opus?", "claude|Don't use Sonnet or Haiku.", "claude|Nu folosi Sonnet sau Haiku.", "codex|\"Use Terra or Astra\" is what the docs say.", "claude|The docs say: use Sonnet or Opus.",
-        "claude|Am comparat Sonnet sau Opus în raport.", "codex|Terra or Astra would both do.", "claude|`Use Sonnet or Opus`",
+        "claude|Am comparat Sonnet sau Opus în raport.", "codex|Terra or Astra would both do.", "claude|`Use Sonnet or Opus`", "claude|Opus high or medium would both do.",
     })
     void talkOfTwoModelsIsNoOrder(String agent, String text) {
         ModelRequest r = ModelRequest.parse(text, agent);
@@ -90,7 +90,7 @@ class OrderTest extends ChatEngineTestBase {
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
         "claude|Use Opus, not Sonnet or Haiku.|opus", "claude|Use Opus instead of Sonnet or Haiku.|opus", "claude|Use Opus. The parser or the export may be wrong.|opus", "codex|Use Astra and fix A or B.|gpt-6.2-astra",
-        "claude|Use Sonnet or the fix will be too slow.|sonnet", "claude|Use Opus high for the parser or the export.|opus",
+        "claude|Use Sonnet or the fix will be too slow.|sonnet", "claude|Use Opus high for the parser or the export.|opus", "claude|Repară exportul cu Opus, Sonnet e prea slab.|opus",
     })
     void oneNamedClearlyStaysChosen(String agent, String text, String model) {
         ModelRequest r = ModelRequest.parse(text, agent);
@@ -139,7 +139,7 @@ class OrderTest extends ChatEngineTestBase {
         "Use my model for users in the export.", "Folosește modelul meu de date în export.", "Use the default model for the Order class.", "Add a default model to the settings page.", "Why do you use my default model?",
         "Don't use my default model.", "Nu folosi modelul meu.", "Use the configured model class in Parser.", "The docs say: use the default model.", "\"Use my configured model\" is the button's text.",
         "Restore the default configuration file.", "Use the default settings page as an example.", "Folosește configurația implicită a serverului.", "Reset the default settings in the app.", "Use my settings class.",
-        "Use the default configuration for nginx.", "Setează modelul implicit în meniu.", "Use the default configuration.", "Reset the default settings.",
+        "Use the default configuration for nginx.", "Setează modelul implicit în meniu.", "Use the default configuration.", "Reset the default settings.", "Setează modelul meu în meniu.", "The export was slower when users use my model.",
     })
     void theProjectsOwnModelsAreNot(String text) {
         ModelRequest r = ModelRequest.parse(text, "claude");

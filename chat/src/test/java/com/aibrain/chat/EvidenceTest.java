@@ -248,4 +248,53 @@ class EvidenceTest extends ChatEngineTestBase {
         Files.writeString(file("codex"), record("codex", asked("codex"), "high") + record("codex", asked("codex"), null));
         assertNull(Agents.codexTokens(id).effort());
     }
+
+    // ---- the session's file by itself: whose record is whose (found by mutation) ----
+
+    private static java.nio.file.Path file(String agent, String session, String... lines) throws Exception {
+        java.nio.file.Path home = java.nio.file.Path.of(System.getenv("HOME")), dir = home.resolve(agent.equals("claude") ? ".claude/projects/proba" : ".codex/sessions/2026/12/22");
+        java.nio.file.Files.createDirectories(dir);
+        return java.nio.file.Files.writeString(dir.resolve((agent.equals("claude") ? "" : "rollout-") + session + ".jsonl"), String.join("\n", lines) + "\n");
+    }
+
+    private static String ran(String agent, String session, long from) {
+        StringBuilder b = new StringBuilder();
+        for (Execution.Seen s : Execution.ran(agent, session, from, 7)) b.append(s.model()).append(' ').append(s.effort()).append(';');
+        return b.toString();
+    }
+
+    private static String asked(int seq) {
+        return "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"New message #" + seq + " from user to claude\"}]}}";
+    }
+
+    private static String answer(String model, String effort) {
+        return "{\"type\":\"assistant\",\"effort\":\"" + effort + "\",\"message\":{\"model\":\"" + model + "\"}}";
+    }
+
+    @Test
+    void ofClaudesRecordsOnlyThoseAfterItsOwnPromptCount() throws Exception {
+        String result = "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"text\":\"New message #7 from \"}]}}";
+        String side = "{\"type\":\"assistant\",\"isSidechain\":true,\"effort\":\"low\",\"message\":{\"model\":\"claude-haiku-5-5\"}}";
+        file("claude", "s-own", asked(6), answer("claude-sonnet-5-6", "low"), asked(7), answer("claude-opus-5-6", "high"), side, answer("<synthetic>", "x"), result,
+            answer("claude-opus-5-6", "high"), answer("claude-sonnet-5-6", "high"), answer("claude-opus-5-6", "high"), "{\"type\":\"assistant\",\"mess");
+        assertEquals("claude-opus-5-6 high;claude-sonnet-5-6 high;claude-opus-5-6 high;", ran("claude", "s-own", 0));
+        file("claude", "s-late", answer("claude-sonnet-5-6", "low"), result, answer("claude-sonnet-5-6", "low"));
+        assertEquals("", ran("claude", "s-late", 0), "rezultatul unei unelte nu e mesajul turei");
+        file("claude", "s-other", asked(7), answer("claude-opus-5-6", "high"), "{\"type\":\"user\",\"message\":{\"content\":\"o notă\"}}", answer("claude-opus-5-6", "low"));
+        assertEquals("claude-opus-5-6 high;claude-opus-5-6 low;", ran("claude", "s-other", 0), "ce urmează în aceeași tură rămâne al ei");
+        assertEquals("", ran("claude", "s-other", 1_000_000), "un fișier mai scurt decât era nu dovedește nimic");
+        assertEquals("", ran("claude", "../s-other", 0));
+        assertEquals("", ran("claude", "nu-e", 0));
+        assertEquals("", ran("claude", null, 0));
+    }
+
+    @Test
+    void ofCodexsRecordsOnlyItsOwnTasksCount() throws Exception {
+        String start = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}", prompt = "{\"type\":\"response_item\",\"payload\":{\"role\":\"user\",\"text\":\"New message #%d from user\"}}";
+        String on = "{\"type\":\"turn_context\",\"payload\":{\"model\":\"%s\",\"effort\":\"%s\"}}";
+        file("codex", "c-own", start, on.formatted("gpt-6.1-terra", "low"), prompt.formatted(6), start, on.formatted("gpt-6.2-sol", "high"), prompt.formatted(7), on.formatted("gpt-6.2-sol", "high"), on.formatted("gpt-6.2-sol", "medium"));
+        assertEquals("gpt-6.2-sol high;gpt-6.2-sol medium;", ran("codex", "c-own", 0));
+        file("codex", "c-late", start, on.formatted("gpt-6.1-terra", "low"), prompt.formatted(6));
+        assertEquals("", ran("codex", "c-late", 0));
+    }
 }
