@@ -80,6 +80,8 @@ final class Assignment {
     boolean limitClaimed;
     /** The last answer left something running: what it did is not known yet. */
     boolean background;
+    /** What that is, as the agent named it. */
+    String running;
 
     int turns, continuations, stalled, escalations, unmeasured;
     /** New input, cache writes and output of its turns. */
@@ -272,6 +274,7 @@ final class Assignment {
         unclear = o.unclear();
         limitClaimed = o.limitClaimed();
         background = o.background();
+        running = o.running();
         status = switch (o.state()) {
             case COMPLETED -> COMPLETED;
             case CANCELLED -> CANCELLED;
@@ -296,7 +299,7 @@ final class Assignment {
             + (needs == null ? "" : "; needs: " + needs) + "\n"
             + (checks == TurnOutcome.Checks.NONE ? "" : "Checks: " + checks + (checks == TurnOutcome.Checks.PASS ? "" : " (still required)") + "\n")
             + (limitClaimed ? "The last answer named an execution limit; AIBRAIN saw the turn end normally, so take it as unverified, not as a blocker.\n" : "")
-            + (background ? "The last answer left a command running: look at how it ended before you start it again.\n" : "")
+            + (background ? "The last answer left a command running: look at how it ended before you start it again.\n" + (running == null ? "" : "It left running: " + running + "\n") : "")
             + (preferred() ? "The user chose the model for this work: " + (own ? "their own configuration" : model + " " + effort) + ".\n" : "")
             + "Before you repeat a push, a deploy, an installation or another operation outside the project, check whether it has already happened.\n</assignment>\n";
     }

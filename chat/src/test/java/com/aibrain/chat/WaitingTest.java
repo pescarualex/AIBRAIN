@@ -208,4 +208,80 @@ class WaitingTest extends ChatEngineTestBase {
         assertEquals(2, calls(agent).size());
         assertTrue(last(e).text().contains("declarat"), last(e).text());
     }
+
+    // ---- BUG-1433: something it started still runs ----
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "\"remaining\":\"Wait, command is still running\"", "\"remaining\":\"Wait for CI result\",\"checks\":\"pending\"", "\"remaining\":\"wait for the build to finish\"",
+        "\"remaining\":\"aștept rezultatul suitei\"", "\"remaining\":\"așteptarea pipeline-ului\"", "\"remaining\":\"suita încă rulează\"", "\"remaining\":\"CI in progress\"",
+        "\"remaining\":\"build-ul e în curs\"", "\"remaining\":\"the test suite has not finished yet\"", "\"remaining\":\"nu știu dacă migrarea s-a terminat\"",
+        "\"remaining\":\"\",\"checks\":\"pending\"", "\"remaining\":\"CI\",\"checks\":\"pending\"", "\"remaining\":\"rezultatul testelor\",\"checks\":\"pending\"",
+        "\"remaining\":\"exportul\",\"running\":\"mvn verify\"", "\"remaining\":\"exportul\",\"needs\":\"\",\"running\":\"CI run 12\",\"checks\":\"none\"",
+    })
+    void whatStillRunsIsWaitedForWhereverItIsSaid(String fields) {
+        String answer = "Am pornit." + partial(fields);
+        assertTrue(said(answer).background(), fields);
+        assertEquals(Move.STOP, after(answer), fields);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "Waiting for the CI result.|exportul", "Aștept rezultatul CI.|exportul", "The pipeline is in progress.|exportul", "I don't know whether the deploy finished.|exportul", "Nu știu dacă scriptul s-a încheiat.|exportul",
+    })
+    void alsoWhenOnlyItsWordsSayIt(String said, String left) {
+        assertEquals(Move.STOP, after(said + partial("\"remaining\":\"" + left + "\"")), said);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "The suite finished, two tests failed.|repară cele două teste", "Suita a rulat și a picat.|exportul", "Nothing is still running.|exportul", "Nu mai rulează nimic.|exportul", "The tests are no longer running.|exportul",
+        "Am scris coada de așteptare.|testele pentru așteptare", "Am terminat parserul.|rulează testele", "The command failed.|run the tests", "Build passed.|write the wait queue tests",
+    })
+    void whatHasEndedOrIsOnlyNamedIsNotWaitedFor(String said, String left) {
+        assertEquals(Move.GO_ON, after(said + partial("\"remaining\":\"" + left + "\"")), said + " / " + left);
+    }
+
+    @Test
+    void aCheckNotRunYetIsWorkLeftNotSomethingRunning() {
+        assertEquals(Move.GO_ON, after("Am făcut parserul." + partial("\"remaining\":\"exportul, apoi testele\",\"checks\":\"pending\"")));
+    }
+
+    @Test
+    void doneWithSomethingStillRunningIsNotDone() {
+        TurnOutcome o = said("Gata.\nAIBRAIN-STATUS: {\"status\":\"COMPLETED\",\"running\":\"deploy 7\"}");
+        assertEquals(State.PARTIAL, o.state());
+        o = said("Trimis.\nAIBRAIN-STATUS: {\"status\":\"COMPLETED\",\"checks\":\"pending\"}");
+        assertEquals(State.COMPLETED, o.state());
+        assertEquals(TurnOutcome.Checks.PENDING, o.checks(), "terminat de el, dar neverificat");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"claude", "codex"})
+    void nothingIsStartedAgainWhileItRunsAndTheNextTurnKnowsWhat(String agent) throws Exception {
+        ChatEngine e = adaptive("running-" + agent);
+        say(agent, "Am pornit suita." + partial("\"remaining\":\"exportul\",\"running\":\"mvn verify (pid 77)\""), "ok");
+        send(e, "@" + agent + " repară exportul");
+        assertEquals(1, calls(agent).size());
+        assertTrue(last(e).text().contains("mvn verify (pid 77)"), last(e).text());
+        Assignment a = work(e, agent);
+        assertTrue(a.open() && a.background && a.handover().contains("left running: mvn verify (pid 77)"), a.handover());
+        e.command("/router status");
+        assertEquals(1, calls(agent).size(), "nici mai târziu nu pornește singur");
+        send(e, "@" + agent + " continuă");
+        assertEquals(2, calls(agent).size());
+        assertFalse(work(e, agent).background, "răspunsul nou nu mai lasă nimic pornit");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"claude", "codex"})
+    void aStopEndsWorkThatWaits(String agent) throws Exception {
+        ChatEngine e = adaptive("stopwait-" + agent);
+        say(agent, "Am pornit CI." + partial("\"remaining\":\"Wait for CI result\",\"checks\":\"pending\""));
+        send(e, "@" + agent + " repară exportul");
+        e.stop();
+        assertEquals(1, calls(agent).size());
+        assertTrue(e.working().isEmpty());
+        assertEquals(TurnOutcome.Checks.PENDING, work(e, agent).checks);
+    }
 }

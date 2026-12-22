@@ -14,13 +14,14 @@ import java.util.regex.Pattern;
  * against its own words, the turn's ending and the project's check. Without evidence it is UNKNOWN, never a guess.
  * {@code can}: what the agent says it can do now without what it {@code needs}; {@code asks}: its words name an approval
  * that is missing, whatever it declared; {@code unclear}: what it declared contradicts itself, is broken or is not where
- * a declaration stands, so nothing starts on it.
+ * a declaration stands, so nothing starts on it; {@code running}: what it says it left running; {@code background}: that, or
+ * only words about it.
  */
 record TurnOutcome(Ending ending, State state, String remaining, String needs, Checks checks, boolean limitClaimed, boolean background,
-                   String can, boolean asks, boolean unclear) {
+                   String can, boolean asks, boolean unclear, String running) {
 
     TurnOutcome(Ending ending, State state, String remaining, String needs, Checks checks, boolean limitClaimed, boolean background) {
-        this(ending, state, remaining, needs, checks, limitClaimed, background, null, false, false);
+        this(ending, state, remaining, needs, checks, limitClaimed, background, null, false, false, null);
     }
 
     enum Ending { FINAL_ANSWER, EMPTY, CANCELLED, TIMEOUT, PROVIDER_LIMIT, NETWORK, ERROR }
@@ -40,7 +41,8 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         without code), PARTIAL (work is left that you can do yourself), BLOCKED (something outside stops you), AWAITING_APPROVAL \
         (a permission, grant or decision of the user is missing). remaining: what is left, short. needs: the smallest thing the \
         user must do; what needs a permission is never yours to do, whatever else is left. can: only when something is needed and part \
-        of the rest does not depend on it: that part, with status PARTIAL. checks: pass, fail, pending or none, as they really ran. Do not stop with PARTIAL \
+        of the rest does not depend on it: that part, with status PARTIAL. running: a command, build, CI run or deploy you started that has not ended, \
+        by name; leave it out when nothing runs. checks: pass, fail, pending or none, as they really ran. Do not stop with PARTIAL \
         while you can go on, and name a time or execution limit only if a tool reported it.
         """;
 
@@ -130,6 +132,8 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
 
     // ---- the work's side ----
 
+    /** What can go on after a turn has ended. */
+    private static final String OPERATION = "(?:ci|builds?|build-ul\\w*|buildul\\w*|tests?|teste\\w*|suite|suita|suitei|pipelines?|pipeline-ul\\w*|checks?|verificar\\w*|workflows?|jobs?|job-ul\\w*|commands?|comand\\w*|proces\\w*|runs?|rular\\w*|deploy\\w*|migra\\w*|compil\\w*|results?|rezultat\\w*|upload\\w*|download\\w*|script\\w*)\\b";
     /** Said by the agent of the work it was given; plain text, without diacritics. */
     private static final Pattern INCOMPLETE = Pattern.compile("\\b(?:(?:(?:task|bug)-\\d+|implementar\\w*|remedier\\w*|investigati\\w*|corecti\\w*|analiz\\w*|lucrar\\w*|sarcin\\w*|task\\w*|migrar\\w*|livrar\\w*|work|implementation|task)\\b.{0,40}\\b(?:raman|ramane|ramas\\w*|este|e|sunt|is|are|remains?)\\s+(?:inca\\s+|still\\s+)?(?:incomplet\\w*|neterminat\\w*|nefinalizat\\w*|partial\\w*|incomplete|unfinished)"
         + "|bug-\\d+\\b.{0,30}\\bnu (?:este|e|sunt) (?:inca )?(?:remediat|rezolvat|corectat|reparat)\\w*"
@@ -145,7 +149,14 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         /** In what the agent {@code needs}: the user's word, not a thing (a key, a machine). */
         CONSENT = Pattern.compile("\\b(?:aprob|acord|permisi|grant|autoriz|confirm|deci[dzs]|approv|permission|authori[sz]|consent|elevat|sudo|alege|choos|choice)"),
         LIMIT = Pattern.compile("\\blimit\\w*\\s+(?:maxim\\w*\\s+)?(?:de|ale?|a)?\\s*(?:executi\\w*|sesiun\\w*|timp\\w*|context\\w*|turul\\w*|turei|tur\\b|token\\w*|unelt\\w*|rulare)|\\b(?:execution|session|context|time|turn|token|tool)(?:[- ]\\w+)? (?:limit|budget)\\b|\\b(?:am ramas|ramas) fara (?:timp|context|tokeni)|\\bran out of (?:time|context|tokens)"),
-        BACKGROUND = Pattern.compile("\\b(?:ruleaza|ruland|merge) (?:inca |acum )?in (?:fundal|background)|\\b(?:still|is|keeps) running(?: in the background)?\\b|\\binca (?:ruleaza|e in curs)\\b");
+        BACKGROUND = Pattern.compile("\\b(?:ruleaza|ruland|merge) (?:inca |acum )?in (?:fundal|background)|\\b(?:still|is|keeps) running(?: in the background)?\\b|\\binca (?:ruleaza|e in curs)\\b"
+            // Waiting for an operation, an operation under way, and one whose end is not known.
+            + "|\\b(?:wait(?:ing)? (?:for|on|until)|await\\w*)\\b.{0,30}\\b" + OPERATION + "|\\b(?:astept|asteptam|de asteptat|asteptarea|asteapta)\\b.{0,30}\\b" + OPERATION
+            + "|\\b" + OPERATION + ".{0,25}\\b(?:in progress|in curs|queued|under way|not (?:yet )?(?:finished|completed|ended)|nu s-au? (?:terminat|incheiat|finalizat) inca|inca nu s-au? (?:terminat|incheiat|finalizat))\\b"
+            + "|\\b(?:(?:do not|don't|not) (?:yet )?(?:know|sure|clear|known)|unknown|unclear|unsure|nu stiu|nu e clar|necunoscut) (?:whether|if|daca) .{0,40}\\b(?:finish\\w*|complet\\w*|ended|succeeded|terminat|incheiat|reusit|finalizat)\\b"),
+        NOT_RUNNING = Pattern.compile("\\b(?:nothing|none|no \\w+|no longer|not|nimic(?: nu)?(?: mai)?|nu mai) (?:is |are )?(?:still |inca )?(?:running|ruleaza)\\b"),
+        /** With checks pending: what is left is only their result. */
+        RESULT = Pattern.compile("^(?:the |a |doar |only )?(?:final )?(?:ci\\b|results?\\b|rezultat\\w*|verific\\w*|checks?\\b|pipeline\\w*|(?:ci|tests?|build|suite) (?:results?|run|checks?)\\b)[^,;.]*$");
 
     /** The agent says a limit stopped it. True only of what it says: nothing here confirms it. */
     static boolean claimsLimit(String text) {
@@ -172,8 +183,8 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         Said declared = said(text);
         JsonNode said = declared.json();
         String words = strip(text), plain = Router.plain(words).replaceAll("[*_`]", "");
-        boolean limit = LIMIT.matcher(plain).find(), background = BACKGROUND.matcher(plain).find();
-        String remaining = line(said, "remaining"), needs = line(said, "needs");
+        boolean limit = LIMIT.matcher(plain).find(), background = runs(plain);
+        String remaining = line(said, "remaining"), needs = line(said, "needs"), running = line(said, "running");
         State state = State.UNKNOWN;
         try {
             if (said != null) state = State.valueOf(said.path("status").asText().toUpperCase(java.util.Locale.ROOT));
@@ -184,10 +195,13 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         if (state == State.UNKNOWN && APPROVAL.matcher(plain).find() && open) state = State.AWAITING_APPROVAL;
         else if (state == State.UNKNOWN && open) state = State.PARTIAL;
         // "Gata", with work left by its own words, is not done.
-        if (state == State.COMPLETED && (remaining != null || open && said != null)) state = State.PARTIAL;
+        if (state == State.COMPLETED && (remaining != null || running != null || open && said != null)) state = State.PARTIAL;
         if (declared.unclear() && state == State.COMPLETED) state = State.UNKNOWN;
         if (state == State.CANCELLED || state == State.FAILED) state = State.UNKNOWN;   // not the agent's to say of a turn that ended well
         if (plan) state = State.AWAITING_APPROVAL;
+        boolean pending = said != null && said.path("checks").asText("").equalsIgnoreCase("pending");
+        background |= running != null || remaining != null && runs(Router.plain(remaining)) || needs != null && runs(Router.plain(needs))
+            || pending && state != State.COMPLETED && (remaining == null || RESULT.matcher(Router.plain(remaining)).find());
         Checks checks = checked ? Checks.PENDING : said == null ? Checks.NONE : switch (said.path("checks").asText("").toLowerCase(java.util.Locale.ROOT)) {
             case "pass" -> Checks.PASS;
             case "fail" -> Checks.FAIL;
@@ -200,7 +214,11 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         if (can != null && !independent(Router.plain(can), needs == null ? "" : Router.plain(needs))) can = null;
         // What it needs from the user decides, not that it says it could go on; only a part named apart may.
         if (state == State.PARTIAL && needs != null && can == null) state = CONSENT.matcher(Router.plain(needs)).find() ? State.AWAITING_APPROVAL : State.BLOCKED;
-        return new TurnOutcome(ending, state, remaining, needs, checks, limit, background, can, asks && can == null, declared.unclear());
+        return new TurnOutcome(ending, state, remaining, needs, checks, limit, background, can, asks && can == null, declared.unclear(), running);
+    }
+
+    private static boolean runs(String plain) {
+        return BACKGROUND.matcher(NOT_RUNNING.matcher(plain).replaceAll(" ")).find();
     }
 
     private static boolean asks(String plain) {
