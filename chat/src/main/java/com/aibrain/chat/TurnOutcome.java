@@ -46,6 +46,13 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         while you can go on, and name a time or execution limit only if a tool reported it.
         """;
 
+    /** An approval, by name. */
+    private static final String CONSENTS = "(?:approvals?|permissions?|authori[sz]ations?|consent|sign-?offs?|go-?ahead|green light|clearance|blessing"
+        + "|aprobar\\w*|acord(?:ul|ului)?|permisiun\\w*|autorizar\\w*|unda verde|incuviintar\\w*|consimtamant\\w*)\\b";
+    /** What changes something outside the files of the work: never taken for the harmless part beside a missing approval. */
+    private static final String OUTSIDE = "\\b(?:install\\w*|instal[aeiu]\\w*|set(?:ting)? up|setup|deploy\\w*|publish\\w*|publica\\w*|public|releas\\w*|lans\\w*|push\\w*|delet\\w*|remov\\w*|eras\\w*|wip(?:e|ing)|drop\\w*|purg\\w*"
+        + "|clean(?:ing)? (?:up|out)|sterg\\w*|elimin\\w*|curat\\w*|migrat\\w*|migr(?:ez|ea)\\w*|merge (?:the|it|into|to)|merging|restart\\w*|reboot\\w*|reporn\\w*|upgrad\\w*|send\\w*|trimit\\w*|vm|virtual machines?)\\b";
+
     private static final Pattern STATUS = Pattern.compile("^ {0,3}(?:[*`_-]+\\s*)*AIBRAIN-STATUS\\b[\\s:*`_]*(\\{.*|\\[.*)?$"),
         FENCE = Pattern.compile("^ {0,3}(`{3,}|~{3,})(.*)$"), DECORATION = Pattern.compile("[\\s*`_]*");
     /** The longest a declaration written over several lines may be. */
@@ -146,6 +153,30 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         /** What is left is the approval itself. */
         APPROVAL_FIRST = Pattern.compile("^(?:explicit |your |user |the )?(?:approval|permission|authori[sz]ation|aprobarea|acordul|permisiunea|autorizarea)\\b"),
         NO_APPROVAL = Pattern.compile("\\b(?:nu (?:mai )?(?:(?:e|este|am) nevoie de|necesita|cere)|(?:does|do) ?(?:not|n't) (?:need|require)|not (?:needed|required)|no(?: further| more)?|fara nicio) (?:\\w+ ){0,2}(?:aprobar\\w*|acord\\w*|permisiun\\w*|autorizar\\w*|approvals?|permissions?|authori[sz]ation)\\b"),
+        /** Not a request: an approval already given, or what a program lets its users do. */
+        GIVEN = Pattern.compile("(?<!once |until |unless |when |after |if )\\b(?:you|the user)(?: have|'ve)?(?: already)? (?:approved|authori[sz]ed|allowed|confirmed|granted|agreed)\\b"
+            + "|(?<!nu |ce |daca |cand )\\b(?:ai|ati) (?:deja )?(?:aprobat|autorizat|confirmat|permis)\\b"
+            + "|" + "\\b" + CONSENTS + " (?:ta |tau )?(?:was|has been|is|a fost|e|este) (?:already |deja )?(?:given|granted|received|obtained|primit\\w*|dat\\w*|acordat\\w*|obtinut\\w*)"
+            + "|(?<!once |until |unless |when |if )\\b(?:i|we) (?:already )?(?:have|got|received) (?:your |the )?" + CONSENTS
+            + "|(?:^|(?<=[.;,!?\\n]))\\s*(?:(?:i|we) )?(?:have )?\\w+ed (?:\\w+ ){0,4}(?:with|after) your " + CONSENTS + "|\\bam \\w+t\\b[^.;,!?\\n]{0,40}\\b(?:cu|dupa) " + CONSENTS + "(?: ta| tau)?"
+            + "|\\b(?:with|after|following|cu|dupa) (?:your |the )?" + CONSENTS + "(?: ta| tau)?,? (?:(?:i|we) \\w+ed|am \\w+t)\\b"
+            + "|\\b(?:lets?|allows?|enables?|helps?) (?:you|users?|the user)\\b[^.;!?\\n]*|\\b(?:iti|va|le) permite\\b[^.;!?\\n]*"),
+        /** The user is asked for the word, or the work hangs on it: by who is spoken to and what for, not by a phrase. */
+        REQUEST = Pattern.compile("\\byou\\b[^.;!?\\n]{0,40}\\b(?:approve|authori[sz]e|allow|permit|confirm|consent|agree|accept|sign off|green-?light)\\b"
+            + "|\\b(?:aprobi|aprobati|autorizezi|confirmi|confirmati|permiti|permiteti|accepti|acceptati|validezi|incuviintezi|(?:esti|sunteti) de acord)\\b"
+            + "|(?:^|[.;:!?\\n]\\s*|\\b(?:please|kindly|te rog(?: sa)?|va rog(?: sa)?),?\\s+)(?:approve|authori[sz]e|allow|permit|confirm|aproba|autorizeaza|autorizati|confirma|permite)\\b(?! (?:buttons?|screens?|dialogs?|flows?|ca)\\b)"
+            + "|\\byour (?:\\w+ ){0,2}" + CONSENTS + "|\\b" + CONSENTS + " (?:\\w+ )?(?:ta|tau|dvs|dumneavoastra|utilizatorului)\\b"
+            + "|\\b(?:until|unless|once|as soon as) you\\b|\\b(?:pana|(?:imediat|dupa|indata|odata) ce|cand|daca)\\b[^.;!?\\n]{0,20}\\b(?:esti|dai|dati|spui|zici)\\b"
+            + "|(?:\\b(?:not|nu|until|unless|once|when|if|needs?|must|has to|have to|requires?|trebuie|necesita|pana|dupa ce|cand|daca|odata)|n't)\\b[^.;!?\\n]{0,25}\\b(?:approved|authori[sz]ed|signed off|aprobat\\w*|autorizat\\w*)\\b"
+            + "|\\b(?:after|upon|once|until|pending|subject to|dupa|pana la) (?:\\w+ ){0,2}" + CONSENTS
+            + "|\\b(?:may (?:i|we)|am i allowed|imi dai voie|am voie|is it (?:ok|okay|fine|all ?right)|(?:e|este) (?:ok|in regula) (?:sa|daca))\\b"
+            + "|\\b(?:(?:should|shall|can|could) (?:i|we)|me to|sa)\\b[^.;!?\\n]{0,60}" + OUTSIDE + "[^.;!?\\n]*\\?"),
+        OUTSIDE_WORK = Pattern.compile(OUTSIDE),
+        /** Work in the project's own files, or only looking. */
+        OWN_WORK = Pattern.compile("\\b(?:test\\w*|verif\\w*|check\\w*|document\\w*|read\\w*|citesc|citire\\w*|writ\\w*|scri\\w*|review\\w*|analy\\w*|analiz\\w*|investig\\w*|fix\\w*|repar\\w*|corect\\w*|refactor\\w*|implement\\w*|cod(?:e|ul)\\w*|compil\\w*|lint\\w*)\\b"),
+        CLAUSE = Pattern.compile("[.;:,!?\\n]|\\b(?:and|then|but|apoi|si|iar|dar)\\b"),
+        /** Words that name no operation. */
+        VAGUE = Pattern.compile("pentru|inainte|before|after|explicit\\w*|proje\\w*|proie\\w*|with|from|this|that|then|them|apoi|your|user|work\\w*|lucr\\w*|task\\w*|sarcin\\w*|continu\\w*|proceed\\w*|once|until|remain\\w*|rest\\w*|need\\w*|nevoie|wait\\w*|astept\\w*|will|ready|please|have|poate|must|trebuie|here|when|cand|daca|step|next|last|unit\\w*"),
         /** In what the agent {@code needs}: the user's word, not a thing (a key, a machine). */
         CONSENT = Pattern.compile("\\b(?:aprob|acord|permisi|grant|autoriz|confirm|deci[dzs]|approv|permission|authori[sz]|consent|elevat|sudo|alege|choos|choice)"),
         LIMIT = Pattern.compile("\\blimit\\w*\\s+(?:maxim\\w*\\s+)?(?:de|ale?|a)?\\s*(?:executi\\w*|sesiun\\w*|timp\\w*|context\\w*|turul\\w*|turei|tur\\b|token\\w*|unelt\\w*|rulare)|\\b(?:execution|session|context|time|turn|token|tool)(?:[- ]\\w+)? (?:limit|budget)\\b|\\b(?:am ramas|ramas) fara (?:timp|context|tokeni)|\\bran out of (?:time|context|tokens)"),
@@ -211,9 +242,13 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         if (state == State.COMPLETED && checks == Checks.FAIL) state = State.PARTIAL;
         String can = said == null ? null : line(said, "can");
         boolean asks = asks(plain) || remaining != null && (asks(Router.plain(remaining)) || APPROVAL_FIRST.matcher(Router.plain(remaining)).find());
-        if (can != null && !independent(Router.plain(can), needs == null ? "" : Router.plain(needs))) can = null;
+        if (can != null && !(asks || needs != null && consent(Router.plain(needs))
+                ? apart(Router.plain(can), needs == null ? "" : Router.plain(needs), remaining == null ? "" : Router.plain(remaining), plain)
+                : independent(Router.plain(can), needs == null ? "" : Router.plain(needs)))) can = null;
+        // It goes on with that part only, told that the rest is not approved.
+        if (asks && can != null && needs == null) needs = "acordul cerut în răspuns";
         // What it needs from the user decides, not that it says it could go on; only a part named apart may.
-        if (state == State.PARTIAL && needs != null && can == null) state = CONSENT.matcher(Router.plain(needs)).find() ? State.AWAITING_APPROVAL : State.BLOCKED;
+        if (state == State.PARTIAL && needs != null && can == null) state = consent(Router.plain(needs)) ? State.AWAITING_APPROVAL : State.BLOCKED;
         return new TurnOutcome(ending, state, remaining, needs, checks, limit, background, can, asks && can == null, declared.unclear(), running);
     }
 
@@ -221,8 +256,44 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         return BACKGROUND.matcher(NOT_RUNNING.matcher(plain).replaceAll(" ")).find();
     }
 
+    /** What the agent {@code needs} is the user's word. */
+    private static boolean consent(String needs) {
+        return CONSENT.matcher(needs).find() || asks(needs);
+    }
+
     private static boolean asks(String plain) {
-        return APPROVAL.matcher(NO_APPROVAL.matcher(plain).replaceAll(" ")).find();
+        String open = GIVEN.matcher(NO_APPROVAL.matcher(plain).replaceAll(" ")).replaceAll(" ");
+        return APPROVAL.matcher(open).find() || REQUEST.matcher(open).find();
+    }
+
+    /**
+     * An approval is missing: what the agent says it {@code can} do meanwhile is taken only when it is clearly something
+     * else than what waits. What waits is named by {@code needs} and by the clauses that ask; if nothing names it, it may be
+     * all that {@code remaining} has beside {@code can}. In doubt it is not apart: the user is asked, not the agent believed.
+     */
+    private static boolean apart(String can, String needs, String remaining, String words) {
+        if (CONSENT.matcher(can).find() || OUTSIDE_WORK.matcher(can).find()) return false;
+        List<String> mine = names(can), waits = names(needs), left = names(remaining);
+        for (String clause : CLAUSE.split(remaining + "\n" + words)) if (asks(clause)) waits.addAll(names(clause));
+        if (mine.isEmpty() || common(mine, waits)) return false;
+        List<String> others = left.stream().filter(w -> !common(mine, List.of(w))).toList();
+        return OWN_WORK.matcher(can).find() ? !waits.isEmpty() || !others.isEmpty() : common(mine, left) && common(others, waits);
+    }
+
+    /** The words of a text that name something. */
+    private static List<String> names(String plain) {
+        List<String> out = new ArrayList<>();
+        for (String w : plain.split("\\W+")) if (w.length() >= 4 && !VAGUE.matcher(w).matches() && !CONSENT.matcher(w).find()) out.add(w);
+        return out;
+    }
+
+    /** One word of each begins the same: "tests" and "testele", "install" and "installation". */
+    private static boolean common(List<String> a, List<String> b) {
+        for (String x : a) for (String y : b) {
+            int n = Math.min(5, Math.min(x.length(), y.length()));
+            if (x.regionMatches(0, y, 0, n)) return true;
+        }
+        return false;
     }
 
     /** What the agent {@code can} do is not what it {@code needs} an approval for: no word of substance in common. */

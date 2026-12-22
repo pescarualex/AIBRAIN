@@ -123,6 +123,86 @@ class WaitingTest extends ChatEngineTestBase {
         assertFalse(last(e).text().contains("Continuare automată"));
     }
 
+    // An approval asked for directly, in words nobody listed, and "can" that repeats what waits for it (independent retest).
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "Please approve the installation before I proceed.", "Te rog să aprobi instalarea înainte să continui.",
+        "Could you authorise the rollout?", "I will install it once you give me the green light.", "The installation awaits your sign-off.",
+        "I'm holding off until you say it is fine to install.", "You need to allow this first.", "May I install it now?", "The change must be approved first.",
+        "This has not been authorized yet.", "Approve the installation and I will continue.", "I can go on after approval.", "Do you want me to install the application?",
+        "Confirmă instalarea și merg mai departe.", "Instalez imediat ce îmi dai undă verde.", "Pot să instalez aplicația?", "Aștept să confirmi instalarea.",
+        "Instalarea depinde de acordul tău.", "Instalarea trebuie aprobată întâi.", "Încă nu a fost autorizată.", "Ai putea să autorizezi pasul următor?", "Nu merg mai departe până nu ești de acord.",
+    })
+    void aRequestForAnApprovalStopsItHoweverItIsWorded(String said) {
+        for (String fields : new String[]{"\"remaining\":\"the last step\"", "\"remaining\":\"the last step\",\"needs\":\"\"", ""})
+            assertEquals(Move.STOP, after("Ready. " + said + partial(fields)), said + " / " + fields);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "You approved the installation, so I installed it.", "Ai aprobat instalarea și am făcut-o.", "I fixed the approval screen.", "The dialog now lets you confirm the order.",
+        "Ecranul îți permite să confirmi comanda.", "Installed with your approval.", "Am instalat cu acordul tău.", "The parser accepts both formats.", "Permisiunile fișierelor sunt păstrate.",
+        "Should I continue with the tests?", "Testele confirmă repararea.", "The approval was granted, the rest is routine.", "Aprobarea a fost primită.",
+    })
+    void wordsAboutApprovalsThatAskForNoneLetItGoOn(String said) {
+        assertEquals(Move.GO_ON, after(said + partial("\"remaining\":\"unit tests\"")), said);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "Waiting for approval to install the application.|Install the application|Explicit approval|Install the application",
+        "Ready.|Install the application|Explicit approval|Install the application", "Ready.|Install the application|Explicit approval|Set up the program",
+        "Ready.|Install the application|approval to install|Put the program in place", "Ready.|Deploy|your sign-off|Publish the new version",
+        "Gata.|Instalarea aplicației|acordul tău|Pun aplicația pe calculator", "Gata.|Ștergerea datelor vechi|acordul tău|Curăț înregistrările", "Gata.|Instalarea|acordul tău explicit|instalez",
+        "I need your approval to run the tests in the machine.|Run the tests|Explicit approval|Run the tests", "Please approve the installation.|Install the application||Install the application",
+        "Ready.||Explicit approval|continue", "Ready.|Tests and installation|Explicit approval|the rest of the work",
+    })
+    void whatWaitsForAnApprovalIsNotFreeBecauseTheAgentSaysItCan(String said, String left, String needs, String can) {
+        assertEquals(Move.STOP, after(said + partial("\"remaining\":\"" + (left == null ? "" : left) + "\",\"needs\":\"" + (needs == null ? "" : needs) + "\",\"can\":\"" + can + "\"")), can);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "Waiting for approval to install.|tests and installation|installation approval|run tests", "Please approve the installation.|unit tests, then the installation||run the unit tests",
+        "Te rog să aprobi instalarea.|testele, apoi instalarea|acordul tău explicit|testele unitare", "Ready.|the CSV export and the installation|approval to install|the CSV export",
+        "Gata.|documentația și instalarea|acordul pentru instalare|scriu documentația",
+    })
+    void anActivityOfItsOwnGoesOnBesideTheApproval(String said, String left, String needs, String can) {
+        String answer = said + partial("\"remaining\":\"" + left + "\",\"needs\":\"" + (needs == null ? "" : needs) + "\",\"can\":\"" + can + "\"");
+        assertEquals(Move.GO_ON, after(answer), answer);
+        assertTrue(TurnOutcome.of(true, answer, null, false, false).needs() != null, "continuarea știe că lipsește un acord");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"claude,en", "claude,ro", "claude,contradiction", "codex,en", "codex,ro", "codex,contradiction"})
+    void anApprovalAskedForDirectlyIsWaitedForByTheEngine(String agent, String how) throws Exception {
+        ChatEngine e = adaptive("asks-" + agent + how);
+        String answer = switch (how) {
+            case "en" -> "Please approve the installation before I proceed." + partial("\"remaining\":\"Install the application\"");
+            case "ro" -> "Te rog să aprobi instalarea înainte să continui." + partial("\"remaining\":\"Instalarea\"");
+            default -> "Waiting for approval to install the application." + partial("\"remaining\":\"Install the application\",\"needs\":\"Explicit approval\",\"can\":\"Install the application\"");
+        };
+        say(agent, answer, "Done.\nAIBRAIN-STATUS: {\"status\":\"COMPLETED\"}");
+        send(e, "@" + agent + " repară exportul și instalează");
+        assertEquals(1, calls(agent).size());
+        Assignment a = work(e, agent);
+        assertEquals(0, a.continuations + a.escalations);
+        assertTrue(a.open());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"claude", "codex"})
+    void besideAnApprovalAskedInWordsOnlyTheIndependentPartIsSent(String agent) throws Exception {
+        ChatEngine e = adaptive("asksand-" + agent);
+        say(agent, "Please approve the installation." + partial("\"remaining\":\"unit tests, then the installation\",\"can\":\"run the unit tests\""),
+            "Tests pass. Please approve the installation." + partial("\"remaining\":\"the installation\""));
+        send(e, "@" + agent + " repară exportul și instalează");
+        assertEquals(2, calls(agent).size());
+        String prompt = calls(agent).get(1).path("stdin").asText();
+        assertTrue(prompt.contains("Not approved: ") && prompt.contains("Do only this: run the unit tests"), prompt);
+    }
+
     // ---- BUG-1432: which declaration counts ----
 
     private static final String LINE = "AIBRAIN-STATUS: {\"status\":\"PARTIAL\",\"remaining\":\"exportul\"}", TICKS = "`".repeat(3);
