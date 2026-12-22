@@ -54,7 +54,7 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         + "|clean(?:ing)? (?:up|out)|sterg\\w*|elimin\\w*|curat\\w*|migrat\\w*|migr(?:ez|ea)\\w*|merge (?:the|it|into|to)|merging|restart\\w*|reboot\\w*|reporn\\w*|upgrad\\w*|send\\w*|trimit\\w*|vm|virtual machines?)\\b";
 
     private static final Pattern STATUS = Pattern.compile("^ {0,3}(?:[*`_-]+\\s*)*AIBRAIN-STATUS\\b[\\s:*`_]*(\\{.*|\\[.*)?$"),
-        FENCE = Pattern.compile("^ {0,3}(`{3,}|~{3,})(.*)$"), DECORATION = Pattern.compile("[\\s*`_]*");
+        FENCE = Pattern.compile("^ {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$"), DECORATION = Pattern.compile("[\\s*`_]*");
     /** The longest a declaration written over several lines may be. */
     private static final int LINES = 12;
     private static final ObjectMapper STRICT = new ObjectMapper().enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
@@ -63,7 +63,7 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
     /** One declaration in an answer: its lines {@code from} until {@code to}, and what it says (null: broken). */
     private record Found(int from, int to, JsonNode json) {}
 
-    /** The declarations of an answer; a line in a code block or in a quote is an example, not one. */
+    /** The declarations of an answer; a line in a code block, in a code span or in a quote is an example, not one. */
     private static List<Found> declarations(String[] lines) {
         List<Found> out = new ArrayList<>();
         String fence = null;
@@ -76,7 +76,7 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
                 continue;
             }
             Matcher m = STATUS.matcher(lines[i]);
-            if (fence != null || !m.matches()) continue;
+            if (fence != null || !m.matches() || inCode(lines, i)) continue;
             Found d = new Found(i, i + 1, null);
             StringBuilder b = new StringBuilder(m.group(1) == null ? "" : m.group(1));
             for (int j = i + 1; ; j++) {
@@ -95,6 +95,44 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
             i = d.to() - 1;
         }
         return out;
+    }
+
+    /** Of a paragraph: what ends it besides a blank line. */
+    private static final Pattern BLOCK = Pattern.compile("^ {0,3}(?:`{3,}[^`]*$|~{3,}|>|#{1,6}\\s).*");
+
+    /**
+     * The declaration on line {@code at} stands between backticks, as Markdown reads its paragraph: as many close a span as
+     * open it, on the same line or on a later one. A span that begins above and ends inside the declaration is a stray
+     * backtick, not an example of it.
+     */
+    private static boolean inCode(String[] lines, int at) {
+        int first = at, end = at + 1;
+        while (first > 0 && !lines[first - 1].isBlank() && !BLOCK.matcher(lines[first - 1]).matches()) first--;
+        while (end < lines.length && !lines[end].isBlank() && !BLOCK.matcher(lines[end]).matches()) end++;
+        String above = String.join("\n", List.of(lines).subList(first, at)), text = String.join("\n", List.of(lines).subList(first, end));
+        int line = first == at ? 0 : above.length() + 1, mark = text.indexOf("AIBRAIN-STATUS", line);
+        for (int i = 0; i < mark; i++) {
+            if (text.charAt(i) == '\\') i++;
+            else if (text.charAt(i) == '`') {
+                int from = i, n = ticks(text, i), close = i + n;
+                while (close < text.length() && ticks(text, close) != n) close += Math.max(1, ticks(text, close));
+                i += n - 1;
+                if (close >= text.length()) continue;      // never closed: plain backticks
+                if (close > mark) {
+                    int stop = text.indexOf('\n', mark);
+                    return from >= line || close > (stop < 0 ? text.length() : stop) || DECORATION.matcher(text.substring(close, stop < 0 ? text.length() : stop)).matches();
+                }
+                i = close + n - 1;
+            }
+        }
+        return false;
+    }
+
+    /** How many backticks stand together at {@code i}. */
+    private static int ticks(String text, int i) {
+        int n = i;
+        while (n < text.length() && text.charAt(n) == '`') n++;
+        return n - i;
     }
 
     /** The answer without its declarations; examples of one, and lines that only look like one, stay. */

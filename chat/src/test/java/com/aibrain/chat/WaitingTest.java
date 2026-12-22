@@ -229,6 +229,51 @@ class WaitingTest extends ChatEngineTestBase {
         assertEquals(Move.GO_ON, after(both + "\n" + LINE));
     }
 
+    // Between backticks it is code, so an example, also alone on its line (independent retest).
+
+    @Test
+    void anExampleInInlineCodeIsNotADeclarationAndStaysInTheAnswer() {
+        String done = "AIBRAIN-STATUS: {\"status\":\"COMPLETED\"}", ticked = "AIBRAIN-STATUS: {\"status\":\"PARTIAL\",\"remaining\":\"rulează `mvn test`\"}";
+        for (String example : new String[]{
+            "Documentation example only\n`" + LINE + "`", "Documentation example only\n\n`" + LINE + "`", "`" + LINE + "`", "Exemplu:\n``" + LINE + "``", "Exemplu:\n" + TICKS + LINE + TICKS, "Exemplu:\n`` " + ticked + " ``",
+            "Exemplu:\n**`" + LINE + "`**", "Exemplu:\n`" + LINE + "`.", "Exemplu:\n`" + LINE + "` e formatul.", "Exemple:\n`" + LINE + "`\n`" + done + "`", "Exemplu: `\n" + LINE + "\n`",
+            "Exemplu pe rânduri:\n`AIBRAIN-STATUS:\n{\"status\":\"PARTIAL\"}`", "Formatul e `" + LINE + "`, la sfârșit.",
+        }) {
+            assertEquals(State.UNKNOWN, said(example).state(), example);
+            assertFalse(said(example).unclear(), example);
+            assertEquals(example, TurnOutcome.strip(example));
+            assertEquals(Move.STOP, after(example), example);
+            // The real one after it counts, and only it is taken out.
+            assertEquals(Move.GO_ON, after(example + "\n\n" + LINE), example);
+            assertEquals(example, TurnOutcome.strip(example + "\n\n" + LINE));
+            assertEquals(State.COMPLETED, said(example + "\n" + done).state(), example);
+            assertEquals(example, TurnOutcome.strip(example + "\n" + done));
+        }
+        assertEquals(Move.STOP, after("The work is incomplete.\n" + LINE + "\n`" + LINE + "`"), "o declarație urmată de un exemplu nu încheie răspunsul");
+    }
+
+    @Test
+    void backticksThatDoNotEncloseItLeaveItADeclaration() {
+        String ticked = "AIBRAIN-STATUS: {\"status\":\"PARTIAL\",\"remaining\":\"rulează `mvn test`\"}";
+        for (String real : new String[]{"Am reparat `Export.java`.\n" + LINE, "Gata.\n" + ticked, "Un ` rătăcit.\n" + ticked, "Un ` rătăcit.\n" + LINE, "Un ` rătăcit.\n\n" + LINE + "\n`",
+            "Un \\` scris ca atare.\n" + LINE + "\n`", "Două `` și unul `.\n" + LINE, "- un ` în listă\n\n" + LINE}) {
+            assertEquals(State.PARTIAL, said(real).state(), real);
+            assertEquals(Move.GO_ON, after(real), real);
+            assertFalse(TurnOutcome.strip(real).contains("AIBRAIN-STATUS"), real);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"claude", "codex"})
+    void anInlineExampleStartsNothingAndIsShownWhole(String agent) throws Exception {
+        ChatEngine e = adaptive("inline-" + agent);
+        String answer = "Documentation example only\n`" + LINE + "`";
+        say(agent, answer, "Done.\nAIBRAIN-STATUS: {\"status\":\"COMPLETED\"}");
+        Heard h = send(e, "@" + agent + " explică formatul stării");
+        assertEquals(1, calls(agent).size());
+        assertEquals(answer, h.reply(agent).text());
+    }
+
     @Test
     void declarationsThatContradictEachOtherStartNothing() {
         String waits = "AIBRAIN-STATUS: {\"status\":\"AWAITING_APPROVAL\",\"remaining\":\"instalarea\"}", done = "AIBRAIN-STATUS: {\"status\":\"COMPLETED\"}";
@@ -254,7 +299,7 @@ class WaitingTest extends ChatEngineTestBase {
 
     @ParameterizedTest
     @ValueSource(strings = {
-        "%s", "**%s**", "`%s`", "- %s", "%s\n\n", "  %s", "AIBRAIN-STATUS:\n{\"status\":\"PARTIAL\",\"remaining\":\"exportul\"}",
+        "%s", "**%s**", "- %s", "%s\n\n", "  %s", "AIBRAIN-STATUS:\n{\"status\":\"PARTIAL\",\"remaining\":\"exportul\"}",
         "AIBRAIN-STATUS: {\n  \"status\": \"PARTIAL\",\n  \"remaining\": \"exportul\"\n}\n",
     })
     void whatWasADeclarationStillIs(String form) {
