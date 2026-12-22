@@ -105,14 +105,14 @@ final class Workspace {
         return Agents.home().resolve(".aibrain/workers");
     }
 
-    /** Which folder, which process, when it started, in which boot; then what tells a damaged one: of the folder, of it all. */
-    private static final Pattern RECORD = Pattern.compile("([0-9a-f]{1,16})\\.([1-9]\\d{0,9})\\.(\\d{1,19}\\.(?:[0-9a-f]{32}|0))\\.([0-9a-f]{8})([0-9a-f]{8})"), FOLDER = Pattern.compile("([0-9a-f]{1,16})\\..*\\.([0-9a-f]{8})[0-9a-f]{8}");
+    /** Which folder, which process, when it started, in which boot and, after it, what tells a damaged one: of the folder, of it all. */
+    private static final Pattern RECORD = Pattern.compile("([0-9a-f]{1,16})\\.([1-9]\\d{0,9})\\.(\\d{1,19}\\.(?:[0-9a-f]{32}|0))-([0-9a-f]{8})([0-9a-f]{8})"), FOLDER = Pattern.compile("([0-9a-f]{1,16})\\..*-([0-9a-f]{8})[0-9a-f]{8}");
     /** A record being written: its agent has no work yet, and gets none if this process ends here. */
     private static final String NEW = ".new-";
 
     static String record(long at, long pid, String born) {
         String folder = Long.toHexString(at), of = folder + "." + pid + "." + born;
-        return of + "." + check(folder) + check(of);
+        return of + "-" + check(folder) + check(of);
     }
 
     private static String check(String text) {

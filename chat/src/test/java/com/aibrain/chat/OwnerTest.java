@@ -169,6 +169,22 @@ class OwnerTest extends ChatEngineTestBase {
         return String.join(".", p);
     }
 
+    /** The boot and the check stand in one field: each damaged by itself, in the name, inside, in both. */
+    @Test
+    void theBootAndTheCheckAreToldApart() throws Exception {
+        Process p = agent(dir);
+        Path f = record(p);
+        String whole = Files.readString(f), boot = whole.split("\\.")[3].split("-")[0];
+        assertEquals(4, whole.split("\\.").length);
+        for (String bad : new String[]{whole.replace(boot, "0123456789abcdef0123456789abcdef"), whole.replace(boot, "0"), whole.replaceAll("-.*", ""), whole.replaceAll("-.*", "-0000000000000000"), whole + "0"}) {
+            for (String[] r : new String[][]{{bad, whole}, {whole, bad}, {bad, bad}}) {
+                clear();
+                Files.writeString(all.resolve(r[0]), r[1]);
+                assertEquals(r[0].equals(r[1]) ? "refused" : "busy", take(dir), r[0] + " / " + r[1]);
+            }
+        }
+    }
+
     @Test
     void theRecordIsWrittenTwiceWholeAndGoesWithItsAgent() throws Exception {
         Process p = agent(dir);

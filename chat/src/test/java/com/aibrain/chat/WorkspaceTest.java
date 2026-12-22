@@ -263,8 +263,9 @@ class WorkspaceTest extends ChatEngineTestBase {
         String[] part = name.split("\\.");
         assertEquals(String.valueOf(unrelated.pid()), part[1]);
         long folder = Long.parseUnsignedLong(part[0], 16), pid = unrelated.pid();
+        String boot = part[3].split("-")[0];
         // The same pid, started at another time, or before the machine was restarted.
-        for (String stale : new String[]{Workspace.record(folder, pid, "1." + part[3]), Workspace.record(folder, pid, part[2] + ".0"), Workspace.record(folder, 999999999, part[2] + "." + part[3])}) {
+        for (String stale : new String[]{Workspace.record(folder, pid, "1." + boot), Workspace.record(folder, pid, part[2] + ".0"), Workspace.record(folder, 999999999, part[2] + "." + boot)}) {
             for (String f : workers()) Files.delete(all.resolve(f));
             Files.writeString(all.resolve(stale), stale);
             free(dir);
