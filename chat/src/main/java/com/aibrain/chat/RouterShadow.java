@@ -107,37 +107,68 @@ final class RouterShadow {
                 throw s;
             } catch (Exception e) {
                 System.err.println("aibrain-chat: routerul nu a rulat: " + e.getMessage());
-                Routed r = fallback(store, thread, agent, began);
+                Routed r = fallback(store, project, thread, seq, agent, message, auto, recipients.size() > 1, began);
                 if (r != null) out.put(agent, r);
             }
         }
         return out;
     }
 
-    /** The router broke: what the user asked for still holds, and a session left on another model still goes back. */
-    private static Routed fallback(ChatStore store, long thread, String agent, long began) {
+    /**
+     * The router broke: what the user asks for now holds, else what they had asked for before, and a session left on another
+     * model still goes back. An order that cannot be carried out starts nothing.
+     */
+    private static Routed fallback(ChatStore store, String project, long thread, int seq, String agent, String message, boolean auto, boolean both, long began) {
+        ModelRequest order = auto ? NO_ORDER : ModelRequest.parse(message, agent);
+        if (order.problem() != null && !(both && order.foreign())) return refused(notStarted(order), false, began);
         Assignment a = null;
         List<String> flags = List.of();
         boolean known = true;
         try {
             a = Assignment.current(store, thread, agent);
+            if (a != null && !a.open()) a = null;
         } catch (Exception e) {
             known = false;     // its row cannot be read either
         }
-        boolean asked = a != null && a.open() && a.preference() != null;
+        String lost = known || order.any() ? "" : " · alegerea ta de dinainte nu poate fi citită";
+        Router.Step asked = a == null ? null : a.preference();
+        boolean own = false;
         try {
-            flags = asked ? Execution.flags(agent, a.preference()) : ownModelBack(store, thread, agent);
+            if (order.any()) {
+                Router.Step configured = Agents.configured(agent);
+                asked = order.from(agent, asked, a != null && a.own ? configured : running(store, thread, agent, store.state(thread, agent).sessionId(), configured), configured);
+                own = order.action() == ModelRequest.Action.CONFIGURED && asked == null;
+                flags = Execution.flags(agent, asked == null ? configured : asked);
+            } else flags = asked != null ? Execution.flags(agent, asked) : ownModelBack(store, thread, agent);
         } catch (Exception e) {
+            if (order.any()) return refused("Mesajul nu a pornit: ai cerut " + order.said() + ", dar " + e.getMessage() + ". Nu am pus alt model în loc.", false, began);
             known = false;
             System.err.println("aibrain-chat: modelul sesiunii nu e cunoscut: " + e.getMessage());
         }
         Router.Step on = step(agent, flags);
         // A broken router gives nothing back that the work did not have; what is not known counts as closed.
-        Guard guard = guard(agent, !known || asked || a != null && a.closed);
+        Guard guard = guard(agent, !known || asked != null || a != null && a.closed);
         if (guard.refused() != null) return refused(guard.refused(), false, began);
-        return new Routed((System.nanoTime() - began) / 1000, guard.on(flags), "router: nu a putut decide · " + (asked ? a.chosen() : "modelul tău") + guard.label(), false, 0, false, false,
-            a != null && a.open() ? a : null, false, new Telemetry.Meant(a == null ? null : a.id, asked ? a.preference().model() + " " + a.preference().effort() : null,
+        String said = asked == null && !own ? "modelul tău" : order.any() ? (own ? "modelul tău" : asked.model() + " " + asked.effort()) + ", cerut de tine pentru mesajul acesta" : a.chosen();
+        if (order.any() && order.scope() != ModelRequest.Scope.TURN) try {
+            // Kept with the work, as always; a row that cannot be read is replaced, not erased.
+            Assignment kept = a != null ? a : Assignment.start(project, thread, agent, seq, message);
+            kept.prefer(asked, own, order.scope());
+            kept.group = null;
+            kept.closed = guard.closed();
+            kept.save(store);
+            a = kept;
+            if (kept.preferred()) said = kept.chosen();
+        } catch (Exception e) {
+            System.err.println("aibrain-chat: alegerea nu a putut fi păstrată: " + e.getMessage());
+        }
+        return new Routed((System.nanoTime() - began) / 1000, guard.on(flags), "router: nu a putut decide · " + said + lost + guard.label() + (order.hint() == null ? "" : " · " + order.hint()),
+            false, 0, false, false, a, false, new Telemetry.Meant(a == null ? null : a.id, asked != null ? asked.model() + " " + asked.effort() : own ? "configurația ta" : null,
                 null, on == null ? "" : on.model() + " " + on.effort()), null);
+    }
+
+    private static String notStarted(ModelRequest order) {
+        return "Mesajul nu a pornit: " + order.problem() + ". Nu am pus alt model în loc.";
     }
 
     private static Routed one(ChatStore store, String project, long thread, Path cwd, int seq, String agent, String message,
@@ -270,7 +301,7 @@ final class RouterShadow {
         // 1. What the user orders about the model, before anything is routed.
         ModelRequest order = auto ? NO_ORDER : ModelRequest.parse(message, agent);
         if (order.problem() != null && !(both && order.foreign()))
-            return Choice.refuse("Mesajul nu a pornit: " + order.problem() + ". Nu am pus alt model în loc.");
+            return Choice.refuse(notStarted(order));
 
         // 2. What the message is to the work under way.
         Assignment work = Assignment.current(store, thread, agent);
@@ -302,13 +333,8 @@ final class RouterShadow {
         // 3. The assignment: goes on, starts, or stays as it is beside this message.
         Assignment a = work;
         if (starts) {
-            a = new Assignment();
-            a.project = project;
-            a.thread = thread;
-            a.agent = agent;
-            a.seq = seq;
+            a = Assignment.start(project, thread, agent, seq, message);
             a.task = key;
-            a.objective = Assignment.clip(message, 400);
             if (work != null && work.scope == ModelRequest.Scope.SESSION) a.prefer(work.preference(), work.own, work.scope);
         } else if (goesOn) {
             a.status = Assignment.ACTIVE;
@@ -339,12 +365,7 @@ final class RouterShadow {
         if (order.any()) {
             Router.Step now = forced != null ? forced : mine ? own : running(store, thread, agent, cli, own);
             try {
-                switch (order.action()) {
-                    case SELECT -> forced = order.on(agent, forced != null ? forced : own);
-                    case EFFORT, KEEP -> forced = order.on(agent, now);
-                    case CONFIGURED -> forced = order.effort() == null ? null : order.on(agent, own);
-                    default -> forced = null;
-                }
+                forced = order.from(agent, forced, now, own);
             } catch (IllegalArgumentException e) {
                 return Choice.refuse("Mesajul nu a pornit: " + e.getMessage() + ". Nu am schimbat efortul sau modelul în locul tău.");
             }

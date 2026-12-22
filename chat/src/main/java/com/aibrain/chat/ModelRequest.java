@@ -408,6 +408,16 @@ record ModelRequest(Action action, String model, String effort, int shift, Scope
         return null;
     }
 
+    /** What the turn is told to run on: {@code chosen} before (or null), {@code now} running, {@code own} configured; null: the user's own model. */
+    Router.Step from(String agent, Router.Step chosen, Router.Step now, Router.Step own) {
+        return switch (action) {
+            case SELECT -> on(agent, chosen != null ? chosen : own);
+            case EFFORT, KEEP -> on(agent, chosen != null ? chosen : now);
+            case CONFIGURED -> effort == null ? null : on(agent, own);
+            default -> null;
+        };
+    }
+
     /** The step this order means, from what runs now ({@code base}); throws with the reason (Romanian) when the provider has none. */
     Router.Step on(String agent, Router.Step base) {
         String model = action == Action.SELECT ? this.model : base.model();

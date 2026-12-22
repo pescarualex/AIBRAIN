@@ -132,6 +132,16 @@ final class Assignment {
         return a;
     }
 
+    static Assignment start(String project, long thread, String agent, int seq, String message) {
+        Assignment a = new Assignment();
+        a.project = project;
+        a.thread = thread;
+        a.agent = agent;
+        a.seq = seq;
+        a.objective = clip(message, 400);
+        return a;
+    }
+
     /** Store it; a new one takes the place of the one open before. */
     void save(ChatStore store) throws Exception {
         String json = JSON.writeValueAsString(this), now = ChatStore.now();

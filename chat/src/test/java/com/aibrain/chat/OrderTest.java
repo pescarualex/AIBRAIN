@@ -166,4 +166,113 @@ class OrderTest extends ChatEngineTestBase {
         assertTrue(Execution.same(own(agent).split(" ")[0], observed(e, agent).split(" ")[0]) && observed(e, agent).endsWith(" medium"), "reluarea nu păstrează alegerea veche: " + observed(e, agent));
         assertTrue(e.command("/router status").text().contains("configurația ta") || e.command("/router status").text().contains("modelul tău"), e.command("/router status").text());
     }
+
+    // ---- BUG-1438: what the user orders when the router's own state is broken ----
+
+    private static void sql(String q, Object... args) throws Exception {
+        try (ChatStore s = new ChatStore(ChatBridge.open())) {
+            s.run(q, args);
+        }
+    }
+
+    private static void broken(ChatEngine e, String what) throws Exception {
+        if (what.contains("route")) sql("UPDATE chat_route_sessions SET json='stricat' WHERE thread_id=?", e.threadId());
+        if (what.contains("fields")) sql("UPDATE chat_route_sessions SET json='{\"decision\":7}' WHERE thread_id=?", e.threadId());
+        if (what.contains("work")) sql("UPDATE chat_assignments SET json='{\"model\":[' WHERE thread_id=?", e.threadId());
+        if (what.contains("gone")) sql("DELETE FROM chat_route_sessions WHERE thread_id=?", e.threadId());
+    }
+
+    private static String fresh(String agent) { return agent.equals("claude") ? "opus low" : "gpt-6.2-sol low"; }
+
+    @ParameterizedTest
+    @CsvSource({"claude,route", "codex,route", "claude,fields", "codex,fields", "claude,work", "codex,work", "claude,route+work", "codex,route+work", "claude,gone", "codex,gone"})
+    void aNewChoiceHoldsAndIsKept(String agent, String what) throws Exception {
+        ChatEngine e = adaptive("broken-" + agent + "-" + what.replace('+', '-'));
+        send(e, "@" + agent + " repară exportul cu " + cheap(agent));
+        broken(e, what);
+        Heard h = send(e, "@" + agent + " continuă cu " + (agent.equals("claude") ? "Opus" : "Sol") + " low");
+        assertEquals(2, calls(agent).size());
+        assertEquals(fresh(agent), launched(e, agent));
+        try (ChatStore s = new ChatStore(ChatBridge.open())) {
+            assertEquals(fresh(agent), s.rows("SELECT requested FROM chat_turn_metrics WHERE thread_id=? ORDER BY id DESC LIMIT 1", e.threadId()).get(0).get("requested"), "cererea nouă, nu cea veche");
+        }
+        assertTrue(h.reply(agent).note().contains(fresh(agent)) && h.reply(agent).note().contains("cerut de tine"), h.reply(agent).note());
+        send(e, "@" + agent + " continuă");
+        assertEquals(fresh(agent), launched(e, agent), "rămâne și la mesajul următor");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "claude|revino la modelul meu|opus medium", "codex|revino la modelul meu|gpt-6.2-sol medium", "claude|folosește reasoning medium|sonnet medium", "codex|folosește reasoning medium|gpt-6.1-terra medium",
+        "claude|continuă pe același model|sonnet high", "codex|continuă pe același model|gpt-6.1-terra high", "claude|continuă cu opus|opus high", "codex|continuă cu sol|gpt-6.2-sol high", "claude|revino la rutarea automată|opus medium",
+    })
+    void theOtherOrdersToo(String agent, String order, String expected) throws Exception {
+        for (String what : new String[]{"route", "route+work"}) {
+            if (what.contains("work") && order.matches("continuă cu .*")) continue;      // the effort it had is not known then
+            ChatEngine e = adaptive("orders-" + agent + Math.abs((order + what).hashCode()));
+            send(e, "@" + agent + " repară exportul cu " + cheap(agent));
+            broken(e, what);
+            send(e, "@" + agent + " " + order);
+            assertEquals(expected, launched(e, agent), what);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"claude", "codex"})
+    void whatCannotBeHonouredIsRefusedNotReplaced(String agent) throws Exception {
+        ChatEngine e = adaptive("refused-" + agent);
+        send(e, "@" + agent + " repară exportul cu " + cheap(agent));
+        broken(e, "route");
+        send(e, "@" + agent + " continuă cu " + (agent.equals("claude") ? "Sol" : "Opus") + " high");
+        assertTrue(last(e).text().contains("Mesajul nu a pornit"), last(e).text());
+        send(e, "@" + agent + " continuă cu " + (agent.equals("claude") ? "Haiku" : "GPT-9 Sol") + " ultra");
+        assertTrue(last(e).text().contains("Mesajul nu a pornit"), last(e).text());
+        assertEquals(1, calls(agent).size());
+        assertEquals(agent.equals("claude") ? "sonnet" : "gpt-6.1-terra", work(e, agent).preference().model(), "alegerea dinainte e neatinsă");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"claude", "codex"})
+    void forOneMessageItIsNotKept(String agent) throws Exception {
+        ChatEngine e = adaptive("once-" + agent);
+        send(e, "@" + agent + " repară exportul cu " + cheap(agent));
+        String before = launched(e, agent);
+        broken(e, "route");
+        send(e, "@" + agent + " continuă cu " + (agent.equals("claude") ? "Opus" : "Sol") + " low doar pentru mesajul acesta");
+        assertEquals(fresh(agent), launched(e, agent));
+        send(e, "@" + agent + " continuă");
+        assertEquals(before, launched(e, agent));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"claude", "codex"})
+    void aChoiceThatCannotBeReadIsSaidToBeLost(String agent) throws Exception {
+        ChatEngine e = adaptive("lost-" + agent);
+        send(e, "@" + agent + " repară exportul cu " + cheap(agent));
+        broken(e, "work");
+        Heard h = send(e, "@" + agent + " continuă");
+        assertTrue(h.reply(agent).note().contains("alegerea ta de dinainte nu poate fi citită"), h.reply(agent).note());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"claude", "codex"})
+    void withoutAnOrderTheOneBeforeHoldsAsItDid(String agent) throws Exception {
+        ChatEngine e = adaptive("before-" + agent);
+        send(e, "@" + agent + " repară exportul cu " + cheap(agent));
+        String before = launched(e, agent);
+        broken(e, "route");
+        send(e, "@" + agent + (agent.equals("claude") ? " continue with Haiku or Opus" : " continue with Luna or Astra"));
+        assertEquals(before, launched(e, agent));
+        assertTrue(last(e).note().contains("nu am ales niciunul"), last(e).note());
+    }
+
+    @Test
+    void ofTwoAgentsOnlyTheNamedOneChanges() throws Exception {
+        ChatEngine e = adaptive("both-broken");
+        send(e, "@both repară exportul");
+        broken(e, "route");
+        send(e, "@both continuă cu Opus low");
+        assertEquals("opus low", launched(e, "claude"));
+        assertFalse(launched(e, "codex").contains("opus"), launched(e, "codex"));
+    }
 }
