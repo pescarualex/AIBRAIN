@@ -24,15 +24,23 @@ final class RouterShadow {
     /**
      * A recipient's turn: the microseconds routing took, the CLI flags (none = the user's model).
      * {@code renew}: the tokens its session has grown to when this turn starts a new one (0: it does not).
-     * {@code adaptive}: false when only leaving the router.
+     * {@code adaptive}: false when only leaving the router. {@code routed}: the turn runs on a model the router chose
+     * (flags that only take a session back to the user's model do not count).
      */
-    record Routed(long micros, List<String> flags, String label, boolean escalated, long renew, boolean adaptive) {}
+    record Routed(long micros, List<String> flags, String label, boolean escalated, long renew, boolean adaptive, boolean routed) {}
 
     /**
      * A session above this many tokens ends with its lot of work. Every call reads the whole session
      * again: measured on 9 847 Codex calls (2026-12-14..17) that was 74% of the cost, at a median of 217k.
      */
     static volatile long renewAt = 100_000;   // changed only by tests
+
+    /**
+     * Above this many times {@link #renewAt} a session is renewed even inside a piece of work ("continuă") or for a
+     * question: the journal and the last exchanges carry the work on. Without it a thread of "continuă" never ended its
+     * session (seen: a Codex session at 194k, 18M input tokens in 13 turns, each cut short).
+     */
+    static volatile double hardRenew = 1.5;   // changed only by tests
 
     /** One ordinary lot of work in this many runs on the user's model, to compare the cheaper one with. */
     static final int CONTROL = 4;
@@ -63,8 +71,15 @@ final class RouterShadow {
         store.saveSetting(project, "router", mode);
     }
 
-    /** Claude keeps a session's model when resumed (Codex takes the configured one): only a new session leaves it. */
+    /** Claude keeps a session's model when resumed: only a new session leaves it. */
     private static final String LEFT = "router: sesiune nouă, pe modelul tău";
+
+    /**
+     * Codex keeps a session's model when resumed too: {@code codex exec resume} without {@code -m} goes on with the
+     * model of the session's last turn, not the configured one (seen on 0.179: a session the router put on terra stayed
+     * on terra for 13 turns the router had given back to the user's model). Taken back with the model named.
+     */
+    private static final String BACK = "router: înapoi pe modelul tău";
 
     /** Route this message for each recipient and record it; empty when the router is off and was never applied. */
     static Map<String, Routed> route(ChatStore store, String project, long thread, Path cwd, int seq, String message,
@@ -79,10 +94,12 @@ final class RouterShadow {
                 Router.Session prev = load(store, thread, agent);
                 boolean was = prev != null && prev.adaptive();
                 if (mode.equals("off")) {
-                    if (!was) continue;
+                    List<String> back = ownModelBack(store, thread, agent);
+                    if (!was && back.isEmpty()) continue;
                     boolean left = leave(store, thread, agent);
                     store.run("DELETE FROM chat_route_sessions WHERE thread_id=? AND agent=?", thread, agent);
-                    if (left) out.put(agent, new Routed((System.nanoTime() - began) / 1000, List.of(), LEFT, false, 0, false));
+                    if (left || !back.isEmpty())
+                        out.put(agent, new Routed((System.nanoTime() - began) / 1000, back, left ? LEFT : BACK, false, 0, false, false));
                     continue;
                 }
                 boolean adaptive = mode.equals("adaptive");
@@ -100,8 +117,15 @@ final class RouterShadow {
                 if (c.step() != null) {
                     flags.addAll(model(agent, c.step()));
                     flags.addAll(withoutVirtualLab(agent));
+                } else if (c.renew() == 0) {
+                    // A resumed Codex session that last ran on another model of the router's stays on it unless told.
+                    List<String> back = ownModelBack(store, thread, agent);
+                    if (!back.isEmpty()) {
+                        flags.addAll(back);
+                        if (adaptive && !left) label = label.replace("router: modelul tău", BACK);
+                    }
                 }
-                out.put(agent, new Routed((System.nanoTime() - began) / 1000, flags, label, escalated, c.renew(), adaptive));
+                out.put(agent, new Routed((System.nanoTime() - began) / 1000, flags, label, escalated, c.renew(), adaptive, c.step() != null));
             }
         } catch (LotReader.Stopped s) {
             throw s;
@@ -130,7 +154,9 @@ final class RouterShadow {
         // Routed work that failed goes one step up, whatever the message asks: nothing to read.
         boolean unhappy = Boolean.FALSE.equals(Router.verdict(message)), decided = was && (unhappy || prev.step() > prev.ran());
         Router.Lot lot = LotReader.read(store, thread, seq, agent, message, plan, task, adaptive && (movable || large) && !decided);
-        boolean renew = adaptive && large && !decided && !unhappy && lot.read() && !lot.unfinished() && Router.work(lot.kind())
+        boolean huge = size > renewAt * hardRenew;
+        boolean renew = adaptive && large && !decided && !unhappy && lot.read()
+            && (huge || !lot.unfinished() && Router.work(lot.kind()))
             && (seq == Integer.MAX_VALUE || Journal.ready(store, thread, agent, seq));   // a preview writes nothing
         boolean fresh = cli == null || renew;
         Router.Catalog catalog = Router.catalog(agent);
@@ -165,6 +191,20 @@ final class RouterShadow {
     /** "astra" for gpt-6.2-astra: what the user writes to choose it. */
     private static String name(Router.Step s) {
         return s.model().substring(s.model().lastIndexOf('-') + 1);
+    }
+
+    /**
+     * The flags that put a resumed Codex session back on the user's model: empty when there is no session, when it is
+     * new this turn, or when its last turn ran on the user's model or on one the router does not know (a test mock).
+     */
+    static List<String> ownModelBack(ChatStore store, long thread, String agent) throws Exception {
+        if (!agent.equals("codex")) return List.of();
+        String cli = store.state(thread, agent).sessionId();
+        ChatEngine.AgentUsage u = cli == null ? null : store.usage(thread, agent);
+        String ran = u == null || u.last() == null || !cli.equals(u.sessionId()) ? null : u.last().model();
+        Router.Step own = Agents.configured(agent);
+        if (ran == null || ran.equals(own.model()) || !Router.catalog(agent).models().containsKey(ran)) return List.of();
+        return model(agent, own);
     }
 
     private static boolean leave(ChatStore store, long thread, String agent) throws Exception {

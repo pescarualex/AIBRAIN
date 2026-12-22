@@ -27,6 +27,7 @@ class RenewTest extends ChatEngineTestBase {
 
     private static final String NOTHING = "{\"close\":[],\"add\":[]}";
     private final long was = RouterShadow.renewAt;
+    private final double hard = RouterShadow.hardRenew;
 
     private static String line(int seq, String kind, String text) {
         return "{\"seq\":" + seq + ",\"kind\":\"" + kind + "\",\"text\":\"" + text + "\"}";
@@ -62,6 +63,7 @@ class RenewTest extends ChatEngineTestBase {
     @AfterEach
     void back() {
         RouterShadow.renewAt = was;
+        RouterShadow.hardRenew = hard;
     }
 
     private static void lot(String kind, boolean unfinished) throws Exception {
@@ -221,6 +223,7 @@ class RenewTest extends ChatEngineTestBase {
 
     @Test
     void whatNeedsTheSessionKeepsIt() throws Exception {
+        RouterShadow.hardRenew = 1_000;                   // large, not huge: see aHugeSessionEndsEvenInsideItsWork
         ChatEngine e = adaptive("renew-not");
         lot("STANDARD", false);
         send(e, "@codex fă parserul");
@@ -240,6 +243,31 @@ class RenewTest extends ChatEngineTestBase {
         lot("STANDARD", false);
         send(e, "@codex continuă");
         assertTrue(resumes(calls("codex").get(6)), "doar routerul adaptiv o face");
+    }
+
+    @Test
+    void aHugeSessionEndsEvenInsideItsWork() throws Exception {
+        // Above renewAt × hardRenew a "continuă" or a question no longer keeps the session: the journal carries it.
+        RouterShadow.renewAt = 20_000;                    // the mock reports 30k after the first Codex turn, 40k after the second
+        RouterShadow.hardRenew = 1.75;                    // 35k
+        ChatEngine e = adaptive("renew-huge");
+        lot("STANDARD", false);
+        send(e, "@codex fă parserul");
+        lot("STANDARD", true);
+        send(e, "@codex continuă");                       // 30k: large, inside its work, kept
+        assertTrue(resumes(calls("codex").get(1)));
+        lot("EXPLORE", true);
+        ChatEngine.Entry r = send(e, "@codex continuă, ce mai e de făcut?").reply("codex");   // 40k: huge
+        assertTrue(r.ok(), r.text());
+        assertFalse(resumes(calls("codex").get(2)), "sesiunea prea mare se încheie și în mijlocul lucrului");
+        assertEquals(ChatEngine.SESSION, e.entry(r.seq()).steps().get(0).kind());
+        // A correction still needs the session that made the mistake, however large.
+        send(e, "@codex continuă");                       // 30k: kept
+        send(e, "@codex continuă");                       // 40k: renewed
+        send(e, "@codex continuă");                       // 30k: kept, the session is at 40k again
+        lot("STANDARD", true);
+        send(e, "@codex nu merge butonul");
+        assertTrue(resumes(calls("codex").get(calls("codex").size() - 1)), "o corectură rămâne în sesiunea ei");
     }
 
     @Test

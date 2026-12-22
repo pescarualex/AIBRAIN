@@ -196,6 +196,10 @@ else:
     else:
         sid = str(uuid.uuid4())
     (state / sid).touch()
+    # The model as the real Codex picks it: -m, else on resume the model of the session's last turn, else the configured one.
+    kept = state / (sid + ".model")
+    model = args[args.index("-m") + 1] if "-m" in args else kept.read_text() if resume and kept.exists() else "gpt-mock"
+    kept.write_text(model)
     print(json.dumps({"type": "thread.started", "thread_id": sid}), flush=True)
     print(json.dumps({"type": "turn.started"}), flush=True)
     emit({"type": "item.completed", "item": {"id": "item_r", "type": "reasoning", "text": "**Verific structura proiectului**\n\nDetalii."}})
@@ -227,7 +231,7 @@ else:
         # Usage as Codex writes it: model in turn_context, tokens and plan limits in token_count.
         turns = (state / sid).read_text().count("x") + 1
         (state / sid).write_text("x" * turns)
-        f.write(json.dumps({"type": "turn_context", "payload": {"model": "gpt-mock", "cwd": cwd}}) + "\n")
+        f.write(json.dumps({"type": "turn_context", "payload": {"model": model, "cwd": cwd}}) + "\n")
         f.write(json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {
             "total_token_usage": {"input_tokens": 30000 * turns, "output_tokens": 300 * turns},
             "last_token_usage": {"input_tokens": 20000 + 10000 * turns, "output_tokens": 300},

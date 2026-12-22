@@ -119,9 +119,13 @@ final class Prompts {
         return hint(b, ROUTED_HINT);
     }
 
-    /** Each call of a turn reads the whole session again: a fifth of the Codex calls only waited, often for one second. */
-    static final String THRIFT_HINT = "Every tool call costs a reading of this whole session. Wait for a long command with one "
-        + "long wait (minutes), not many short ones; send long output to a file and read only its end or the lines that matter.\n";
+    /**
+     * Each call of a turn reads the whole session again: a fifth of the Codex calls only waited, often for one second.
+     * It says how to wait, not to do less: worded as a cost, it made Codex end its turns early with "incomplete".
+     */
+    static final String THRIFT_HINT = "Waiting: wait for a long command with one long wait (minutes), not many short polls; "
+        + "send long output to a file and read only its end or the lines that matter. This is about how to wait, not about "
+        + "doing less: carry the request through to the end in this turn.\n";
 
     static Built thrifty(Built b) {
         return hint(b, THRIFT_HINT);

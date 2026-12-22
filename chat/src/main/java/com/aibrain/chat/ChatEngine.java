@@ -696,7 +696,7 @@ public final class ChatEngine implements AutoCloseable {
                     }
                     Entry done = reply;
                     // Counted as running before the agent is free: "nobody works" comes with the check's line.
-                    Runnable check = done.changes() != null && done.seq() > 0 ? checks.after(done.seq(), router != null && !router.flags().isEmpty()) : null;
+                    Runnable check = done.changes() != null && done.seq() > 0 ? checks.after(done.seq(), router != null && router.routed()) : null;
                     // Shown first, then free: a message to this agent sent right after its answer is accepted.
                     try {
                         listener.reply(done);
@@ -913,7 +913,7 @@ public final class ChatEngine implements AutoCloseable {
     private static Prompts.Built hinted(Prompts.Built b, RouterShadow.Routed router) {
         if (router == null) return b;
         Prompts.Built out = router.adaptive() ? Prompts.thrifty(b) : b;
-        return router.flags().isEmpty() ? out : Prompts.routed(out);
+        return router.routed() ? Prompts.routed(out) : out;
     }
 
     /** Kind of the first step of a turn that started a new session by itself: a title, then the journal it starts from. */

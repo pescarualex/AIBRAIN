@@ -50,6 +50,9 @@ class AdaptiveTest extends ChatEngineTestBase {
     }
 
     private static final String TERRA = "gpt-6.1-terra";
+    /** The user's Codex model (no config.toml in the tests: Codex's default). A resumed Codex session keeps the model of
+     *  its last turn, so leaving one the router chose names this one. */
+    private static final String OWN = "gpt-6.2-sol";
 
     // ---- nothing but the message from the user ----
 
@@ -104,7 +107,7 @@ class AdaptiveTest extends ChatEngineTestBase {
         send(e, "@codex vezi de ce a fost blocată suita de securitate și repar-o");
         assertEquals(TERRA, model("codex"));
         send(e, "@codex git reset --hard te rog");
-        assertNull(model("codex"));
+        assertEquals(OWN, model("codex"), "sesiunea era pe terra: modelul tău e numit");
     }
 
     @Test
@@ -138,7 +141,7 @@ class AdaptiveTest extends ChatEngineTestBase {
         for (String agent : List.of("claude", "codex")) assertTrue(prompt(agent).contains(Prompts.ROUTED_HINT + "</aibrain-chat>"), agent);
         lot("REVIEW", "MEDIUM", "audit");
         send(e, "@codex fă un audit");
-        assertNull(model("codex"));
+        assertEquals(OWN, model("codex"));
         assertFalse(prompt("codex").contains(Prompts.ROUTED_HINT));
         lot("COMPLEX_DEBUG", "MEDIUM", "eșec neclar");
         send(e, "@claude vezi de ce pică");          // Claude resumes on its session's model: a new session
@@ -162,7 +165,7 @@ class AdaptiveTest extends ChatEngineTestBase {
         noKnobs();
         e.command("/check true");
         send(e, "@codex continuă");
-        assertNull(model("codex"), "treapta următoare e modelul tău");
+        assertEquals(OWN, model("codex"), "treapta următoare e modelul tău");
         assertEquals(asked, calls("router").size(), "nu mai e nimic de citit");
         lot("STANDARD", "MEDIUM", "alt lot");
         send(e, "@codex super, continuă");
@@ -198,7 +201,7 @@ class AdaptiveTest extends ChatEngineTestBase {
         send(e, "@codex super! continuă");
         assertEquals(TERRA, model("codex"));
         send(e, "@codex tot nu merge butonul");
-        assertNull(model("codex"));
+        assertEquals(OWN, model("codex"));
         try (ChatStore s = new ChatStore(ChatBridge.open())) {
             var rows = s.rows("SELECT feedback FROM chat_turn_metrics WHERE project=? ORDER BY id", e.project());
             assertEquals("good", rows.get(0).get("feedback"));
@@ -207,6 +210,24 @@ class AdaptiveTest extends ChatEngineTestBase {
         }
         String kpi = e.command("/kpi").text();
         assertTrue(kpi.contains("Pe fel de lucru și model") && kpi.contains("standard · "), kpi);
+    }
+
+    @Test
+    void aCodexSessionLeftOnTheRoutersModelGoesBackEvenWithTheRouterOff() throws Exception {
+        // Codex resumes on the model of the session's last turn: without -m a session the router put on terra stays there.
+        ChatEngine e = adaptive("auto-back");
+        e.command("/check true");
+        lot("STANDARD", "MEDIUM", "reparații");
+        send(e, "@codex repară");
+        assertEquals(TERRA, model("codex"));
+        e.command("/router off");
+        Heard h = send(e, "@codex continuă");
+        assertEquals(OWN, model("codex"));
+        assertTrue(argv("codex").contains("resume"), "aceeași sesiune, alt model");
+        assertEquals("router: înapoi pe modelul tău", h.reply("codex").note());
+        assertFalse(prompt("codex").contains(Prompts.ROUTED_HINT), "nu e o tură rutată");
+        send(e, "@codex continuă");
+        assertNull(model("codex"), "de acum sesiunea e pe modelul tău");
     }
 
     // ---- a dearer model only when named ----
@@ -221,8 +242,12 @@ class AdaptiveTest extends ChatEngineTestBase {
         assertTrue(note.startsWith("router: modelul tău · subsistem nou") && note.contains("„continuă cu astra”"), note);
         send(e, "@codex continuă cu astra");
         assertEquals("gpt-6.2-astra", model("codex"));
+        Heard back = send(e, "@codex continuă");
+        assertEquals(OWN, model("codex"), "modelul numit e doar pentru lotul acela");
+        assertEquals("medium", after(argv("codex"), "-c").replaceAll(".*\"(.*)\"", "$1"));
+        assertTrue(back.reply("codex").note().startsWith("router: înapoi pe modelul tău"), back.reply("codex").note());
         send(e, "@codex continuă");
-        assertNull(model("codex"), "modelul numit e doar pentru lotul acela");
+        assertNull(model("codex"), "sesiunea e deja pe modelul tău");
     }
 
     // ---- when the reading fails, and Stop ----
