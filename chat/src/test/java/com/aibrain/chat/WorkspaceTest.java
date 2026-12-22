@@ -186,6 +186,21 @@ class WorkspaceTest extends ChatEngineTestBase {
 
     @ParameterizedTest
     @ValueSource(strings = {"claude", "codex"})
+    void whileATurnOfTheUserRunsNoOtherProcessTakesTheFolder(String agent) throws Exception {
+        java.io.File dir = project("shown-" + agent).toFile();
+        ChatEngine e = open(dir.toPath());
+        knob("MOCK_DELAY_" + agent.toUpperCase(), "4");
+        Heard h = new Heard();
+        Thread t = sendLater(e, "@" + agent + " repară exportul", h);
+        waitWorking(e, agent);
+        assertEquals("busy", line(other("own", dir.toPath())), "turul cerut de utilizator se vede din alt proces");
+        assertTrue(h.replies.isEmpty(), "turul încă merge");
+        join(t);
+        assertEquals("has it", line(other("own", dir.toPath())));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"claude", "codex"})
     void aStopWhileItWaitsForTheFolderEndsIt(String agent) throws Exception {
         ChatEngine e = unfinished("s-" + agent, agent);
         Process p = other("own", tmp.resolve("s-" + agent));
