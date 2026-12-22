@@ -216,6 +216,76 @@ class EvidenceTest extends ChatEngineTestBase {
         assertEquals("UNVERIFIED", verdict(agent, old, own + record(agent, asked(agent), null) + good), "o parte nu își spune efortul");
     }
 
+    // ---- BUG-1429: the turn ends where the next one begins ----
+
+    /** A whole turn as the CLI writes it: Codex names its task, Claude its prompt. */
+    private static String whole(String agent, int seq, String ran) {
+        return agent.equals("claude") ? prompt(agent, seq).replace("{\"type\":\"user\"", "{\"type\":\"user\",\"promptId\":\"p" + seq + "\"") + ran
+            : started(seq) + ran.replace("{\"model\"", "{\"turn_id\":\"t" + seq + "\",\"model\"") + prompt(agent, seq) + ended(seq);
+    }
+
+    private static String started(int seq) { return STARTED.replace("\"t\"", "\"t" + seq + "\""); }
+
+    private static String ended(int seq) { return started(seq).replace("task_started", "task_complete"); }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"claude", "codex"})
+    void whatTheNextTurnWroteIsNotThisOnes(String agent) throws Exception {
+        String good = record(agent, asked(agent), "high"), other = record(agent, another(agent), "low"), own = prompt(agent, 7), before = whole(agent, 6, other);
+        // Its own record is missing, the next turn has one.
+        assertEquals("UNVERIFIED", verdict(agent, "", own));
+        assertEquals("UNVERIFIED", verdict(agent, "", own + whole(agent, 8, good)));
+        assertEquals("UNVERIFIED", verdict(agent, before, whole(agent, 7, "") + whole(agent, 8, good)));
+        assertEquals("UNVERIFIED", verdict(agent, before, whole(agent, 7, "") + whole(agent, 8, "") + whole(agent, 9, good)), "nici a celei de după");
+        assertEquals("UNVERIFIED", verdict(agent, before, whole(agent, 7, "") + whole(agent, 8, other)), "nici ca nepotrivire");
+        if (agent.equals("claude")) assertEquals("UNVERIFIED", verdict(agent, "", own + prompt(agent, 8) + good), "fără promptId");
+        // Each on its own model: every turn keeps its own.
+        assertEquals("MATCH", verdict(agent, before, whole(agent, 7, good) + whole(agent, 8, other)));
+        assertEquals("MISMATCH", verdict(agent, before, whole(agent, 7, other) + whole(agent, 8, good)));
+        assertEquals("MISMATCH", verdict(agent, before, whole(agent, 7, record(agent, asked(agent), "low")) + whole(agent, 8, good)), "alt effort");
+        assertEquals("UNVERIFIED", verdict(agent, before, whole(agent, 7, record(agent, asked(agent), null)) + whole(agent, 8, good)), "efortul celei de după nu se împrumută");
+        // Late: what an earlier turn left out is written now, and this one has nothing.
+        assertEquals("UNVERIFIED", verdict(agent, prompt(agent, 6), good + whole(agent, 7, "")));
+        assertEquals("MATCH", verdict(agent, "", whole(agent, 5, other) + whole(agent, 6, other) + whole(agent, 7, good) + whole(agent, 8, other) + whole(agent, 9, other)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"claude", "codex"})
+    void whereTheTurnEndsIsNotGuessedPastABrokenLine(String agent) throws Exception {
+        String good = record(agent, asked(agent), "high"), next = agent.equals("claude") ? prompt(agent, 8) : STARTED;
+        for (int cut : new int[]{12, next.length() / 2, next.length() - 3}) {
+            assertEquals("UNVERIFIED", verdict(agent, "", whole(agent, 7, "").replace(ended(7), "") + next.substring(0, cut) + "\n" + good), "tăiată la " + cut);
+            assertEquals("UNVERIFIED", verdict(agent, "", whole(agent, 7, "").replace(ended(7), "") + next.substring(0, cut) + good), "lipită la " + cut);
+        }
+        assertEquals("MATCH", verdict(agent, "", whole(agent, 7, good) + next.substring(0, 12)), "ce era scris întreg rămâne");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"claude", "codex"})
+    void aPromptThatQuotesThisOneIsStillAnotherTurn(String agent) throws Exception {
+        String good = record(agent, asked(agent), "high"), quoting = prompt(agent, 8).replace("continuă", "New message #7 from user to " + agent);
+        assertEquals("UNVERIFIED", verdict(agent, "", whole(agent, 7, "") + (agent.equals("codex") ? started(8) + good + quoting : quoting + good)));
+        String history = prompt(agent, 7).replace("x</aibrain-chat>", "New message #3 from user</aibrain-chat>");
+        assertEquals("MATCH", verdict(agent, "", agent.equals("codex") ? started(7) + good + history : history + good), "istoricul din mesaj nu îi schimbă numărul");
+    }
+
+    @Test
+    void theContextOfAnotherCodexTaskDoesNotCount() throws Exception {
+        String good = record("codex", asked("codex"), "high"), late = good.replace("{\"model\"", "{\"turn_id\":\"t6\",\"model\"");
+        assertEquals("UNVERIFIED", verdict("codex", "", started(7) + late + prompt("codex", 7)), "context al altei sarcini");
+        assertEquals("UNVERIFIED", verdict("codex", "", started(7) + prompt("codex", 7) + late));
+        assertEquals("UNVERIFIED", verdict("codex", "", started(7) + prompt("codex", 7) + ended(7) + good), "scris după ce s-a încheiat");
+        assertEquals("UNVERIFIED", verdict("codex", "", started(7) + prompt("codex", 7) + ended(7).replace("task_complete", "turn_aborted") + good), "întreruptă");
+        assertEquals("MATCH", verdict("codex", "", started(7) + prompt("codex", 7) + good.replace("{\"model\"", "{\"turn_id\":\"t7\",\"model\"")));
+    }
+
+    @Test
+    void aNoteInsideTheSameClaudeTurnDoesNotEndIt() throws Exception {
+        String good = record("claude", asked("claude"), "high"), note = "{\"type\":\"user\",\"promptId\":\"p7\",\"isMeta\":true,\"message\":{\"content\":\"o notă\"}}\n";
+        assertEquals("MATCH", verdict("claude", "", whole("claude", 7, "") + note + good));
+        assertEquals("UNVERIFIED", verdict("claude", "", whole("claude", 7, "") + note.replace("p7", "p8") + good), "scris de mână în aceeași sesiune");
+    }
+
     @Test
     void codexWritesItsModelBeforeThePromptAndClaudeAfterIt() throws Exception {
         String good = record("codex", asked("codex"), "high"), other = record("codex", another("codex"), "low");
