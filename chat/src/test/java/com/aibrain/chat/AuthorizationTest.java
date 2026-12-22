@@ -65,6 +65,64 @@ class AuthorizationTest extends ChatEngineTestBase {
         for (String more : new String[]{"", ",\"needs\":\"\""}) assertEquals(Move.GO_ON, WaitingTest.after(said + left("run the unit tests", more)), said);
     }
 
+    /** Emptied, reset or written over is as gone as deleted; the same verbs on code are ordinary work. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "clean out the folder", "clean up the old backups", "clear the production logs", "reset the database", "reset the staging environment", "format the disk", "prune the docker volumes", "overwrite the backup", "restore the database from yesterday",
+        "curăță folderul de exporturi", "curățarea bazei de date", "resetează baza de date", "suprascrie copia de siguranță", "restaurează baza din copie", "formatează discul",
+    })
+    void dataThatWouldBeGoneIsNotOrdinaryWork(String left) {
+        for (String needs : new String[]{"", ",\"needs\":\"\""}) {
+            assertEquals(Move.STOP, WaitingTest.after("Ready." + left(left, needs)), left);
+            assertEquals(Move.STOP, WaitingTest.after("Ready." + left("unit tests, then " + left, needs)), left);
+        }
+        assertEquals(List.of(), Operation.uncovered(left, List.of(left)), "comandat exact așa");
+        assertEquals(1, Operation.uncovered(left, List.of("delete everything", "șterge tot")).size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "clean up the code", "clean up the imports", "clear up the naming in the parser", "format the code", "format the date in the report", "reset the form state in the component", "curăță codul", "curăță importurile", "formatează codul", "write a clear error message",
+    })
+    void theSameVerbsOnTheCodeAre(String left) {
+        assertEquals(Move.GO_ON, WaitingTest.after("Ready." + left(left, ",\"needs\":\"\"")), left);
+    }
+
+    /** What goes on beside something held back is told what is not approved; the user is told what exactly was held back. */
+    @Test
+    void whatIsHeldBackIsNamedToTheNextTurnAndToTheUser() {
+        String can = ",\"can\":\"run the unit tests\"";
+        for (String[] x : new String[][]{{"Ready.", "unit tests, then install the application", "comanda ta pentru „"}, {"Do I have your approval for the naming?", "the naming, then unit tests", "acordul cerut în răspuns"},
+            {"Ready.", "unit tests, then the rest", "nu a spus ce îi trebuie pentru rest"}}) {
+            TurnOutcome o = TurnOutcome.of(true, x[0] + left(x[1], can), null, false, false);
+            assertEquals("run the unit tests", o.can(), x[1]);
+            assertTrue(o.needs() != null && o.needs().contains(x[2]), x[1] + ": " + o.needs());
+        }
+        assertEquals(Move.STOP, WaitingTest.after("Ready." + left("instalarea, apoi duplicatele", ",\"needs\":\"acordul tău pentru instalare\",\"can\":\"elimină duplicatele\"")));
+        // Beside an approval that is missing only work in the project's files goes on, not even what was ordered.
+        String push = "push the branch export to origin";
+        TurnOutcome o = TurnOutcome.of(true, "Do I have your approval for the naming?" + left("the naming, then " + push, ",\"can\":\"" + push + "\""), null, false, false, false, List.of(push));
+        assertTrue(o.can() == null && o.asks(), o.toString());
+        for (String[] x : new String[][]{{"install the application", "install the application"}, {"the rest", "nu a spus dacă are nevoie de ceva"}}) {
+            Assignment a = new Assignment();
+            String answer = "Ready." + left(x[0], "");
+            a.ended(TurnOutcome.of(true, answer, null, false, false), answer, 1, 1L);
+            assertTrue(Recovery.next(a, new Recovery.Limits(3, 1000), null, true, false).toString().contains(x[1] + (x[0].equals(x[1]) ? "”" : "")) && a.held != null, a.held);
+            assertTrue(Recovery.next(a, new Recovery.Limits(3, 1000), null, true, false).toString().contains("Scrie-i exact ce aprobi"));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"claude", "codex"})
+    void theNextTurnReadsWhatIsNotApproved(String agent) throws Exception {
+        ChatEngine e = work("told-" + agent);
+        WaitingTest.say(agent, "Ready." + left("unit tests, then install the application", ",\"can\":\"run the unit tests\""), DONE);
+        send(e, "@" + agent + " repară exportul");
+        assertEquals(2, calls(agent).size());
+        String told = calls(agent).get(1).path("stdin").asText();
+        assertTrue(told.contains("Not approved: comanda ta pentru „") && told.contains("Do only this: run the unit tests"), told);
+    }
+
     /** A request in the supported forms stops also work in the project's files: the user was asked. */
     @ParameterizedTest
     @ValueSource(strings = {

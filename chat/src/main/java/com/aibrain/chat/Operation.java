@@ -17,7 +17,9 @@ enum Operation {
     INSTALL("(?:re)?install\\w*|(?:re)?instal[aeiu]\\w*|set(?:ting)? up|setup", "upgrad\\w*", "configur\\w+ (?:the )?(?:system|machine|sistem\\w*)", "uninstall\\w*|dezinstal\\w*"),
     DEPLOY("(?:re)?deploy\\w*|lans\\w*|roll(?:ing|ed)? ?out\\w*|go(?:ing)? live|ship(?:ping)?\\b", "publish\\w*|publica\\w*|public\\b(?! (?:api|method|class|interface|function))|releas\\w*"),
     PUSH("(?:git )?push\\w*", "^(?:the |a |un )?merge\\b|merge (?:the|it|into|to|in|branch\\w*|prs?|pull|ramur\\w*|main|master|requests?|commit\\w*)\\b|(?:the|a|un|fa|do) merge\\b|merge-ul|merging|integrarea in main", "tag(?:ging)? (?:the|a) release"),
-    DELETE("(?:delet|remov|eras|purg|truncat|sterg|elimin|golir)\\w*|wip(?:e|ing)\\b|drop\\w*|golest\\w*|golesc"),
+    DELETE("(?:delet|remov|eras|purg|truncat|sterg|elimin|golir)\\w*|wip(?:e|ing)\\b|drop\\w*|golest\\w*|golesc",
+        // Of data only: the same said of code is work in its files.
+        "(?:clean|clear|curat|reset|overwrit|suprascri|restor|restaur|prun|format)\\w*(?: up| out| off)?(?=(?: \\S+){0,3}? (?:databases?|db|baz[a-z]*|data|datele|tables?|tabel\\w*|records?|inregistr\\w*|backups?|copi[a-z]*|disks?|drives?|disc\\w*|partiti\\w*|folders?|folder\\w*|director\\w*|volum\\w*|buckets?|storage|logs?|jurnal\\w*|servers?|server\\w*|environments?|medi\\w*|accounts?|cont(?:ul|uri|urile)?|vms?|production)\\b)"),
     MIGRATE("migrat\\w*|migr(?:ez|ea|are)\\w*"),
     RUNNING_SYSTEM("restart\\w*|reboot\\w*|reporn\\w*", "servici\\w* (?:de )?sistem|systemctl"),
     SEND("send\\w*|trimit\\w*|e-?mail\\w*|notify (?:the )?(?:users?|customers?|clients?)"),

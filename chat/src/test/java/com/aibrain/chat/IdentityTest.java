@@ -130,6 +130,8 @@ class IdentityTest extends ChatEngineTestBase {
             assertEquals("", seen(a, "", start + prompt(a, OWN.strip(), "p7") + record), "un spațiu în minus: alt text");
             assertEquals("", seen(a, start + prompt(a, OWN, "p7") + record, ""), "scris înainte de pornire");
             assertEquals("", seen(a, start + prompt(a, OWN, "p7"), record), "începutul nu e al acestei porniri");
+            // The same prompt twice, as when a CLI starts it over: only what the last one ran on.
+            assertEquals("m7", seen(a, "", (start + prompt(a, OWN, "p6") + record).replace("m7", "m6").replace("t7", "t6") + start + prompt(a, OWN, "p7") + record));
         }
     }
 
