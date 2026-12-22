@@ -262,13 +262,17 @@ class WorkspaceTest extends ChatEngineTestBase {
         String name = workers().get(0);
         String[] part = name.split("\\.");
         assertEquals(String.valueOf(unrelated.pid()), part[1]);
+        long folder = Long.parseUnsignedLong(part[0], 16), pid = unrelated.pid();
         // The same pid, started at another time, or before the machine was restarted.
-        for (String stale : new String[]{part[0] + "." + part[1] + ".1." + part[3], part[0] + "." + part[1] + "." + part[2] + ".0", part[0] + ".999999999." + part[2] + "." + part[3]}) {
+        for (String stale : new String[]{Workspace.record(folder, pid, "1." + part[3]), Workspace.record(folder, pid, part[2] + ".0"), Workspace.record(folder, 999999999, part[2] + "." + part[3])}) {
             for (String f : workers()) Files.delete(all.resolve(f));
-            Files.createFile(all.resolve(stale));
+            Files.writeString(all.resolve(stale), stale);
             free(dir);
             assertEquals(List.of(), workers(), stale);
         }
+        // The same change in the name alone is damage, not another process: what it says inside still holds.
+        Files.writeString(all.resolve(part[0] + "." + part[1] + ".1." + part[3]), name);
+        assertNull(own(dir));
         assertTrue(unrelated.isAlive(), "un proces străin nu e oprit");
     }
 

@@ -240,7 +240,9 @@ How it works:
     a condition or a plan orders nothing, and "nu mai face push" takes it back. The CLI's own permissions stay as they are.
     Progress is a change, a result or something newly read, not another wording. It never starts beside another turn in
     the same folder, also of another AIBRAIN process on this computer (`~/.aibrain/workspaces.lock`),
-    and for an agent whose own process was killed, until it ends (`~/.aibrain/workers`).
+    and for an agent whose own process was killed, until it ends (`~/.aibrain/workers`,
+    each agent written twice, with a check). A record damaged in both copies stops only what would start by itself; the message
+    names the file to delete once no agent is left, and a restart of the computer clears it.
   - `/router status` shows, per agent, the assignment and the model asked for, chosen, launched and seen in the session's
     own file by this very turn. A difference is written above the answer; no evidence reads UNVERIFIED.
   - A failed check, or a message such as "nu merge", moves the next turn one step up (at most two).

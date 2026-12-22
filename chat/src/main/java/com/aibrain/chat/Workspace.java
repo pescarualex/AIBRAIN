@@ -6,10 +6,14 @@ import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.zip.CRC32;
 
 /**
  * Who works in a folder, across every AIBRAIN process of the user (the desktop app, the phone service, a terminal):
@@ -77,9 +81,10 @@ final class Workspace {
         try {
             String born = born(p.pid());
             if (born == null) return;      // ended already
-            mark = Files.createDirectories(workers()).resolve(Long.toHexString(position(dir)) + "." + p.pid() + "." + born);
-            Files.deleteIfExists(mark);
-            Files.createFile(mark);
+            mark = Files.createDirectories(workers()).resolve(record(position(dir), p.pid(), born));
+            // Whole or not at all, and twice: in its name and inside.
+            Path fresh = Files.writeString(mark.resolveSibling(NEW + mark.getFileName()), mark.getFileName().toString());
+            Files.move(fresh, mark, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
             synchronized (Workspace.class) {
                 if (LOCKS.containsKey(position(dir) + 1)) throw e;
@@ -100,20 +105,76 @@ final class Workspace {
         return Agents.home().resolve(".aibrain/workers");
     }
 
-    /** An agent works in the folder, whether the process that started it still lives or not. Those that ended are forgotten. */
+    /** Which folder, which process, when it started, in which boot; then what tells a damaged one: of the folder, of it all. */
+    private static final Pattern RECORD = Pattern.compile("([0-9a-f]{1,16})\\.([1-9]\\d{0,9})\\.(\\d{1,19}\\.(?:[0-9a-f]{32}|0))\\.([0-9a-f]{8})([0-9a-f]{8})"), FOLDER = Pattern.compile("([0-9a-f]{1,16})\\..*\\.([0-9a-f]{8})[0-9a-f]{8}");
+    /** A record being written: its agent has no work yet, and gets none if this process ends here. */
+    private static final String NEW = ".new-";
+
+    static String record(long at, long pid, String born) {
+        String folder = Long.toHexString(at), of = folder + "." + pid + "." + born;
+        return of + "." + check(folder) + check(of);
+    }
+
+    private static String check(String text) {
+        CRC32 c = new CRC32();
+        c.update(text.getBytes(StandardCharsets.UTF_8));
+        return String.format("%08x", c.getValue());
+    }
+
+    /**
+     * An agent works in the folder, whether the process that started it still lives or not. A record says who by its name and
+     * by its content; a whole copy of the two is enough. Only one that surely ended is forgotten. Throws when a record that
+     * may be of this folder is damaged in both: whether its agent lives is not known.
+     */
     private static boolean worked(long at) throws IOException {
         if (Files.notExists(workers())) return false;
+        String here = Long.toHexString(at);
         boolean any = false;
-        try (var all = Files.newDirectoryStream(workers(), "*.*.*.*")) {
+        Path unknown = null;
+        try (var all = Files.newDirectoryStream(workers())) {
             for (Path f : all) {
-                String[] part = f.getFileName().toString().split("\\.", 3);
-                if (part[2].equals(born(Long.parseLong(part[1])))) any |= part[0].equals(Long.toHexString(at));
-                else Files.deleteIfExists(f);
+                String name = f.getFileName().toString();
+                if (name.startsWith(NEW)) continue;
+                boolean whole = false, lives = false, may = false, elsewhere = false;
+                for (String copy : new String[]{name, inside(f)}) {
+                    Matcher m = RECORD.matcher(copy), folder = FOLDER.matcher(copy);
+                    if (m.matches() && copy.equals(record(Long.parseUnsignedLong(m.group(1), 16), Long.parseLong(m.group(2)), m.group(3)))) {
+                        whole = true;
+                        if (!m.group(3).equals(born(Long.parseLong(m.group(2))))) continue;
+                        lives = true;
+                        any |= m.group(1).equals(here);
+                    } else if (folder.matches() && folder.group(2).equals(check(folder.group(1)))) {
+                        if (folder.group(1).equals(here)) may = true; else elsewhere = true;
+                    }
+                }
+                if (!whole && !beforeThisBoot(f)) {
+                    if (may || !elsewhere) unknown = f;
+                } else if (!lives) Files.deleteIfExists(f);
             }
         } catch (java.nio.file.DirectoryIteratorException | NumberFormatException e) {
             throw new IOException(e);
         }
+        if (!any && unknown != null) throw new IOException("evidența unui agent e deteriorată și nu se știe dacă el mai lucrează: " + unknown
+            + "; după ce verifici că niciun agent rămas nu mai lucrează, șterge fișierul sau repornește calculatorul");
         return any;
+    }
+
+    private static String inside(Path f) {
+        try {
+            return Files.size(f) > 200 ? "" : Files.readString(f, StandardCharsets.ISO_8859_1);
+        } catch (IOException e) {
+            return "";     // the name may still say it
+        }
+    }
+
+    /** Written before the machine started: whatever it says, its process is gone. */
+    private static boolean beforeThisBoot(Path f) {
+        try {
+            for (String l : Files.readAllLines(Path.of("/proc/stat"))) if (l.startsWith("btime ")) return Files.getLastModifiedTime(f).toMillis() / 1000 < Long.parseLong(l.substring(6).strip());
+        } catch (IOException | NumberFormatException e) {
+            // not known
+        }
+        return false;
     }
 
     /**
