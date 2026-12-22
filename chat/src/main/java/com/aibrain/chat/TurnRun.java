@@ -12,9 +12,18 @@ final class TurnRun {
     volatile boolean stopped;
     /** Between two turns of the same work: it holds its agent, but touches no file. */
     volatile boolean resting;
+    /** Its part of the folder, for the other AIBRAIN processes; null when it has none. */
+    volatile Workspace.Hold hold;
     final long start = System.currentTimeMillis();
     final List<ChatEngine.Step> steps = new ArrayList<>();
     int dropped;
+
+    /** The turn is over: the folder no longer counts it. */
+    void leave() {
+        Workspace.Hold h = hold;
+        hold = null;
+        if (h != null) h.close();
+    }
 
     synchronized void add(ChatEngine.Step s) {
         if (steps.size() < ChatEngine.MAX_STEPS) steps.add(s); else dropped++;

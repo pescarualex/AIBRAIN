@@ -678,6 +678,55 @@ class ChatTest(unittest.TestCase):
         self.chat("@claude alt fir", cmd=["java", "-jar", str(CHAT_JAR), "--thread", "cache"])
         self.assertEqual(self.sql("SELECT count(*) FROM chat_threads"), [(3,)])
 
+    # BUG-1435: two AIBRAIN processes (desktop and terminal) in one folder.
+    def together(self, *runs):
+        """Each run (folder, message, knobs) in a process of its own, all at once; the CLI's turns by agent."""
+        ps = []
+        for cwd, message, knobs in runs:
+            p = subprocess.Popen(["java", "-jar", str(CHAT_JAR)], cwd=cwd, env=dict(self.env, AIBRAIN_AUTO_INDEX="off", **knobs), text=True,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            p.stdin.write(message + "\n")
+            p.stdin.close()
+            ps.append(p)
+        for p in ps:
+            self.assertEqual(p.wait(90), 0, p.stderr.read())
+            p.stdout.close()
+            p.stderr.close()
+        return {a: [c for c in self.calls() if c["agent"] == a] for a in ("claude", "codex")}
+
+    def unfinished(self, agent, delay):
+        self.env["MOCK_LOT"] = '{"kind":"STANDARD","risk":"MEDIUM","unfinished":true,"why":"x"}'
+        up = agent.upper()
+        return {f"MOCK_SAY_{up}": 'Încă nu.\\nAIBRAIN-STATUS: {"status":"PARTIAL","remaining":"testele"}||Gata.\\nAIBRAIN-STATUS: {"status":"COMPLETED"}',
+                f"MOCK_DELAY_{up}": str(delay)}
+
+    @staticmethod
+    def overlap(a, b):
+        return min(a["end"], b["end"]) - max(a["start"], b["start"])
+
+    def test_two_processes_never_go_on_by_themselves_together(self):
+        self.chat("/router adaptive", "/check true")
+        link = self.tmp / "link"
+        link.symlink_to(self.proj)
+        by = self.together((self.proj, "@claude repară parserul", self.unfinished("claude", 1)),
+                           (link, "@codex repară exportul", self.unfinished("codex", 1)))
+        self.assertEqual([len(c) for c in by.values()], [2, 2])
+        first, second = [c[0] for c in by.values()], [c[1] for c in by.values()]
+        self.assertGreater(self.overlap(*first), 0)     # what the user asked for runs together, as before
+        self.assertTrue(all("it approves nothing" in c["stdin"] for c in second))
+        self.assertLessEqual(self.overlap(*second), 0)
+        for auto in second:                              # nor beside the turn a user asked for in the other process
+            for asked in first:
+                self.assertLessEqual(self.overlap(auto, asked), 0)
+
+    def test_other_folders_go_on_at_the_same_time(self):
+        other = (self.tmp / "Altul").resolve()
+        (other / ".git").mkdir(parents=True)
+        for cwd in (self.proj, other):
+            self.chat("/router adaptive", "/check true", cwd=cwd)
+        by = self.together((self.proj, "@claude repară parserul", self.unfinished("claude", 3)), (other, "@codex repară exportul", self.unfinished("codex", 3)))
+        self.assertGreater(self.overlap(by["claude"][1], by["codex"][1]), 0)
+
     def test_migration_is_repeatable(self):
         for _ in range(2):
             r = subprocess.run(["java", "-jar", str(CHAT_JAR), "--migrate"], env=self.env,

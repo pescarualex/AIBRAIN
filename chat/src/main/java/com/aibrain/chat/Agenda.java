@@ -42,6 +42,7 @@ final class Agenda {
         for (String a : agents) {
             TurnRun r = new TurnRun();
             r.overlap = together;
+            r.hold = Workspace.share(root);
             working.put(a, r);
             mine.put(a, r);
         }
@@ -59,6 +60,7 @@ final class Agenda {
     /** The agent is free again, if {@code run} is still its turn; a message waiting for it starts now. */
     static synchronized void release(long thread, String agent, TurnRun run) {
         Map<String, TurnRun> working = WORKING.get(thread);
+        run.leave();
         if (working != null && working.remove(agent, run)) dispatch(thread);
         Agenda.class.notifyAll();
     }
@@ -68,25 +70,26 @@ final class Agenda {
         Map<String, TurnRun> working = WORKING.get(thread);
         next.resting = true;
         if (was.stopped || working == null || !working.replace(agent, was, next)) return false;
+        was.leave();
         Agenda.class.notifyAll();
         return true;
     }
 
     /**
      * Wait until no other turn works in the folder, then take it: two turns that nobody asked for together never
-     * write the same files. False when the user stopped it, wrote to the agent meanwhile, or it took too long.
+     * write the same files, in this process or in another one ({@link Workspace}). False when the user stopped it, wrote to the agent meanwhile, or it took too long.
      */
-    static synchronized boolean alone(long thread, String agent, Path root, TurnRun run, long ms) throws InterruptedException {
+    static synchronized boolean alone(long thread, String agent, Path root, TurnRun run, long ms) throws InterruptedException, java.io.IOException {
         long end = System.currentTimeMillis() + ms;
         while (true) {
             if (run.stopped || awaits(thread, agent)) return false;
-            if (projectRuns(root).stream().allMatch(r -> r == run || r.resting)) {
+            if (projectRuns(root).stream().allMatch(r -> r == run || r.resting) && (run.hold = Workspace.own(root)) != null) {
                 run.resting = false;
                 return true;
             }
             long left = end - System.currentTimeMillis();
             if (left <= 0) return false;
-            Agenda.class.wait(Math.min(left, 1000));
+            Agenda.class.wait(Math.min(left, 500));     // another process does not wake it
         }
     }
 

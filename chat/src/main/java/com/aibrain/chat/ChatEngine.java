@@ -783,6 +783,8 @@ public final class ChatEngine implements AutoCloseable {
                 listener.reply(reply);
                 shown = true;
                 if (!Agenda.alone(thread, name, workdir, run, WAIT_MS)) break;
+                // A process that died here may have left its agent working: it is stopped before another one starts.
+                recover(store, -1);
                 // Read again: the user may have stopped the work meanwhile, from another process too.
                 a = Assignment.load(store, a.id);
                 Assignment now = Assignment.current(store, thread, name);
@@ -808,6 +810,9 @@ public final class ChatEngine implements AutoCloseable {
             }
         } catch (LotReader.Stopped | InterruptedException e) {
             // stopped by the user: the last answer stands
+        } catch (java.io.IOException e) {
+            // Whether another process works in the folder cannot be known: nothing starts by itself.
+            said = quiet(name, "Nu continui singur: nu pot verifica dacă folderul e folosit de alt proces AIBRAIN (" + e.getMessage() + "). Scrie „continuă” ca să meargă mai departe.");
         } catch (Exception e) {
             System.err.println("aibrain-chat: lucrarea nu a continuat singură: " + e.getMessage());
         }
@@ -824,6 +829,15 @@ public final class ChatEngine implements AutoCloseable {
             + "Look first at the state of the files. Do only what the user has authorized. Do not repeat a push, a deploy, an installation, a virtual machine run or"
             + " another operation outside the project before you check whether it has already happened, and do not start again a command that may still be running."
             + " If you need a permission or a decision, stop and name it.";
+    }
+
+    private Entry quiet(String name, String text) {
+        try {
+            return line(SETTING, ThreadHtml.name(name) + ": " + text);
+        } catch (Exception e) {
+            System.err.println("aibrain-chat: " + text);
+            return null;
+        }
     }
 
     private Entry line(String recipients, String text) throws Exception {
