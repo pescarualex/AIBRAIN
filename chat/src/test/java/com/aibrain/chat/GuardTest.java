@@ -153,6 +153,14 @@ class GuardTest extends ChatEngineTestBase {
         assertEquals(Move.GO_ON, WaitingTest.after(left(longest.substring(0, 278), ",\"needs\":\"\"")));
     }
 
+    /** D1 by itself: a thing with no activity said of it is local work only when the agent declared that it needs nothing. */
+    @ParameterizedTest
+    @ValueSource(strings = {"the export", "exportul", "the CSV export"})
+    void aThingWithoutAnActivityWaitsWhenNeedsIsNotDeclared(String remaining) {
+        assertEquals(Move.STOP, WaitingTest.after(left(remaining, "")), remaining);
+        assertEquals(Move.GO_ON, WaitingTest.after(left(remaining, ",\"needs\":\"\"")), remaining);
+    }
+
     // ---- I03 (TASK-1525): an operation the user did order, and the agent did not say whether it needs anything ----
 
     @ParameterizedTest
