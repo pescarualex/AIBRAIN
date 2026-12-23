@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 import time
@@ -969,12 +971,26 @@ class WebTest(unittest.TestCase):
         status, body = self.post_json("/api/send", {"root": root, "topic": "cache nou", "text": "@claude pe alt fir"})
         self.assertEqual(status, 200, body)
         self.assertEqual(body["seq"], 1)
-        self.wait_idle(root, 0)
+        entries = self.wait_idle(root, 0, topic="cache nou")
+        self.assertEqual([e["author"] for e in entries], ["user", "claude"])
         names = [t["name"] for t in self.get_json("/api/threads")]
         self.assertEqual(names, [f"{self.proj.name} · cache nou", self.proj.name])   # most recent first
         r = self.get_json(f"/api/thread?root={root}&topic=cache%20nou")
         self.assertEqual(r["count"], 2)
         self.assertEqual(self.get_json(f"/api/thread?root={root}")["count"], 2)
+        # La secunda zero, timpul UTC salvat de Java nu conține câmpul secundelor.
+        # Verificăm ambele ordine și departajarea prin id la același moment.
+        minut, ulterior = "2026-12-23T06:35Z", "2026-12-23T06:35:02Z"
+        for principal, nou, ordine in [(minut, ulterior, ["cache nou", ""]),
+                                       (ulterior, minut, ["", "cache nou"]),
+                                       (minut, minut, ["cache nou", ""])]:
+            with self.subTest(principal=principal, nou=nou):
+                with closing(sqlite3.connect(self.db)) as db:
+                    db.executemany("UPDATE chat_threads SET updated_at=? WHERE topic=?",
+                                   [(principal, ""), (nou, "cache nou")])
+                    db.commit()
+                self.assertEqual([t["topic"] for t in self.get_json("/api/threads")], ordine)
+
         # Unknown topic or project: refused; a topic needs a project that already has a thread.
         status, _, _ = self.req(f"/api/thread?root={root}&topic=altul")
         self.assertEqual(status, 404)

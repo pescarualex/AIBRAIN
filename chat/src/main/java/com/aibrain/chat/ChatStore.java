@@ -508,7 +508,7 @@ final class ChatStore implements AutoCloseable {
         List<ChatEngine.ThreadInfo> out = new ArrayList<>();
         try (Statement st = c.createStatement(); ResultSet r = st.executeQuery(
                 "SELECT t.id,t.project,t.topic,t.root,t.updated_at,(SELECT count(*) FROM chat_messages m WHERE m.thread_id=t.id) "
-                + "FROM chat_threads t ORDER BY t.updated_at DESC, t.id DESC")) {
+                + "FROM chat_threads t ORDER BY datetime(t.updated_at) DESC, t.id DESC")) {
             while (r.next())
                 out.add(new ChatEngine.ThreadInfo(r.getLong(1), r.getString(2), r.getString(3), r.getString(4), r.getString(5),
                     r.getInt(6)));
