@@ -253,7 +253,7 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
      * question; and, when the declaration does not say what is left, wherever the answer says that something is.
      */
     private static List<String> uncovered(String remaining, String prose, List<String> orders) {
-        List<String> out = new ArrayList<>(Operation.uncovered(remaining, orders));
+        List<String> out = remaining == null ? new ArrayList<>() : new ArrayList<>(Operation.uncovered(remaining, orders));
         boolean told = remaining != null && ownWork(Router.plain(remaining));
         for (String s : prose.split("(?<=[.;!?\\n])"))
             if (s.strip().endsWith("?") || !told && STILL_LEFT.matcher(s).find()) out.addAll(Operation.uncovered(REPORTED.matcher(s).replaceAll(" "), orders));

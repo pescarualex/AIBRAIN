@@ -118,7 +118,7 @@ final class Workspace {
     private static String check(String text) {
         CRC32 c = new CRC32();
         c.update(text.getBytes(StandardCharsets.UTF_8));
-        return String.format("%08x", c.getValue());
+        return Long.toHexString(1L << 32 | c.getValue()).substring(1);      // eight digits
     }
 
     /**
