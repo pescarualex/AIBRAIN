@@ -14,3 +14,16 @@ target/
 # Compiled icon generator
 desktop/icon/*.class
 __pycache__/
+
+# Local reports (not for the public repository)
+docs/
+
+# Directoare de lucru, note de proiectare și probe istorice păstrate local
+/.claude/worktrees/
+/.idea/
+/AIBRAIN-unified-adaptive-model-router-v4.md
+/claude-code-unified-router-prompt-v4.md
+/verification/router-53d11ba/
+/verification/router-6e479b8/
+/verification/router-6e71bda/
+/verification/router-systemic-025304b/
