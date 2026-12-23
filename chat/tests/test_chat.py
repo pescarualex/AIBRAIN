@@ -147,10 +147,29 @@ class ChatTest(unittest.TestCase):
         self.assertIn("Nu există directorul proiectului", r.stderr)
 
     def test_redirected_output_is_plain(self):
+        # Verificăm alegerea automată a formatului când ieșirea este redirecționată.
+        self.env.pop("AIBRAIN_CHAT_COLOR", None)
+        self.env.pop("NO_COLOR", None)
+        self.env["TERM"] = "xterm"
         out = self.chat("@both analizează", MOCK_FAIL_CODEX="1")
-        self.assertNotIn("\x1b[", out)
-        self.assertIn("─── [#2] Claude · răspuns la #1 ───", out)
-        self.assertIn("Eroare: simulated Codex failure", out)
+        self.assertNotRegex(out, r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+        # Numerele provin din ordinea salvării. Afișarea celor două blocuri poate fi inversă.
+        rows = self.sql("SELECT seq, author, reply_to, status, text FROM chat_messages ORDER BY seq")
+        self.assertEqual([r[0] for r in rows], [1, 2, 3])
+        self.assertEqual(rows[0], (1, "user", None, "ok", "analizează"))
+        self.assertCountEqual([r[1:] for r in rows[1:]], [
+            ("claude", 1, "ok", "claude răspunde la: analizează"),
+            ("codex", 1, "error", "simulated Codex failure"),
+        ])
+        ids = {author: seq for seq, author, *_ in rows[1:]}
+        rule = "─" * 40 + "\n"
+        claude = (f"─── [#{ids['claude']}] Claude · răspuns la #1 ───\n"
+                  "claude răspunde la: analizează\n" + rule)
+        codex = (f"─── [#{ids['codex']}] Codex · EȘUAT la #1 ───\n"
+                 "Eroare: simulated Codex failure\n" + rule)
+        self.assertEqual(out.count("─── [#"), 2)
+        self.assertTrue(claude + codex in out or codex + claude in out, out)
 
     def test_colors_and_whole_blocks(self):
         out = self.chat("@both analizează", AIBRAIN_CHAT_COLOR="always", MOCK_FAIL_CODEX="1",
