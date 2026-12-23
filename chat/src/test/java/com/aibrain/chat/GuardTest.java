@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -150,5 +151,23 @@ class GuardTest extends ChatEngineTestBase {
         assertEquals(Move.STOP, WaitingTest.after(left(longest + ", then unlock the console", ",\"needs\":\"\"")));
         assertEquals(List.of("review the parser…"), LocalWork.unclear("review the parser…", List.of()));
         assertEquals(Move.GO_ON, WaitingTest.after(left(longest.substring(0, 278), ",\"needs\":\"\"")));
+    }
+
+    // ---- I03 (TASK-1525): an operation the user did order, and the agent did not say whether it needs anything ----
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "Șterge datele de test din baza Coral.|Șterge datele de test din baza Coral", "Delete test data from database Coral.|Delete test data from database Coral",
+    })
+    void anOrderedOperationStillWaitsWhenNeedsIsNotDeclared(String order, String remaining) {
+        List<String> orders = List.of(order.replaceAll("\\.$", ""));
+        assertEquals(List.of(), Operation.uncovered(remaining, orders), "e chiar ce a comandat");
+        for (boolean said : new boolean[]{false, true}) {
+            Assignment a = new Assignment();
+            String answer = left(remaining, said ? ",\"needs\":\"\"" : "");
+            a.ended(TurnOutcome.of(true, answer, null, false, false, false, orders), answer, 1, 1L);
+            assertEquals(said ? Move.GO_ON : Move.STOP, Recovery.next(a, new Recovery.Limits(3, 1000), null, true, false).move(), answer);
+            assertFalse(said && a.asks);
+        }
     }
 }
