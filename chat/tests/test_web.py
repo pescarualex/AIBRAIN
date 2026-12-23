@@ -197,7 +197,9 @@ class WebTest(unittest.TestCase):
             from urllib.parse import quote
             r = self.get_json(f"/api/thread?root={quote(root)}&topic={quote(topic)}&after={last}&sig={quote(sig)}&wait=1")
             entries += r["entries"]
-            last = r["count"]
+            # Ca în pagină, avansăm numai până la ultimul mesaj livrat. Totalul poate fi mai nou.
+            if r["entries"]:
+                last = r["entries"][-1]["seq"]
             sig = r["sig"]
             if not r["running"] and not r["queued"]:
                 return entries
@@ -981,6 +983,20 @@ class WebTest(unittest.TestCase):
         status, _ = self.post_json("/api/topic", {"root": root, "topic": "   "})
         self.assertEqual(status, 400)
 
+    def test_wait_idle_uses_delivered_sequence(self):
+        """Mesajul 4 apare în bază între citirea listei și cea a totalului."""
+        from unittest.mock import patch
+        from urllib.parse import parse_qs, urlsplit
+
+        def pagina(path):
+            after = int(parse_qs(urlsplit(path).query)["after"][0])
+            self.assertIn(after, (2, 3))
+            return {"entries": [{"seq": after + 1}], "count": 4, "sig": "m0",
+                    "running": ["claude"] if after == 2 else [], "queued": []}
+
+        with patch.object(self, "get_json", side_effect=pagina):
+            self.assertEqual(self.wait_idle(str(self.proj), 2), [{"seq": 3}, {"seq": 4}])
+
     def test_stop_and_new(self):
         self.chat("@claude salut")
         self.serve(MOCK_DELAY_CLAUDE="40")
@@ -988,14 +1004,28 @@ class WebTest(unittest.TestCase):
         root = str(self.proj)
         status, body = self.post_json("/api/send", {"root": root, "text": "@claude ceva lung"})
         self.assertEqual(status, 200, body)
+        seq = body["seq"]
         status, body = self.post_json("/api/send", {"root": root, "text": "@claude în coadă"})
+        self.assertEqual(status, 200, body)
         self.assertTrue(body["queued"])
-        time.sleep(1.5)
+        # Așteptăm primul pas al procesului simulat și confirmăm că al doilea mesaj încă așteaptă.
+        sig = ""
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            state = self.get_json(f"/api/thread?root={root}&after={seq}&sig={sig}&wait=1")
+            self.assertEqual([q["id"] for q in state["queued"]], [body["queued"]])
+            if any(r["agent"] == "claude" and r["seq"] == seq and r["n"] > 0 for r in state["running"]):
+                break
+            sig = state["sig"]
+        else:
+            self.fail("Claude nu a raportat niciun pas înainte de Stop")
         status, _ = self.post_json("/api/stop", {})
         self.assertEqual(status, 200)
         entries = self.wait_idle(root, 2, timeout=30)
         reply = entries[-1]
         self.assertEqual(reply["author"], "claude")
+        self.assertEqual(reply["replyTo"], seq)
+        self.assertEqual([e["seq"] for e in entries], [seq, seq + 1])
         self.assertIn("EȘUAT", reply["html"])
         self.assertIn("oprit de utilizator", reply["html"])
         self.assertEqual(self.sql("SELECT count(*) FROM chat_messages WHERE text='în coadă'"), [(0,)])   # Stop emptied the queue
