@@ -260,6 +260,18 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         return out;
     }
 
+    /** Says only that the work asked for is not done, and names nothing new: "the fix remains unfinished". */
+    private static final Pattern UNDONE = Pattern.compile("(?:the |a )?(?:work|task|fix|repair|correction|remediation|implementation|lucrarea|sarcina|remedierea|corectia|repararea|implementarea)"
+        + " (?:still )?(?:remains?|ramane|a ramas|(?:mai )?(?:e|este)) (?:still |inca )?(?:unfinished|undone|incomplete|open|partial|nefinalizata|neterminata|incompleta|deschisa|partiala)\\W*");
+
+    /** Without a declaration: what the answer itself says is left and is not surely local. When it names nothing, the user's own request goes on. */
+    private static List<String> told(String prose, List<String> orders) {
+        List<String> out = new ArrayList<>();
+        for (String s : prose.split("(?<=[.;!?\\n])"))
+            for (String c : CLAUSE.split(s)) if (STILL_LEFT.matcher(c).find() && !UNDONE.matcher(c.strip()).matches()) out.addAll(LocalWork.unclear(c.strip(), orders));
+        return out;
+    }
+
     /**
      * {@code plan}: a plan waits for the user whatever it says. {@code checked}: the project's check runs after this turn.
      */
@@ -322,7 +334,12 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         // Nothing says that it needs no approval, and what is left is not known to be work in the project's own files.
         boolean unknown = state == State.PARTIAL && said != null && !said.has("needs") && !known(remaining) && checks != Checks.FAIL
             || state == State.PARTIAL && said != null && !said.has("needs") && !Operation.uncovered(remaining, List.of()).isEmpty();
+        // Said or not that it needs nothing: a turn starts by itself only on work that is recognised (BUG-1431).
+        List<String> unclear = state != State.PARTIAL || remaining == null && checks == Checks.FAIL ? List.of()
+            : said == null ? told(prose, orders) : remaining == null ? List.of("") : LocalWork.unclear(remaining, orders);
+        unknown |= !unclear.isEmpty();
         if (can != null && !Operation.uncovered(can, needs == null ? orders : List.of()).isEmpty()) can = null;
+        if (can != null && !LocalWork.unclear(can, needs == null ? orders : List.of()).isEmpty()) can = null;
         if (can != null && needs == null && unknown && !ownWork(Router.plain(can))) can = null;
         if (can != null && !(asks || needs != null && consent(Router.plain(needs))
                 ? apart(Router.plain(can), needs == null ? "" : Router.plain(needs), remaining == null ? "" : Router.plain(remaining), plain)
@@ -330,11 +347,13 @@ record TurnOutcome(Ending ending, State state, String remaining, String needs, C
         // It goes on with that part only, told that the rest is not approved.
         if (can != null && needs == null && !outside.isEmpty()) needs = "comanda ta pentru „" + outside.get(0) + "”";
         else if (asks && can != null && needs == null) needs = "acordul cerut în răspuns";
+        else if (can != null && needs == null && remaining != null && said.has("needs") && !unclear.isEmpty()) needs = "comanda ta pentru „" + unclear.get(0) + "”";
         else if (unknown && can != null && needs == null) needs = "nu a spus ce îi trebuie pentru rest";
         // What it needs from the user decides, not that it says it could go on; only a part named apart may.
         if (state == State.PARTIAL && needs != null && can == null) state = consent(Router.plain(needs)) ? State.AWAITING_APPROVAL : State.BLOCKED;
         String held = !outside.isEmpty() ? "ce urmează e în afara fișierelor proiectului și nu e cerut de tine exact așa: „" + outside.get(0) + "”"
-            : unknown ? "agentul nu a spus dacă are nevoie de ceva, iar ce rămâne nu e destul de clar" : null;
+            : !unclear.isEmpty() && !unclear.get(0).isEmpty() && (said == null || said.has("needs")) ? "nu recunosc sigur ca muncă în fișierele proiectului: „" + unclear.get(0) + "”"
+            : unknown ? (said == null || said.has("needs") ? "agentul nu a spus ce rămâne" : "agentul nu a spus dacă are nevoie de ceva, iar ce rămâne nu e destul de clar") : null;
         return new TurnOutcome(ending, state, remaining, needs, checks, limit, background, can, (asks || unknown) && can == null, declared.unclear(), running, held);
     }
 

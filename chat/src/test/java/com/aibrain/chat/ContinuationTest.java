@@ -202,10 +202,10 @@ class ContinuationTest extends ChatEngineTestBase {
     @Test
     void theNumberIsTheUsersToSet() throws Exception {
         ChatEngine e = adaptive("limits");
-        say("codex", left("Pasul 1.", "a"), left("Pasul 2.", "b"), left("Pasul 3.", "c"), left("Pasul 4.", "d"), left("Pasul 5.", "e"), left("Pasul 6.", "f"));
+        say("codex", left("Pasul 1.", "scriu a.md"), left("Pasul 2.", "scriu b.md"), left("Pasul 3.", "scriu c.md"), left("Pasul 4.", "scriu d.md"), left("Pasul 5.", "scriu e.md"), left("Pasul 6.", "scriu f.md"));
         send(e, "@codex repară tot");
         assertEquals(4, calls("codex").size(), "un tur și trei continuări");
-        assertTrue(last(e).text().contains("de 3 ori") && last(e).text().contains("Rămâne: d"), last(e).text());
+        assertTrue(last(e).text().contains("de 3 ori") && last(e).text().contains("Rămâne: scriu d.md"), last(e).text());
         send(e, "@codex continuă");
         assertEquals(5, calls("codex").size(), "limita e pe lucrare, nu pe mesaj");
         assertTrue(e.command("/router continuari=off").text().contains("cel mult 0 ori"));
@@ -219,7 +219,7 @@ class ContinuationTest extends ChatEngineTestBase {
     void theBudgetOfTheWorkStopsIt() throws Exception {
         ChatEngine e = adaptive("budget");
         e.command("/router buget=20k");                             // the mock reports 30k new tokens a turn
-        say("codex", left("Pasul 1.", "a"), left("Pasul 2.", "b"));
+        say("codex", left("Pasul 1.", "scriu a.md"), left("Pasul 2.", "scriu b.md"));
         send(e, "@codex repară tot");
         assertEquals(1, calls("codex").size());
         assertTrue(last(e).text().contains("bugetul ei de 20000"), last(e).text());
@@ -228,8 +228,8 @@ class ContinuationTest extends ChatEngineTestBase {
     @Test
     void ofTwoAgentsEachGoesOnAloneAndByItsOwnCount() throws Exception {
         ChatEngine e = adaptive("both-go");
-        say("claude", left("Pasul 1.", "a"), DONE);
-        say("codex", left("Pasul 1.", "a"), left("Pasul 2.", "b"), DONE);
+        say("claude", left("Pasul 1.", "scriu a.md"), DONE);
+        say("codex", left("Pasul 1.", "scriu a.md"), left("Pasul 2.", "scriu b.md"), DONE);
         knob("MOCK_DELAY_CLAUDE", "0.6");
         knob("MOCK_DELAY_CODEX", "0.4");
         send(e, "@both repară tot");
@@ -259,7 +259,7 @@ class ContinuationTest extends ChatEngineTestBase {
     @ValueSource(strings = {"claude", "codex"})
     void theCostIsCountedByPieceOfWork(String agent) throws Exception {
         ChatEngine e = adaptive("cost-" + agent);
-        say(agent, left("Pasul 1.", "a"), DONE, "Nu știu.");
+        say(agent, left("Pasul 1.", "scriu a.md"), DONE, "Nu știu.");
         send(e, "@" + agent + " repară tot");
         try (ChatStore s = new ChatStore(ChatBridge.open())) {
             var since = java.time.Instant.now().minusSeconds(600);
@@ -352,7 +352,7 @@ class ContinuationTest extends ChatEngineTestBase {
     void theBudgetOfTheTaskHoldsForWhatGoesOnByItselfToo(String agent) throws Exception {
         ChatEngine e = adaptive("task-budget-" + agent);
         e.command("/task TASK-99902 buget=1");
-        say(agent, left("Pasul 1.", "a"), DONE);
+        say(agent, left("Pasul 1.", "scriu a.md"), DONE);
         send(e, "@" + agent + " repară tot");
         assertEquals(1, calls(agent).size());
         assertTrue(last(e).text().contains("bugetul task-ului"), last(e).text());

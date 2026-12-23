@@ -50,7 +50,7 @@ class ProgressTest extends ChatEngineTestBase {
         knob("MOCK_" + knob + "_" + agent.toUpperCase(), String.join("||", turns));
     }
 
-    private static final String[] REWORDED = {left("Looking.", "Test A and B"), left("Reviewing.", "Test B and A"), left("Verific.", "Scriu verificările pentru A și B"), left("Investigating.", "Cover the first and the second")};
+    private static final String[] REWORDED = {left("Looking.", "Write the tests for A and the tests for B"), left("Reviewing.", "Write the tests for B and the tests for A"), left("Verific.", "Scriu testele pentru A și testele pentru B"), left("Investigating.", "Write the first tests and the second tests")};
 
     @ParameterizedTest
     @ValueSource(strings = {"claude", "codex"})

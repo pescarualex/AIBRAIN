@@ -233,8 +233,9 @@ How it works:
     up, never above your model; a model you asked for is kept and a stronger one only recommended. It stops at your Stop
     or your next message, at a usage limit, when an approval is needed (it says which), after a command that cannot be undone,
     while something the agent started still runs (also when it says it is done), when what it declares contradicts itself, and when how the turn ended is not
-    known. What is not said is not a permission: when the agent leaves out whether it needs something and what is left is not clearly
-    work in the project's files, it stops. Outside those files (install, deploy or publish, push or merge, delete data, migrate, restart
+    known. What is not said is not a permission: it goes on only when every part of what is left is recognised as
+    work in the project's files, or is what you ordered. Anything else ("the last step", "raise the privileges of ...", "run the script") stops
+    and is named to you, also when the agent says it needs nothing. Outside those files (install, deploy or publish, push or merge, delete data, migrate, restart
     or work in a VM, send, pay, elevate) it goes on only with what your own message in this assignment ordered, for the same target
     ("instalează aplicația în VM" does not cover the host, a push to one repository does not cover another). A question, a quote,
     a condition or a plan orders nothing, and "nu mai face push" takes it back. The CLI's own permissions stay as they are.

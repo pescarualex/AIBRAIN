@@ -150,14 +150,49 @@ enum Operation {
         List<String> out = new ArrayList<>();
         if (left == null) return out;
         boolean acts = ACTS.matcher(Router.plain(left)).find();
-        for (String c : reaching(left)) {
-            Phrase p = phrase(c);
-            String plain = Router.plain(c);
-            if (!acts && EDIT.matcher(plain).find() && PART.matcher(plain).find() && !PLACES.matcher(String.join(" ", p.target())).find()) continue;
-            if (orders.stream().map(Operation::phrase).noneMatch(o -> o != null && o.same(p))) out.add(c);
-        }
+        for (String c : reaching(left)) if (!edits(c, acts) && !covered(c, orders)) out.add(c);
         return out;
     }
+
+    /** Written about, or a part of the program, though it names an operation. */
+    private static boolean edits(String c, boolean acts) {
+        String plain = Router.plain(c);
+        return !acts && EDIT.matcher(plain).find() && PART.matcher(plain).find() && !PLACES.matcher(String.join(" ", phrase(c).target())).find();
+    }
+
+    private static boolean covered(String c, List<String> orders) {
+        Phrase p = phrase(c);
+        return orders.stream().map(Operation::phrase).anyMatch(o -> o != null && o.same(p));
+    }
+
+    /** The clauses that {@link #uncovered} does not judge: they name no operation, or only write about one. */
+    static List<String> others(String left, List<String> orders) {
+        List<String> out = new ArrayList<>(), group = new ArrayList<>();
+        boolean acts = ACTS.matcher(Router.plain(left)).find();
+        for (String c : CLAUSE.split(left)) {
+            if ((c = c.strip()).isEmpty()) continue;
+            boolean names = phrase(c) != null;
+            if (!names && (group.isEmpty() || !follows(Router.plain(c)))) {
+                out.add(c);
+                continue;
+            }
+            if (names) {
+                settle(group, acts, orders, out);
+                group.clear();
+            }
+            group.add(c);
+        }
+        settle(group, acts, orders, out);
+        return out;
+    }
+
+    private static void settle(List<String> group, boolean acts, List<String> orders, List<String> out) {
+        String whole = String.join(" ", group);
+        if (!group.isEmpty() && edits(whole, acts) && !covered(whole, orders)) out.addAll(group);
+    }
+
+    /** Beside an operation: more of the same, unless it is plainly other work. */
+    private static boolean follows(String plain) { return PREPOSED.matcher(plain).find() || !TurnOutcome.ownWork(plain); }
 
     /** The clauses that name an operation, each with what follows and is not plainly other work: it may widen it. */
     private static List<String> reaching(String text) {
@@ -169,7 +204,7 @@ enum Operation {
             if (phrase(c) != null) {
                 if (open != null) out.add(open.toString());
                 open = new StringBuilder(c);
-            } else if (open != null && (PREPOSED.matcher(plain).find() || !TurnOutcome.ownWork(plain))) open.append(' ').append(c);
+            } else if (open != null && follows(plain)) open.append(' ').append(c);
         }
         if (open != null) out.add(open.toString());
         return out;

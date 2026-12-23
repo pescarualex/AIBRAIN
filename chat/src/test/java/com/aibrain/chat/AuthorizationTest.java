@@ -44,7 +44,8 @@ class AuthorizationTest extends ChatEngineTestBase {
     @ValueSource(strings = {"the last step", "ultimul pas", "restul", "the rest of the work", "Open the firewall port", "Rotate the signing key", "", "tests, then the last step"})
     void whatIsNotSaidIsNotAPermission(String remaining) {
         for (String ask : ASKS) assertEquals(Move.STOP, WaitingTest.after(ask + left(remaining, "")), ask + " / " + remaining);
-        assertEquals(Move.GO_ON, WaitingTest.after("The parser is ready." + left(remaining, ",\"needs\":\"\"")), "spus că nu are nevoie de nimic: " + remaining);
+        // An empty "needs" is not an authorisation either (BUG-1431, the last guard).
+        assertEquals(Move.STOP, WaitingTest.after("The parser is ready." + left(remaining, ",\"needs\":\"\"")), "spus că nu are nevoie de nimic: " + remaining);
     }
 
     @ParameterizedTest
